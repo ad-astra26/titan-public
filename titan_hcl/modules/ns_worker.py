@@ -104,8 +104,6 @@ import numpy as np
 
 from titan_hcl import bus
 from titan_hcl.logic.emot_bundle_protocol import NS_PROGRAMS
-from titan_hcl.core.module_error_handler import with_error_envelope
-from titan_hcl.errors import Severity as _phase11_sev
 
 logger = logging.getLogger("ns")
 
@@ -233,7 +231,7 @@ def _build_neural_nervous_system(full_config: dict):
     from titan_hcl.logic.neural_nervous_system import NeuralNervousSystem
     project_root = os.path.normpath(
         os.path.join(os.path.dirname(__file__), "..", ".."))
-    nn_cfg = (get_params("neural_nervous_system") or {})
+    nn_cfg = (full_config.get("neural_nervous_system", {}) or {})
     data_dir = nn_cfg.get("data_dir") or os.path.join(
         project_root, "data", "neural_nervous_system")
     return NeuralNervousSystem(config=nn_cfg, data_dir=data_dir)
@@ -439,7 +437,7 @@ def _publish_impulse_engine_state(
 
 def _ns_state_path(full_config: dict) -> str:
     """Resolve `data/ns_worker_state.json` per data_dir config."""
-    data_dir = (get_params("memory_and_storage") or {}).get(
+    data_dir = (full_config.get("memory_and_storage", {}) or {}).get(
         "data_dir", "./data")
     if not data_dir:
         data_dir = "./data"
@@ -678,20 +676,6 @@ def _handle_action_result(
         logger.warning("[NSWorker] ACTION_RESULT handling failed: %s", e)
 
 
-# Phase 11 §11.I.3 / §11.I.5 (Chunk 11N) — module-level readiness sentinel.
-# Flipped True after NeuralNervousSystem + (optional) IMPULSE pipeline init
-# complete. Gates SHM-slot heartbeat so titan_hcl's 1Hz poll sees real
-# liveness rather than the boot-time "subscribed-but-not-warm" lie.
-from titan_hcl.modules._heartbeat_grace import (
-    boot_deadline_from_now, shm_heartbeat_allowed,
-)
-from titan_hcl.params import get_params
-
-_WORKER_READY: bool = False
-_BOOT_DEADLINE = None  # boot-grace deadline (monotonic); None=no grace
-
-
-@with_error_envelope(module_name="ns_module", subsystem="entry", severity=_phase11_sev.FATAL)
 def ns_worker_main(
     recv_queue,
     send_queue,
@@ -707,44 +691,17 @@ def ns_worker_main(
         config: full config dict — used for titan_id, neural_nervous_system
             config, and the microkernel.shm_ns_enabled flag.
     """
-    # Phase 11 §11.I.5 (Chunk 11N) — readiness flag reset per entry.
-    global _WORKER_READY, _BOOT_DEADLINE
-    _WORKER_READY = False
-    _BOOT_DEADLINE = boot_deadline_from_now()
-
     project_root = os.path.normpath(
         os.path.join(os.path.dirname(__file__), "..", ".."))
     if project_root not in sys.path:
         sys.path.insert(0, project_root)
-
-    # ── Phase 11 §11.I.5 / Chunk 11N — SHM state-slot writer (G21 per worker) ──
-    # Constructed BEFORE slow NeuralNervousSystem init so the slot publishes
-    # state="starting" immediately. In-loop heartbeat (below) calls
-    # _state_writer.heartbeat() each cycle so guardian_hcl's staleness
-    # detector doesn't kill mid-boot.
-    _state_writer = None
-    try:
-        from titan_hcl.core.module_state import (
-            BootPriority,
-            ModuleStateWriter,
-        )
-        _state_writer = ModuleStateWriter(
-            module_name="ns_module",
-            layer="L2",
-            boot_priority=BootPriority.OPTIONAL_POST_BOOT,
-        )
-        _state_writer.write_state("starting")
-    except Exception as _sw_err:  # noqa: BLE001
-        logger.warning(
-            "[NSWorker] Phase 11 ModuleStateWriter init failed "
-            "(continuing on legacy path): %s", _sw_err)
 
     full_config = config or {}
     # rFP_trinity_130d_phase2_5_closure §4 (2026-05-08): use canonical
     # resolve_titan_id() — see hormonal_worker.py for full rationale.
     from titan_hcl.core.state_registry import resolve_titan_id
     titan_id = (
-        (get_params("info_banner") or {}).get("titan_id")
+        (full_config.get("info_banner", {}) or {}).get("titan_id")
         or resolve_titan_id()
     )
 
@@ -757,7 +714,7 @@ def ns_worker_main(
         return
 
     flag_on = bool(
-        (get_params("microkernel") or {}).get("shm_ns_enabled", False))
+        (full_config.get("microkernel") or {}).get("shm_ns_enabled", False))
     writer = None
     if flag_on:
         spec = _maybe_get_titanvm_spec()
@@ -772,7 +729,7 @@ def ns_worker_main(
     impulse_state_writer = None
     ns_state_path = _ns_state_path(full_config)
     if flag_on:
-        impulse_engine = _init_impulse_engine(get_params("impulse"))
+        impulse_engine = _init_impulse_engine(full_config.get("impulse", {}))
         intuition_engine = _init_intuition_engine(full_config)
         shm_bank = _build_shm_reader_bank(titan_id)
         impulse_state_writer = _build_impulse_state_writer(titan_id)
@@ -799,20 +756,14 @@ def ns_worker_main(
     last_urgencies: dict[str, float] = {n: 0.0 for n in NS_PROGRAM_NAMES}
 
     boot_ts = time.time()
-    # Phase 11 §11.I.2 — slot transition: starting → booted (D-SPEC-141 / v1.65.0).
-    # MODULE_READY bus emit DELETED per locked D2 (no shim, no dual-publish).
-    # SHM slot is the contract; titan_hcl's 1Hz poll detects "booted" and
-    # dispatches MODULE_PROBE_REQUEST → handler below transitions slot to "running".
-    _WORKER_READY = True
-    if _state_writer is not None:
-        try:
-            _state_writer.write_state("booted")
-            logger.info(
-                "[NSWorker] Phase 11 §11.I.2 — SHM slot state=booted "
-                "(awaiting MODULE_PROBE_REQUEST from titan_hcl)")
-        except Exception as _swb_err:  # noqa: BLE001
-            logger.warning(
-                "[NSWorker] Phase 11 write_state(booted) failed: %s", _swb_err)
+    try:
+        send_queue.put({
+            "type": bus.MODULE_READY, "src": name, "dst": "guardian",
+            "payload": {"titan_id": titan_id, "ts": boot_ts},
+            "ts": boot_ts,
+        })
+    except Exception:
+        pass
     if hasattr(bus, "NS_READY"):
         try:
             send_queue.put({
@@ -889,12 +840,6 @@ def ns_worker_main(
                 })
             except Exception:
                 pass
-            # Phase 11 §11.I.5 — SHM-slot heartbeat sidecar.
-            if _state_writer is not None and shm_heartbeat_allowed(_WORKER_READY, _BOOT_DEADLINE):
-                try:
-                    _state_writer.heartbeat()
-                except Exception:  # noqa: BLE001
-                    pass
             last_heartbeat_ts = now
 
         try:
@@ -906,25 +851,6 @@ def ns_worker_main(
 
         msg_type = msg.get("type")
 
-        # ── Phase 11 §11.I.3 — MODULE_PROBE_REQUEST handler ─────────────
-        if msg_type == bus.MODULE_PROBE_REQUEST and _state_writer is not None:
-            try:
-                from titan_hcl.core.probe_dispatcher import (
-                    handle_module_probe_request,
-                )
-                handle_module_probe_request(
-                    msg,
-                    probe_fn=None,
-                    send_queue=send_queue,
-                    module_name=name,
-                    state_writer=_state_writer,
-                )
-            except Exception as _probe_err:  # noqa: BLE001
-                logger.warning(
-                    "[NSWorker] MODULE_PROBE_REQUEST handler failed: %s",
-                    _probe_err)
-            continue
-
         try:
             from titan_hcl.core import worker_swap_handler as _swap
             if _swap.maybe_dispatch_swap_msg(msg):
@@ -935,14 +861,7 @@ def ns_worker_main(
         if msg_type == bus.MODULE_SHUTDOWN:
             logger.info("[NSWorker] Shutdown received — persisting state + exit")
             # G16 critical-data — final state snapshot on clean shutdown.
-            # AUDIT §C fix (rFP §P2): was gated on `impulse_engine is not None`
-            # while intuition state is LOADED unconditionally on boot (line 773).
-            # If ImpulseEngine init fails (None) but IntuitionEngine succeeds,
-            # intuition._trust/_suggestion_count loaded-but-never-saved → lost on
-            # respawn. _save_ns_state already serializes each engine independently
-            # (lines 493/502), so fire the flush if EITHER engine is present.
-            if flag_on and (impulse_engine is not None
-                            or intuition_engine is not None):
+            if flag_on and impulse_engine is not None:
                 _save_ns_state(
                     ns_state_path, impulse_engine, intuition_engine)
             return

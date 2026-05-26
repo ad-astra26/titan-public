@@ -36,15 +36,44 @@ from titan_hcl.bus import (
     OUTER_SPIRIT_STATE,
     OUTER_TRINITY_STATE,
     QUERY,
+    SAGE_STATS,
     SOVEREIGNTY_EPOCH,
     SPHERE_PULSE,
     SPIRIT_STATE,
 )
 
 
-# (test_rl_proxy_stats_filter_is_sage_stats_only REMOVED — RLProxy + the
-# SAGE_STATS broadcast filter were retired with the offline-RL subsystem,
-# RFP_synthesis_decision_authority P1.)
+# ── rl_proxy_stats ──────────────────────────────────────────────────
+
+
+def test_rl_proxy_stats_filter_is_sage_stats_only():
+    """RLProxy declares types=[SAGE_STATS] at subscribe time so its queue
+    only receives SAGE_STATS broadcasts (T2: 308k drops + T3: 342k drops
+    pre-fix were all unwanted broadcasts saturating this queue)."""
+    bus = DivineBus()
+
+    # Mimic the construction path: rl_proxy.py:70 subscribes via
+    # bus.subscribe("rl_proxy_stats", types=[SAGE_STATS])
+    from titan_hcl.proxies.rl_proxy import RLProxy
+    # RLProxy needs a Guardian for spawn-on-demand. Use a stub — we only
+    # care about the subscribe() side effect at __init__.
+    class _StubGuardian:
+        def __init__(self):
+            self._modules = {}
+        def register(self, *a, **kw):
+            pass
+        def start(self, *a, **kw):
+            return None
+
+    proxy = RLProxy(bus, _StubGuardian())
+    assert proxy._stats_subscription is not None, (
+        "RLProxy did not subscribe — broadcast filter never installed")
+
+    flt = bus.get_broadcast_filter("rl_proxy_stats")
+    assert flt == frozenset({SAGE_STATS}), (
+        f"rl_proxy_stats filter drift: expected {{SAGE_STATS}}, got {flt}. "
+        f"If you changed the handler in plugin.py:_rl_stats_loop, also "
+        f"update the types= filter at proxies/rl_proxy.py:~70.")
 
 
 # ── v4_bridge ────────────────────────────────────────────────────────
@@ -97,7 +126,7 @@ def test_guardian_filter_matches_lifecycle_msg_handlers():
     MODULE_RELOAD_REQUEST added later (guardian.py:307): hot-reload request
     routed to Guardian to re-spawn a named module without full restart."""
     bus = DivineBus()
-    from titan_hcl.guardian_hcl import Guardian
+    from titan_hcl.guardian import Guardian
     guardian = Guardian(bus)
     flt = bus.get_broadcast_filter("guardian")
     expected = frozenset({
@@ -123,7 +152,7 @@ def test_guardian_module_heartbeat_targeted_msgs_bypass_filter():
     heartbeat-timeouts and unnecessary worker restarts."""
     from titan_hcl.bus import make_msg
     bus = DivineBus()
-    from titan_hcl.guardian_hcl import Guardian
+    from titan_hcl.guardian import Guardian
     guardian = Guardian(bus)
 
     # Targeted MODULE_HEARTBEAT — must arrive even though filter excludes
@@ -145,7 +174,7 @@ def test_guardian_filters_out_unwanted_broadcasts():
     MODULE_HEARTBEAT."""
     from titan_hcl.bus import make_msg
     bus = DivineBus()
-    from titan_hcl.guardian_hcl import Guardian
+    from titan_hcl.guardian import Guardian
     guardian = Guardian(bus)
 
     # Spam the broadcast bus with the kinds of msgs that flooded T1
@@ -171,12 +200,9 @@ def test_guardian_filters_out_unwanted_broadcasts():
         f"Guardian received {len(drained)} unwanted broadcasts despite "
         f"filter. Filter check broken? First 3: {drained[:3]}")
 
-    # Filter stats reflect the dropped broadcasts. Post-RFP_g18 §7.D the 100
-    # SPIRIT_STATE publishes are FULLY DROPPED (in _STATE_NO_BROADCAST_TYPES —
-    # they never reach the filter-count path) rather than filtered, which is
-    # even stronger for this test's intent (Guardian still receives none). So
-    # the 11 remaining high-rate EVENT types × 100 = 1100 are filtered.
-    assert bus._stats["filtered_broadcasts"] >= 1100
+    # Filter stats reflect the dropped broadcasts (1200 broadcasts × 1
+    # subscriber = 1200 filtered)
+    assert bus._stats["filtered_broadcasts"] >= 1200
 
 
 # ── agency ───────────────────────────────────────────────────────────
@@ -314,7 +340,7 @@ def test_guardian_receives_only_lifecycle_msgs_under_mixed_load():
     broadcasts."""
     from titan_hcl.bus import make_msg
     bus = DivineBus()
-    from titan_hcl.guardian_hcl import Guardian
+    from titan_hcl.guardian import Guardian
     guardian = Guardian(bus)
 
     # Interleave: 100 broadcasts + 1 lifecycle, repeat 10x

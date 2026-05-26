@@ -13,7 +13,6 @@ import time
 
 import httpx
 
-from titan_hcl.params import get_params
 from titan_hcl.utils.crypto import generate_state_hash
 
 logger = logging.getLogger(__name__)
@@ -33,33 +32,6 @@ Score the following memory interaction on two dimensions:
    1=mundane, 5=notable, 10=life-changing for the agent.
 
 Respond with ONLY a JSON object: {"value": <number>, "intensity": <number>}"""
-
-
-def _eel_weak_delta() -> float:
-    """EEL A2 — the weak-confirm magnitude (silence default) from
-    `titan_params.toml [eel.confirm]`. Bootstrap default 0.3 (INV-EEL-4)."""
-    try:
-        return float(get_params("eel").get("confirm", {}).get("delta_weak", 0.3))
-    except Exception:
-        return 0.3
-
-
-def classify_research_node(node: dict, weak_delta: float) -> tuple[str, float]:
-    """EEL Pillar A / A2 (INV-EEL-6) — the confirmation-gated promote decision for
-    an `acquired:research` node, factored out so it is unit-testable.
-
-    Returns ("promote" | "prune", confirmation_score). A node still unresolved at
-    meditation (score ≈ 0 — the conversation ended before confirm/dispute) is
-    weak-confirmed in place (silence ≠ dispute) so the fact still promotes;
-    a confirmed (>0) node promotes; a disputed (<0) node prunes (it is
-    re-researched the next time the topic arises).
-    """
-    cs = float(node.get("confirmation_score") or 0.0)
-    if abs(cs) < 1e-9:
-        cs = float(weak_delta)
-        node["confirmation_score"] = cs
-        node["confirm_turns_left"] = None
-    return ("promote" if cs > 0.0 else "prune", cs)
 
 
 class MeditationEpoch:
@@ -106,10 +78,10 @@ class MeditationEpoch:
         # the LLM call appears in llm_state.bin centrally. api_base +
         # internal_key are read from config at score-time (lazy lookup).
         self._llm_distill_api_base: str = (
-            f"http://127.0.0.1:{int(get_params("api").get('port', 7777))}"
+            f"http://127.0.0.1:{int(config.get('api', {}).get('port', 7777))}"
         )
         self._llm_distill_internal_key: str = (
-            get_params("api").get("internal_key", "") or "")
+            config.get("api", {}).get("internal_key", "") or "")
 
         # Epoch counter for info banner
         self._epoch_counter = 0
@@ -155,7 +127,7 @@ class MeditationEpoch:
         combined_text = "\n".join(scrubbed_data)
 
         # Apply configurable privacy filter before sending to any cloud API
-        privacy_cfg = get_params("privacy")
+        privacy_cfg = self._config.get("privacy", {})
         combined_text = self._apply_privacy_filter(combined_text, privacy_cfg)
 
         if self.api_key:
@@ -353,19 +325,6 @@ class MeditationEpoch:
         pruned_low = []
 
         for node in candidates:
-            # EEL Pillar A / A2 (INV-EEL-6): researched memories are
-            # CONFIRMATION-gated, not hippocampus-scored — only confirmed research
-            # strengthens recall (disputed research can't quietly raise the cosine).
-            if "acquired:research" in (node.get("tags") or []):
-                _decision, _cs = classify_research_node(node, _eel_weak_delta())
-                if _decision == "promote":
-                    node["_meditation_score"] = 100  # confirmed-research provenance
-                    node["_meditation_intensity"] = 5
-                    promoted.append((node, 100, 5))
-                else:  # disputed (< 0) → prune (re-researched on next ask)
-                    pruned_low.append(node)
-                continue
-
             score, intensity = await self.get_hippocampus_score([node])
             node["_meditation_score"] = score
             node["_meditation_intensity"] = intensity
@@ -626,12 +585,7 @@ class MeditationEpoch:
 
         batch_root = compute_batch_root(hashes)
         epoch_id = self._epoch_counter
-        # P3 (Synthesis Decision Authority) — the ZK batch-compress commit
-        # carries the ONE sovereignty score S (basis points), read from the
-        # synthesis snapshot (G18). Was the vestigial `_sovereignty_index` (never
-        # set → always 0bp); now the same metric the meditation vault anchor uses.
-        from titan_hcl.synthesis.sovereignty_readout import rolling_sovereignty_bp
-        sovereignty_bp = rolling_sovereignty_bp()
+        sovereignty_bp = int(getattr(self, "_sovereignty_index", 0) * 100)
 
         # Tier 1: Try full ZK compression with Photon proof
         if self._photon:
@@ -742,14 +696,12 @@ class MeditationEpoch:
                 # Fallback: hash the meditation state_root string
                 chained_root = hashlib.sha256(state_root.encode("utf-8")).digest()
 
-            # Step 3: the ONE sovereignty score S (basis points), read from the
-            # synthesis snapshot (P3 re-source; was a composite of 3 sqlite reads
-            # + msl json).
+            # Step 3: Compute real sovereignty score
             sovereignty_bp = self._compute_sovereignty_bp()
             _t3 = time.time()
             logger.info(
                 "[Meditation] [LAT] phase3_sovereignty_bp: %.3fs "
-                "(rolling-S snapshot read) | build_total=%.3fs",
+                "(3 sqlite reads + msl json) | build_total=%.3fs",
                 _t3 - _t2, _t3 - _t0,
             )
 
@@ -863,21 +815,76 @@ class MeditationEpoch:
         return getattr(self, '_cached_vault_root', None)
 
     def _compute_sovereignty_bp(self) -> int:
-        """The meditation's on-chain sovereignty anchor, in basis points (0-10000).
+        """Compute real sovereignty score in basis points (0-10000).
 
-        P3 (RFP_synthesis_decision_authority): re-pointed to the ONE sovereignty
-        score `S = 0.7·E + 0.3·V` — the rolling per-reply metric read from the
-        synthesis snapshot (G18 file read, no recompute / no RPC) — replacing the
-        legacy composite (I_confidence + meta_reasoning + vocab + dreams +
-        tc_blocks), one of the 4 disagreeing scores this RFP collapses. The wire
-        is unchanged: still `int` basis points in [0,10000], so the ZK-vault
-        commit instruction (`build_vault_commit_instruction`, `:709`) is
-        byte-identical — only the value source changed. Never raises."""
+        Weighted from:
+          I_confidence (0.30) + meta_reasoning_rate (0.20) +
+          vocab/500 (0.20) + dreams/2000 (0.15) + tc_blocks/100000 (0.15)
+        """
+        score = 0.0
         try:
-            from titan_hcl.synthesis.sovereignty_readout import (
-                rolling_sovereignty_bp,
-            )
-            return rolling_sovereignty_bp()
+            # I-confidence from MSL
+            import json
+            msl_path = "data/msl/msl_identity.json"
+            if os.path.exists(msl_path):
+                with open(msl_path) as f:
+                    msl = json.load(f)
+                i_conf = msl.get("confidence", {}).get("confidence", 0.0)
+                score += min(1.0, i_conf) * 0.30
+
+            # Meta-reasoning commit rate
+            try:
+                import sqlite3
+                db = sqlite3.connect("data/consciousness.db")
+                # Count reasoning chains with commits in last 1000 epochs
+                row = db.execute(
+                    "SELECT COUNT(*) FROM consciousness_log ORDER BY epoch_id DESC LIMIT 1"
+                ).fetchone()
+                db.close()
+                # Use placeholder: meta_reasoning contributes 0.1 for now
+                score += 0.10  # TODO: wire real meta-reasoning rate
+            except Exception:
+                pass
+
+            # Vocabulary size / 500
+            try:
+                import sqlite3
+                # 2026-04-15: was missing timeout (default 0s → immediate lock failure)
+                # Bumped to 10s aligned with Layer 2 contention mitigation.
+                db = sqlite3.connect("data/inner_memory.db", timeout=10.0)
+                row = db.execute("SELECT COUNT(*) FROM vocabulary").fetchone()
+                db.close()
+                vocab = row[0] if row else 0
+                score += min(1.0, vocab / 500) * 0.20
+            except Exception:
+                pass
+
+            # Dream cycles / 2000
+            try:
+                import json
+                pi_path = "data/pi_heartbeat_state.json"
+                if os.path.exists(pi_path):
+                    with open(pi_path) as f:
+                        pi = json.load(f)
+                    dreams = pi.get("dream_count", pi.get("dreams_completed", 0))
+                    if not dreams:
+                        dreams = 0
+                    score += min(1.0, dreams / 2000) * 0.15
+            except Exception:
+                pass
+
+            # TimeChain blocks / 100000
+            try:
+                from titan_hcl.utils.db import safe_connect
+                db = safe_connect("data/timechain/index.db")
+                row = db.execute("SELECT COUNT(*) FROM block_index").fetchone()
+                db.close()
+                blocks = row[0] if row else 0
+                score += min(1.0, blocks / 100000) * 0.15
+            except Exception:
+                pass
+
         except Exception as e:
-            logger.debug("[Meditation] Sovereignty read error: %s", e)
-            return 0
+            logger.debug("[Meditation] Sovereignty computation error: %s", e)
+
+        return int(score * 10000)  # Convert to basis points

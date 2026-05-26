@@ -17,7 +17,7 @@ class MockReasoningEngine:
     """Mock for testing DELEGATE integration."""
     def __init__(self):
         self._total_chains = 100
-        self._total_commits = 45
+        self._total_conclusions = 45
         self.confidence = 0.6
         self.gut_agreement = 0.5
         self._strategy_bias = None
@@ -169,7 +169,7 @@ class TestMetaReasoningEngine:
     def test_tick_idle_no_trigger(self, engine, state_132d, neuromods):
         mock_re = MockReasoningEngine()
         mock_re._total_chains = 97  # Not a multiple of periodic interval
-        mock_re._total_commits = 80  # High commit rate = no trigger
+        mock_re._total_conclusions = 80  # High commit rate = no trigger
         result = engine.tick(state_132d, neuromods, mock_re, None, None, None, None)
         assert result["action"] == "IDLE"
 
@@ -179,7 +179,7 @@ class TestMetaReasoningEngine:
 
         mock_re = MockReasoningEngine()
         mock_re._total_chains = 100
-        mock_re._total_commits = 20  # 20% commit rate → trigger
+        mock_re._total_conclusions = 20  # 20% commit rate → trigger
 
         result = engine.tick(state_132d, neuromods, mock_re, archive, None, None, None)
         assert result["action"] == "CONTINUE"
@@ -194,7 +194,7 @@ class TestMetaReasoningEngine:
         wisdom = MetaWisdomStore(db_path=str(tmp_path / "test.db"))
         mock_re = MockReasoningEngine()
         mock_re._total_chains = 100
-        mock_re._total_commits = 20
+        mock_re._total_conclusions = 20
 
         # Run chain until conclusion
         results = []
@@ -228,7 +228,7 @@ class TestMetaReasoningEngine:
         archive = ChainArchive(db_path=str(tmp_path / "test.db"))
         mock_re = MockReasoningEngine()
         mock_re._total_chains = 100
-        mock_re._total_commits = 20
+        mock_re._total_conclusions = 20
 
         # Run a few steps to populate buffer
         for _ in range(5):
@@ -261,7 +261,7 @@ class TestTriggerConditions:
         from titan_hcl.logic.meta_reasoning import should_trigger_meta
         mock_re = MockReasoningEngine()
         mock_re._total_chains = 100
-        mock_re._total_commits = 20
+        mock_re._total_conclusions = 20
         should, reason = should_trigger_meta(mock_re, {}, None, {})
         assert should is True
         assert "low_commit_rate" in reason
@@ -270,7 +270,7 @@ class TestTriggerConditions:
         from titan_hcl.logic.meta_reasoning import should_trigger_meta
         mock_re = MockReasoningEngine()
         mock_re._total_chains = 100
-        mock_re._total_commits = 80
+        mock_re._total_conclusions = 80
         should, reason = should_trigger_meta(mock_re, {"REFLECTION": 0.85}, None,
                                              {"trigger_reflection_threshold": 0.75})
         assert should is True
@@ -280,7 +280,7 @@ class TestTriggerConditions:
         from titan_hcl.logic.meta_reasoning import should_trigger_meta
         mock_re = MockReasoningEngine()
         mock_re._total_chains = 50
-        mock_re._total_commits = 40
+        mock_re._total_conclusions = 40
         should, reason = should_trigger_meta(mock_re, {}, None,
                                              {"trigger_periodic_interval": 50})
         assert should is True
@@ -290,7 +290,7 @@ class TestTriggerConditions:
         from titan_hcl.logic.meta_reasoning import should_trigger_meta
         mock_re = MockReasoningEngine()
         mock_re._total_chains = 97  # Not a multiple of 50 (periodic interval)
-        mock_re._total_commits = 80
+        mock_re._total_conclusions = 80
         should, _ = should_trigger_meta(mock_re, {}, None, {})
         assert should is False
 
@@ -419,24 +419,3 @@ class TestExternalRewardRouting:
         engine._start_chain("trigger", state_132d)
         assert engine.state.chain_id > 0
         assert engine.state.is_active is True
-
-
-class TestMetaExposesReasoningCommitTelemetry:
-    """Regression (2026-06-11): MetaReasoningEngine.get_stats() must expose the
-    LOWER reasoning layer's real commit telemetry (cached each tick), not the
-    old always-0 getattr(self, '_total_commits') stub. self_reasoning Layer A
-    reads commit_rate for novelty-gap detection (rFP coding_explorer §4.1)."""
-
-    def test_get_stats_reports_cached_reasoning_commit_rate(
-            self, engine, state_132d, neuromods):
-        mock_re = MockReasoningEngine()
-        mock_re._total_chains = 100
-        mock_re._total_commits = 86
-        # Before any tick the cache is unset → 0 (not an AttributeError).
-        assert engine.get_stats()["total_commits"] == 0
-        assert engine.get_stats()["commit_rate"] == 0.0
-        # tick() caches the reasoning engine's lifetime commit telemetry.
-        engine.tick(state_132d, neuromods, mock_re, None, None, None, None)
-        stats = engine.get_stats()
-        assert stats["total_commits"] == 86
-        assert stats["commit_rate"] == 0.86  # 86/100 — the REAL reasoning rate

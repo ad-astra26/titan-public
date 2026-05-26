@@ -16,14 +16,11 @@ import json
 import logging
 import os
 import random
-import re
 import sqlite3
 import time
 from dataclasses import dataclass, field
 from typing import Optional
 from titan_hcl import bus
-from titan_hcl.params import get_params
-from titan_hcl.params import load_titan_params
 
 logger = logging.getLogger(__name__)
 
@@ -203,49 +200,20 @@ class SocialXGateway:
     S_PENDING = "pending"
     S_POSTED = "posted"
     S_VERIFIED = "verified"
-    # S_UNVERIFIED — twitterapi.io soft-failed with "could not extract tweet_id"
-    # (HTTP 200, status=error) AND the recency-guard verifier could not confirm
-    # the tweet on the timeline. The tweet very often DID land on X (twitterapi.io
-    # just couldn't parse its own response — see _call_x_api 422-vs-soft-fail
-    # note). We therefore treat it as a LANDED-BUT-UNVERIFIED post: it counts for
-    # every dedup / daily-latch / budget query exactly like a posted tweet, so a
-    # must-post archetype (soul_diary / proof_day) does NOT re-fire and spam real
-    # duplicates onto the timeline. It is NOT 'verified' (no real tweet_id), so
-    # tweet_id-dependent reads (engagement, per-user reply caps) still exclude it.
-    # (2026-06-13 — fixes the soul_diary hourly-runaway: the old code marked this
-    # case S_FAILED, which the latch ignored, so bypass_rate_limit re-fired it.)
-    S_UNVERIFIED = "unverified"
     S_FAILED = "failed"
     S_EXPIRED = "expired"
-
-    # Defense-in-depth runaway backstop: even a bypass_rate_limit must-post
-    # archetype may never exceed this many ATTEMPTS (ANY status, incl. failed/
-    # unverified) per (titan, post_type) per rolling 24h. A must-post slot is
-    # once/day, so this leaves ample headroom for legitimate transient retries
-    # while making an unbounded firehose structurally impossible. Config-
-    # overridable via [social_x] must_post_daily_hard_cap. (2026-06-13)
-    MUST_POST_DAILY_HARD_CAP = 3
 
     # Action type constants
     A_POST = "post"
     A_REPLY = "reply"
     A_LIKE = "like"
     A_SEARCH = "search"
-    A_FOLLOW = "follow"   # rFP X-post PART B4 — organic auto-follow (INV-XENG-4)
 
     # Crash recovery: pending rows older than this are expired
     PENDING_EXPIRY_SECONDS = 300  # 5 minutes
 
-    # Circuit breaker: stop API calls after consecutive failures.
-    # Tracked in TWO independent domains (2026-06-01) — the WRITE path
-    # (create_tweet / reply / like / retweet / login) is proxy+session
-    # dependent, while the READ path (mentions / last_tweets / search) hits
-    # twitterapi.io directly. A single shared counter let read successes
-    # RESET the counter between write failures, so a dead webshare proxy
-    # (every write → HTTP 200 + {"status":"error","message":"...407"}) never
-    # tripped the breaker and kept burning paid write credits. Split fixes it.
-    CB_MAX_FAILURES = 5           # trip after 5 consecutive failures (per domain)
-    CB_PROXY_MAX_FAILURES = 2     # proxy/transport/auth failures are decisive — trip fast
+    # Circuit breaker: stop API calls after consecutive failures
+    CB_MAX_FAILURES = 5           # trip after 5 consecutive failures
     CB_COOLDOWN_SECONDS = 3600    # 1 hour cooldown before retrying
     CB_FATAL_CODES = {402, 403}   # payment required / forbidden → immediate trip
 
@@ -264,31 +232,15 @@ class SocialXGateway:
         self._db_path = db_path
         self._config_path = config_path
         self._telemetry_path = telemetry_path
-        # Circuit breaker state (in-memory, resets on restart). Two domains:
-        # read (GET) and write (POST) — see CB_* constants for the rationale.
-        self._cb_failures = 0          # read domain (GET endpoints)
+        # Circuit breaker state (in-memory, resets on restart)
+        self._cb_failures = 0
         self._cb_tripped_at = 0.0
-        self._cb_failures_write = 0    # write domain (POST — proxy+session)
-        self._cb_tripped_at_write = 0.0
         # Boot grace timer (in-memory, resets on restart — which is the point)
         self._boot_time = time.time()
         # Output Verification Gate (set externally via set_output_verifier)
         self._output_verifier = None
         # Verified Context Builder (set externally via set_context_builder)
         self._context_builder = None
-        # C3 (rFP_haov_efficacy_closure §3E): language's verified HAOV concepts,
-        # refreshed externally by social_worker via set_verified_haov_concepts()
-        # (pulled from cgn.get_cross_insights("social") → source="haov_verified"
-        # entries). Biases engagement toward conversations touching a concept the
-        # agent has CONFIRMED it understands. Empty until a concept-grounding rule
-        # crystallizes (today's verified rules are all impasse-type), so the bias
-        # is 0 and live behaviour is unchanged — interface-complete per the design.
-        self._verified_haov_concepts: list[dict] = []
-        # RFP_cgn_loop_closure §7.D (C3, INV-LOOP-6) — optional emitter wired by
-        # social_worker to report "a verified rule influenced this reply" to
-        # cgn_worker (→ used_for_action). Signature: (source_consumer, rule).
-        # None until wired; the gateway stays import-free (callback injection).
-        self._haov_apply_emitter = None
         # Metabolism gate callable (set externally via set_metabolism_gate).
         # Mainnet Lifecycle Wiring rFP (2026-04-20). Signature:
         #   (feature: str, caller: str) -> (should_proceed: bool, rate: float)
@@ -302,26 +254,6 @@ class SocialXGateway:
         self._post_success_callback = None
         # Session auto-refresh state
         self._refreshed_session = ""  # Cached refreshed session (overrides config)
-        # Credit-leak defense (2026-06-18). A write-422 is X rejecting the WRITE
-        # (account automation-block) — NOT a session expiry: reads keep
-        # succeeding, so re-logging-in burns ~500cr/login for nothing. Track the
-        # last successful read + last refresh so _call_x_api only refreshes when
-        # the session is genuinely dead (reads also failing) and at most 1/6h.
-        self._last_read_ok_ts: float = 0.0
-        self._last_refresh_ts: float = 0.0
-        # FX.5.D credit-floor safeguard: set True by social_worker's balance check
-        # when twitterapi.io credits drop below the hibernate floor → x_api_hibernated()
-        # returns True → the SOLE caller refuses every call (zero spend) until credits
-        # recover. Runtime flag (per box), not config — flips in seconds without a write.
-        self._credit_hibernated: bool = False
-        # Persistent write-suspension: N consecutive decisive write rejections
-        # (X-422 / 226 automated) → suspend ALL writes (no API call, no credit)
-        # until `_write_suspended_until`, surviving restarts via a tiny JSON.
-        # Exponential backoff, reset on the first successful write.
-        self._write_suspended_until: float = 0.0
-        self._write_reject_streak: int = 0
-        self._write_suspend_backoff_s: float = 0.0
-        self._load_write_suspension()
         # Grounding-gate per-topic cooldown (rFP_phase5_narrator_evolution §9.3).
         # Prevents CGN_KNOWLEDGE_REQ spam when the same ungrounded topic keeps
         # catalysing suppressed posts. Key = topic word, value = last request ts.
@@ -372,34 +304,6 @@ class SocialXGateway:
                 "[SocialXGateway] archetype dispatcher init skipped: %s", exc)
             self._archetype_dispatcher = False  # sentinel: don't retry every call
         return self._archetype_dispatcher
-
-    def _record_social_connection(self, kind: str, titan_id: str = "") -> None:
-        """Reset the NNS social-hunger clock — Titan genuinely connected on X.
-
-        EMPATHY's hormonal stimulus is driven by
-        InnerMemory.time_since_last('social') (30-min half-life, BOREDOM_HALF_LIFE).
-        Without a fresh 'social' marker the hunger pins at maximum → the
-        EXPRESSION.SOCIAL urge never rests. The legacy reset (plugin.py) fires
-        only for the `social_post` AGENCY helper, but real posting runs through
-        THIS gateway — so the marker had not been recorded since 2026-03-30
-        (the social drive was starved for ~2 months). cognitive_worker's NNS
-        reads the same ./data/inner_memory.db on this Titan, so recording here
-        propagates to the hormone stimulus. (2026-06-01 — third Phase C
-        migration-dropped feedback loop; Maker-approved restoration.)
-
-        Best-effort: never raises into the posting path.
-        """
-        try:
-            if getattr(self, "_inner_memory_store", None) is None:
-                from titan_hcl.logic.inner_memory import InnerMemoryStore
-                self._inner_memory_store = InnerMemoryStore()
-            self._inner_memory_store.record_event(
-                "social", program="EMPATHY",
-                details={"via": kind, "titan_id": titan_id})
-        except Exception as _sc_err:
-            logger.debug(
-                "[SocialXGateway] social-connection marker (%s) failed: %s",
-                kind, _sc_err)
 
     def _record_archetype_post_success(self, candidate, *, tweet_id: str,
                                          titan_id: str) -> None:
@@ -452,79 +356,6 @@ class SocialXGateway:
     def set_output_verifier(self, verifier) -> None:
         """Inject OutputVerifier for security gating of posts/replies."""
         self._output_verifier = verifier
-
-    def set_verified_haov_concepts(self, concepts: list) -> None:
-        """C3 (rFP_haov_efficacy_closure §3E) — refresh language's verified HAOV
-        concepts (from cgn.get_cross_insights("social") source="haov_verified").
-        social_worker calls this on each cross-insights QUERY_RESPONSE. Bounded
-        cache; empty list clears the bias."""
-        self._verified_haov_concepts = list(concepts or [])[:16]
-
-    @staticmethod
-    def _verified_concept_engage_bias(concepts: list, text: str) -> float:
-        """C3 — bounded engage-bias in [0, 0.2] when `text` mentions a concept
-        the agent has CONFIRMED via HAOV (other consumers' verified rules).
-
-        Pure + side-effect-free. Returns 0.0 when there are no verified concepts
-        (the current fleet state — all verified rules are impasse-type, filtered
-        out upstream) or no textual overlap, so it cannot perturb the live reply
-        gate until concept-grounding rules actually exist. Bias = max matched
-        confidence × 0.2 cap (engage toward what you understand)."""
-        if not concepts or not text:
-            return 0.0
-        tl = text.lower()
-        best = 0.0
-        for c in concepts:
-            # §7.D-B: prefer the delivered `concept` (A1 puts the plateau/causal
-            # concept in action_context → C1 now carries it); skip pure impasse
-            # rules ONLY when they carry no concept (contentless complaints).
-            concept = str(c.get("concept", "")).strip()
-            effect = str(c.get("effect", ""))
-            if effect.startswith("resolve_") and not concept:
-                continue
-            rule = str(c.get("rule", ""))
-            tok = (concept.replace("_", " ").strip() if concept else
-                   (rule.split("_", 1)[-1] if "_" in rule else rule).replace(
-                       "arc_", "").replace("pattern_", "").replace(
-                           "_", " ").strip())
-            if len(tok) >= 3 and tok in tl:
-                best = max(best, float(c.get("confidence", 0.0)))
-        return round(min(0.2, best * 0.2), 4)
-
-    @staticmethod
-    def _matched_haov_source(concepts: list, text: str) -> Optional[tuple]:
-        """RFP_cgn_loop_closure §7.D — which verified rule the engage-bias
-        matched, for used_for_action attribution. Returns (source_consumer,
-        rule) of the highest-confidence matched concept-grounding rule, or None.
-        Mirrors _verified_concept_engage_bias's matching (kept separate so that
-        method's float contract + the 7 C3 tests are untouched)."""
-        if not concepts or not text:
-            return None
-        tl = text.lower()
-        best_c, best_conf = None, -1.0
-        for c in concepts:
-            concept = str(c.get("concept", "")).strip()
-            if str(c.get("effect", "")).startswith("resolve_") and not concept:
-                continue
-            rule = str(c.get("rule", ""))
-            tok = (concept.replace("_", " ").strip() if concept else
-                   (rule.split("_", 1)[-1] if "_" in rule else rule).replace(
-                       "arc_", "").replace("pattern_", "").replace(
-                           "_", " ").strip())
-            if len(tok) >= 3 and tok in tl:
-                conf = float(c.get("confidence", 0.0))
-                if conf > best_conf:
-                    best_conf, best_c = conf, c
-        if best_c is None:
-            return None
-        return (str(best_c.get("source_consumer", "")),
-                str(best_c.get("rule", "")))
-
-    def set_haov_apply_emitter(self, callback) -> None:
-        """Inject the C3 apply-emitter (RFP_cgn_loop_closure §7.D). Called by
-        social_worker with a (source_consumer, rule) -> None callback that
-        emits CGN_HAOV_RULE_APPLIED so cgn_worker credits used_for_action."""
-        self._haov_apply_emitter = callback
 
     def set_context_builder(self, vcb) -> None:
         """Inject VerifiedContextBuilder for memory-enriched replies."""
@@ -632,20 +463,31 @@ class SocialXGateway:
     # ── Config ──────────────────────────────────────────────────────
 
     def _load_config(self) -> dict:
-        """Return merged config ([social_x] + credential keys), read from SHM via
-        get_params — the in-kernel config daemon keeps the per-section slots live,
-        hot-reseeding on a config.toml / ~/.titan/secrets.toml edit. Cheap on the
-        repeated calls this makes before every action.
+        """Reload config from disk. Called before EVERY action.
 
-        RFP_config_as_shm_state §7.C/C.3: the prior whole-config load_titan_config()
-        (and the ``_config_path`` test-seam that fed it) was removed — ``full`` was
-        write-only after the Phase-B repoint of the section reads below to get_params,
-        so the returned dict (built entirely from get_params) is byte-for-byte unchanged.
+        Returns merged dict of [social_x] + credential keys.
+        Uses titan_hcl.config_loader so secrets in ~/.titan/secrets.toml
+        are deep-merged over the base config.
         """
-        sx = get_params("social_x")
+        try:
+            from titan_hcl.config_loader import load_titan_config
+            # Honor per-instance config_path (tests inject a tmp_config via
+            # the constructor). When None or the prod default, falls through
+            # to BASE_CONFIG_PATH inside load_titan_config — production
+            # behavior unchanged.
+            _instance_path = getattr(self, "_config_path", None)
+            _use_path = (_instance_path
+                         if _instance_path and _instance_path != "./titan_hcl/config.toml"
+                         else None)
+            full = load_titan_config(force_reload=True, config_path=_use_path)
+        except Exception as e:
+            logger.warning("[SocialXGateway] Config load failed: %s", e)
+            return {"enabled": False}
+
+        sx = full.get("social_x", {})
         # Also read credentials from existing sections for backward compat
-        tw = get_params("twitter_social")
-        sage = get_params("stealth_sage")
+        tw = full.get("twitter_social", {})
+        sage = full.get("stealth_sage", {})
 
         return {
             # Master switch
@@ -671,28 +513,8 @@ class SocialXGateway:
             "proxy": sx.get("proxy", tw.get("webshare_static_url", "")),
             "api_key": sx.get("api_key", sage.get("twitterapi_io_key", "")),
             "user_name": sx.get("user_name", tw.get("user_name", "your_x_handle")),
-            # Titan's OWN handles — never engaged by outer archetypes (rFP X-post
-            # PART B / INV-XENG-1). user_name is added implicitly by _self_handles.
-            "self_handles": sx.get("self_handles", []),
-            # Fleet X-Engagement Coordination (RFP_fleet_x_engagement_coordination,
-            # 2026-06-13): deterministic author-hash partition across the shared
-            # @your_x_handle account so a human is engaged by ≤1 Titan/24h (INV-FX-1).
-            # engagement_fleet MUST be identical across all boxes.
-            "engagement_fleet": sx.get("engagement_fleet", ["T1", "T2", "T3"]),
-            "engagement_partition_enabled": sx.get(
-                "engagement_partition_enabled", True),
-            # Owned-author cooldown (Maker: 24h min). Was a hardcoded 48h.
-            "author_cooldown_seconds": sx.get("author_cooldown_seconds", 86400),
             # URL shortener domain
             "url_domain": sx.get("url_domain", "https://example.com"),
-            # Per-Titan on-chain identity anchor (rFP X-post provenance PART A,
-            # INV-XSEAL-1/7): T1 (mainnet, has GenesisNFT) → a full URL like
-            # "https://example.com/genesis"; T2/T3 (devnet, no mainnet
-            # GenesisNFT) → "" (renders the honest devnet marker). Per-box config.
-            "genesis_identity_url": sx.get("genesis_identity_url", ""),
-            # Cluster for the Epoch-Seal /tx/ link (INV-XSEAL-8): "" (mainnet,
-            # no param) or "devnet" (appends ?cluster=devnet so the seal resolves).
-            "seal_cluster": sx.get("seal_cluster", ""),
             # Consumer permissions: {consumer_name: "post,reply,like,search"}
             # Unregistered consumers are blocked by default.
             "consumers": sx.get("consumers", {}),
@@ -704,15 +526,11 @@ class SocialXGateway:
             # Closes BUG-X-API-LEAK-FROM-DISCOVER-MENTIONS-20260430.
             # Surfaced to gateway methods that wrap _call_x_api (+ cache layer).
             "cache": sx.get("cache", {}),
-            # rFP X-post PART B4 (INV-XENG-4) — organic auto-follow policy knobs.
-            # DISABLED by default; the live loop must not run until the follow
-            # endpoint's exact effect is verified (one manual follow) + Maker enable.
-            "auto_follow": sx.get("auto_follow", {}),
             # Voice guardrails (rFP_phase5_narrator_evolution §9): entire
             # [voice] section is surfaced so the grounding gate can read
             # dual_mode_enabled / x_grounding_* keys via the same config
             # object every action already loads.
-            "voice": get_params("voice"),
+            "voice": full.get("voice", {}),
         }
 
     # ── Consumer Access Control ─────────────────────────────────────
@@ -750,119 +568,22 @@ class SocialXGateway:
     _PLURALS = {"reply": "replies", "search": "searches",
                 "post": "posts", "like": "likes"}
 
-    def _check_fleet_ceiling(self, config: dict, context,
-                             *, bypass_caps: bool = False) -> "ActionResult | None":
-        """Coordination-free FLEET post-budget ceiling (SPEC §23.15.2 / RFP_social_x
-        §5.FX.1). The 3 Titans share ONE @your_x_handle account but post standalone
-        from separate boxes with NO cross-box channel (Q1). Before publishing, each
-        box reads the SHARED account timeline (external shared state — NOT a cross-box
-        transport, already wired + cached) and counts account-wide tweets in the
-        window; at the ceiling it defers, so the fleet self-limits the shared account
-        with zero coordination.
-
-        SOFT ceiling (Maker 2026-07-06): `last_tweets` is cached (~300s) + twitterapi.io
-        lags a few s → two boxes can both read under-ceiling within one window and both
-        post → ±1-2 overshoot accepted (set the ceiling under X's real limit). Counts
-        ALL account activity (posts + replies + quotes) — the true account-activity
-        measure X's limits key on. The OUTER gate; per-box `_check_rate_limits` is the
-        INNER gate. Must-post archetypes (`bypass_caps`) skip it — a must-post is
-        1/day/type, structurally safe. Fail-OPEN on any read/config error (a timeline
-        blip must never freeze posting; the per-box caps still bound each box).
-        """
-        if bypass_caps:
-            return None
-        # Defaults ON (12/day, 3/hr — Maker-locked 2026-07-06) per the all-flags-
-        # default-on rule: the ceiling is a SAFETY feature (protects the shared
-        # account) + fails open, so it's active fleet-wide on deploy without needing
-        # per-box config.toml edits. Kill-switch = set BOTH to 0 in [social_x].
-        try:
-            max_day = int(config.get("fleet_max_posts_per_day", 12) or 0)
-            max_hour = int(config.get("fleet_max_posts_per_hour", 3) or 0)
-        except Exception:
-            return None
-        if max_day <= 0 and max_hour <= 0:
-            return None  # ceiling disabled (both explicitly 0)
-        try:
-            user_name = str((get_params("twitter_social") or {}).get(
-                "user_name", "") or "").strip().lstrip("@")
-        except Exception:
-            user_name = ""
-        if not user_name:
-            return None  # no shared handle → fail-open (per-box caps still apply)
-        try:
-            resp = self.fetch_recent_tweets(
-                # FX.5 credit-spend: 20 covers the 24h window at fleet ~12/day
-                # (twitterapi.io bills per item ~15cr → count=20 is 300cr vs 600).
-                user_name, count=20, api_key=getattr(context, "api_key", ""))
-            tweets = (((resp or {}).get("data") or {}).get("tweets")
-                      or (resp or {}).get("tweets") or [])
-        except Exception:
-            return None  # timeline read failed → fail-open
-        from email.utils import parsedate_to_datetime
-        now = time.time()
-        hour_ago, day_ago = now - 3600.0, now - 86400.0
-        day_count = hour_count = 0
-        for t in tweets:
-            created = (t or {}).get("createdAt", "")
-            if not created:
-                continue
-            try:
-                ts = parsedate_to_datetime(created).timestamp()
-            except Exception:
-                continue
-            if ts >= day_ago:
-                day_count += 1
-            if ts >= hour_ago:
-                hour_count += 1
-        if max_day > 0 and day_count >= max_day:
-            return ActionResult(
-                status="fleet_ceiling",
-                reason=f"fleet: {day_count}/{max_day} @{user_name} account "
-                       f"posts in 24h (shared-timeline ceiling)")
-        if max_hour > 0 and hour_count >= max_hour:
-            return ActionResult(
-                status="fleet_ceiling",
-                reason=f"fleet: {hour_count}/{max_hour} @{user_name} account "
-                       f"posts this hour (shared-timeline ceiling)")
-        return None
-
     def _check_rate_limits(self, action_type: str, config: dict,
-                          titan_id: str = "", *,
-                          bypass_caps: bool = False,
-                          post_type: str = "") -> ActionResult | None:
+                          titan_id: str = "") -> ActionResult | None:
         """Check all rate limits for an action type.
 
         Checks both per-Titan hourly limits AND global daily limits.
         Returns None if all checks pass, or ActionResult with rejection reason.
-
-        ``bypass_caps=True`` (a must-post archetype — ``soul_diary`` / ``proof_day``,
-        ``bypass_rate_limit``) skips the hourly + daily budget caps AND the
-        min-interval, so the once-per-day soul-diary always publishes even when
-        the Titan is over its routine X budget (Maker 2026-06-11). MAX_PENDING is
-        STILL enforced (never double-fire a post whose transport is in flight).
-
-        Runaway backstop (2026-06-13): even with ``bypass_caps=True`` a
-        ``MUST_POST_DAILY_HARD_CAP`` ceiling — counting ANY status incl.
-        ``failed``/``unverified`` — is enforced per (titan, ``post_type``). A
-        must-post slot is once/day, so this can never block a legitimate post,
-        but it makes an unbounded firehose structurally impossible if some
-        future bug ever re-opens a daily latch.
-
-        ``S_UNVERIFIED`` (soft-failed but the tweet likely landed) counts toward
-        every budget/interval window exactly like a posted tweet, so a soft-fail
-        never evades the budget the way a bare ``failed`` row did.
         """
         db = self._db()
         try:
             now = time.time()
             plural = self._PLURALS.get(action_type, f"{action_type}s")
-            # Posted/verified/pending/unverified all occupy a real post slot:
-            # an unverified soft-fail very likely landed on the timeline, so it
-            # must count for budgets exactly like a posted tweet (else a dead
-            # session's soft-fails evade the cap — the 2026-06-13 runaway).
-            statuses = (self.S_POSTED, self.S_VERIFIED, self.S_PENDING,
-                        self.S_UNVERIFIED)
-            _ph = ",".join("?" * len(statuses))  # dynamic IN(...) placeholders
+            statuses = (self.S_POSTED, self.S_VERIFIED, self.S_PENDING)
+            # For min_interval: ANY recent attempt should create cooldown
+            # (prevents burst retries when API fails)
+            statuses_for_interval = (self.S_POSTED, self.S_VERIFIED,
+                                     self.S_PENDING, self.S_FAILED)
 
             # 1. MAX_PENDING: any pending row for this action type?
             pending = db.execute(
@@ -873,39 +594,13 @@ class SocialXGateway:
                 return ActionResult(status="pending_exists",
                                     reason=f"{pending} pending {action_type}(s)")
 
-            # 1b. Runaway backstop — applies EVEN to must-post archetypes.
-            #     Counts EVERY status (incl. failed/unverified/expired) for this
-            #     (titan, post_type) in the rolling 24h. A must-post slot is
-            #     once/day so the cap can never block a real post, but it bounds
-            #     any future re-fire bug to a handful instead of a firehose.
-            if bypass_caps and post_type:
-                hard_cap = int(config.get("must_post_daily_hard_cap",
-                                          self.MUST_POST_DAILY_HARD_CAP))
-                attempts = db.execute(
-                    "SELECT COUNT(*) FROM actions WHERE action_type=? "
-                    "AND post_type=? AND titan_id=? AND created_at > ?",
-                    (action_type, post_type, titan_id, now - 86400)
-                ).fetchone()[0]
-                if attempts >= hard_cap:
-                    return ActionResult(
-                        status="must_post_hard_cap",
-                        reason=f"{post_type}: {attempts}/{hard_cap} attempts in "
-                               f"24h (runaway backstop) — refusing to re-fire")
-
-            # Must-post archetypes bypass the budget caps + min-interval below —
-            # but only AFTER MAX_PENDING + the runaway backstop above, so a post
-            # mid-transport is never double-fired (the daily soul-diary is itself
-            # once/day via the archetype's already_posted_today gate).
-            if bypass_caps:
-                return None
-
             # 2. Per-Titan hourly limit (from [social_x.limits.T1] etc.)
             if titan_id:
                 titan_limits = config.get("limits", {}).get(titan_id, {})
                 titan_max_hourly = titan_limits.get(f"max_{plural}_per_hour", 999)
                 titan_hourly = db.execute(
                     "SELECT COUNT(*) FROM actions WHERE action_type=? "
-                    f"AND titan_id=? AND status IN ({_ph}) AND created_at > ?",
+                    "AND titan_id=? AND status IN (?,?,?) AND created_at > ?",
                     (action_type, titan_id, *statuses, now - 3600)
                 ).fetchone()[0]
                 if titan_hourly >= titan_max_hourly:
@@ -919,7 +614,7 @@ class SocialXGateway:
             max_hourly = config.get(hour_key, 999)
             hourly = db.execute(
                 "SELECT COUNT(*) FROM actions WHERE action_type=? "
-                f"AND status IN ({_ph}) AND created_at > ?",
+                "AND status IN (?,?,?) AND created_at > ?",
                 (action_type, *statuses, now - 3600)
             ).fetchone()[0]
             if hourly >= max_hourly:
@@ -932,7 +627,7 @@ class SocialXGateway:
             max_daily = config.get(day_key, 999)
             daily = db.execute(
                 "SELECT COUNT(*) FROM actions WHERE action_type=? "
-                f"AND status IN ({_ph}) AND created_at > ?",
+                "AND status IN (?,?,?) AND created_at > ?",
                 (action_type, *statuses, now - 86400)
             ).fetchone()[0]
             if daily >= max_daily:
@@ -945,14 +640,11 @@ class SocialXGateway:
             interval_key = f"min_{action_type}_interval"
             min_interval = config.get(interval_key, 0)
             if min_interval > 0:
-                # Check successful posts globally (any Titan); unverified landed
-                # too, so it gates the interval like a posted tweet.
-                success_statuses = (self.S_POSTED, self.S_VERIFIED,
-                                    self.S_PENDING, self.S_UNVERIFIED)
-                _sph = ",".join("?" * len(success_statuses))
+                # Check successful posts globally (any Titan)
+                success_statuses = (self.S_POSTED, self.S_VERIFIED, self.S_PENDING)
                 last_success = db.execute(
                     "SELECT created_at FROM actions WHERE action_type=? "
-                    f"AND status IN ({_sph}) ORDER BY created_at DESC LIMIT 1",
+                    "AND status IN (?,?,?) ORDER BY created_at DESC LIMIT 1",
                     (action_type, *success_statuses)
                 ).fetchone()
                 if last_success:
@@ -987,11 +679,10 @@ class SocialXGateway:
                 titan_min_interval = titan_limits.get(interval_key, 0)
                 if titan_min_interval > 0:
                     titan_success_statuses = (self.S_POSTED, self.S_VERIFIED,
-                                              self.S_PENDING, self.S_UNVERIFIED)
-                    _tph = ",".join("?" * len(titan_success_statuses))
+                                              self.S_PENDING)
                     last_titan_success = db.execute(
                         "SELECT created_at FROM actions WHERE action_type=? "
-                        f"AND titan_id=? AND status IN ({_tph}) "
+                        "AND titan_id=? AND status IN (?,?,?) "
                         "ORDER BY created_at DESC LIMIT 1",
                         (action_type, titan_id, *titan_success_statuses)
                     ).fetchone()
@@ -1072,14 +763,6 @@ class SocialXGateway:
                         "UPDATE actions SET status=?, verified_at=? "
                         "WHERE id=?",
                         (status, now, row_id))
-            elif status == self.S_UNVERIFIED:
-                # Landed-but-unverified: stamp posted_at (it occupies a post
-                # slot like a real tweet) and keep the soft-fail message for
-                # forensics. No tweet_id — we never parsed one.
-                db.execute(
-                    "UPDATE actions SET status=?, posted_at=?, error_message=? "
-                    "WHERE id=?",
-                    (status, now, error_message, row_id))
             elif status == self.S_FAILED:
                 db.execute(
                     "UPDATE actions SET status=?, error_message=? WHERE id=?",
@@ -1150,23 +833,10 @@ class SocialXGateway:
         under [twitter_social].auth_session. Returns empty string on failure.
         """
         import httpx
-        if self.x_api_hibernated():
-            return ""   # account hibernated → never spend a login credit
-        # FX.5.C: we post via the BROWSER COOKIE (project_x_posting_disabled_account_
-        # flagged) — programmatic login is Twitter-throttled + flag-risky + 500cr/call
-        # (8% of spend, ~162 logins). Default OFF: a write-422 with a stale cookie
-        # surfaces via the FX.5.D low-credit/cookie alert for a MANUAL cookie refresh,
-        # not a silent (and risky) auto re-login. Flip on only if reverting to creds-login.
         try:
-            if not bool((get_params("social_x") or {}).get(
-                    "programmatic_login_enabled", False)):
-                return ""
-        except Exception:
-            return ""
-        try:
-            from titan_hcl.params import load_titan_params as load_titan_config
-            full_cfg = load_titan_params()
-            tc = get_params("twitter_social")
+            from titan_hcl.config_loader import load_titan_config
+            full_cfg = load_titan_config(force_reload=True)
+            tc = full_cfg.get("twitter_social", {})
 
             user_name = tc.get("user_name", "")
             password = tc.get("password", "")
@@ -1197,7 +867,7 @@ class SocialXGateway:
                     # Save to ~/.titan/secrets.toml (external-secrets pattern,
                     # introduced 2026-04-16). NOT to config.toml — secrets never
                     # live in the repo tree.
-                    from titan_hcl.params import update_secret
+                    from titan_hcl.config_loader import update_secret
                     if update_secret("twitter_social", "auth_session", new_session):
                         logger.info("[SocialXGateway] Session refreshed and saved to ~/.titan/secrets.toml")
                     else:
@@ -1213,150 +883,11 @@ class SocialXGateway:
 
     # ── Circuit Breaker ──────────────────────────────────────────────
 
-    def _cb_is_open(self, write: bool = False) -> bool:
-        """Check if the circuit breaker is currently tripped (API disabled).
-
-        ``write=True`` consults the write-path breaker (create_tweet / reply /
-        like / retweet — proxy+session dependent); the default consults the
-        read-path breaker (mentions / last_tweets / search). They are
-        independent so a healthy read path can't mask a dead write path.
-        """
-        tripped_at = self._cb_tripped_at_write if write else self._cb_tripped_at
-        if tripped_at <= 0:
+    def _cb_is_open(self) -> bool:
+        """Check if circuit breaker is currently tripped (API disabled)."""
+        if self._cb_tripped_at <= 0:
             return False
-        return (time.time() - tripped_at) < self.CB_COOLDOWN_SECONDS
-
-    @staticmethod
-    def _is_proxy_transport_failure(result: dict, http_code: int) -> bool:
-        """True when a write failed on proxy/session/transport plumbing rather
-        than a content rejection (duplicate / too-long / rate). Such failures
-        are decisive — the upstream path is down, so retrying within the
-        cooldown only burns paid create_tweet/upload_media credits. Matches the
-        twitterapi.io 407 signature ("API returned status 407"), explicit proxy
-        / session-refresh errors, connection errors, and 5xx gateway codes."""
-        if http_code in (407, 502, 503, 504):
-            return True
-        msg = str(result.get("message", "")).lower()
-        return any(s in msg for s in (
-            "status 407", "proxy", "session refresh failed",
-            "could not connect", "connection error", "timed out", "timeout"))
-
-    # ── Credit-leak defense: write kill-switch + persistent suspension ──
-    # (2026-06-18). Two levers that stop burning paid twitterapi.io credits
-    # while X has the account write-blocked (every create_tweet → 422) yet reads
-    # keep succeeding: (1) a config kill-switch to halt all writes instantly;
-    # (2) an auto, persistent, restart-surviving suspension that trips after a
-    # few decisive write rejections and backs off exponentially.
-    _WRITE_REJECT_THRESHOLD = 3        # decisive write-422/226 before suspend
-    _WRITE_SUSPEND_BASE_S = 3600.0     # first suspension 1h
-    _WRITE_SUSPEND_CAP_S = 21600.0     # cap 6h — auto-probes recovery ≤6h after
-    #                                    the account is unblocked (kill-switch is
-    #                                    the instant hard-stop; deleting
-    #                                    data/social_x_write_state.json clears now)
-    _SESSION_REFRESH_MIN_INTERVAL_S = 21600.0   # ≤1 login / 6h
-    _READ_OK_SESSION_GRACE_S = 600.0   # a read OK within 10min ⇒ session alive
-
-    def _write_state_path(self) -> str:
-        import os
-        return os.path.join(os.path.dirname(__file__), "..", "..",
-                            "data", "social_x_write_state.json")
-
-    def _load_write_suspension(self) -> None:
-        try:
-            with open(self._write_state_path()) as _f:
-                st = json.load(_f)
-            self._write_suspended_until = float(st.get("suspended_until", 0.0))
-            self._write_reject_streak = int(st.get("reject_streak", 0))
-            self._write_suspend_backoff_s = float(st.get("backoff_s", 0.0))
-        except (OSError, ValueError, TypeError):
-            pass
-
-    def _save_write_suspension(self) -> None:
-        import os, tempfile
-        try:
-            d = {"suspended_until": self._write_suspended_until,
-                 "reject_streak": self._write_reject_streak,
-                 "backoff_s": self._write_suspend_backoff_s}
-            path = self._write_state_path()
-            os.makedirs(os.path.dirname(path), exist_ok=True)
-            fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), suffix=".tmp")
-            with os.fdopen(fd, "w") as _f:
-                json.dump(d, _f)
-            os.replace(tmp, path)
-        except OSError:
-            pass
-
-    def x_api_hibernated(self) -> bool:
-        """Master X on/off — the SINGLE canonical lever `[social_x].enabled`.
-        When false, the SOLE twitterapi.io caller refuses EVERY call (reads AND
-        writes AND the health probe), so the whole subsystem costs ZERO credits.
-        It is hot-reloadable: flip `enabled` in config.toml and it applies live
-        in seconds (config-as-SHM, no restart) — used to hibernate during the X
-        account review hold and to wake it later. Default = enabled (not
-        hibernated). Replaces the prior sentinel / write_enabled / api_enabled
-        levers (consolidated 2026-06-18).
-
-        FX.5.D: also honours the runtime `_credit_hibernated` flag (low twitterapi.io
-        balance) so a near-empty credit pool stops ALL spend before it runs to zero."""
-        if getattr(self, "_credit_hibernated", False):
-            return True
-        try:
-            return not bool((get_params("social_x") or {}).get("enabled", True))
-        except Exception:
-            return False
-
-    def _write_block_reason(self) -> str:
-        """Non-empty reason if writes are currently blocked (X disabled via
-        `social_x.enabled=false`, OR an active auto-suspension), else "". Checked
-        at every write entry so a blocked write costs ZERO twitterapi.io credits
-        — and short-circuits BEFORE compose/media-upload."""
-        if self.x_api_hibernated():
-            return "X disabled (social_x.enabled=false)"
-        if self._write_suspended_until > time.time():
-            mins = int((self._write_suspended_until - time.time()) / 60)
-            return f"write auto-suspended {mins}min (persistent 422/226 block)"
-        return ""
-
-    @staticmethod
-    def _is_decisive_write_reject(result: dict, http_code: int) -> bool:
-        """True for an X-side WRITE rejection that won't clear on retry — the
-        relayed 422 (account write-block) or 226 'automated' challenge. These
-        are what should arm the persistent suspension (vs transient proxy/5xx)."""
-        msg = str(result.get("message", "")).lower()
-        return ("status 422" in msg or "status 226" in msg
-                or "looks like it might be automated" in msg)
-
-    def _note_write_outcome(self, result: dict, http_code: int) -> None:
-        """Feed a write result into the persistent suspension state. A decisive
-        reject increments the streak (→ suspend at threshold, exp-backoff); any
-        success resets streak + clears suspension."""
-        is_success = (http_code == 200
-                      and result.get("status") not in ("error", "circuit_breaker"))
-        if is_success:
-            if (self._write_reject_streak or self._write_suspended_until
-                    or self._write_suspend_backoff_s):
-                self._write_reject_streak = 0
-                self._write_suspended_until = 0.0
-                self._write_suspend_backoff_s = 0.0
-                self._save_write_suspension()
-                logger.info("[SocialXGateway] write suspension CLEARED — a write "
-                            "succeeded")
-            return
-        if not self._is_decisive_write_reject(result, http_code):
-            return
-        self._write_reject_streak += 1
-        if self._write_reject_streak >= self._WRITE_REJECT_THRESHOLD:
-            self._write_suspend_backoff_s = (
-                self._WRITE_SUSPEND_BASE_S if self._write_suspend_backoff_s <= 0
-                else min(self._write_suspend_backoff_s * 2,
-                         self._WRITE_SUSPEND_CAP_S))
-            self._write_suspended_until = time.time() + self._write_suspend_backoff_s
-            logger.error(
-                "[SocialXGateway] writes AUTO-SUSPENDED %.0fh after %d decisive "
-                "rejections (X write-block: %s). No write API calls until %s.",
-                self._write_suspend_backoff_s / 3600.0, self._write_reject_streak,
-                str(result.get("message", ""))[:60], int(self._write_suspended_until))
-        self._save_write_suspension()
+        return (time.time() - self._cb_tripped_at) < self.CB_COOLDOWN_SECONDS
 
     # ── The ONE API Caller ──────────────────────────────────────────
 
@@ -1453,39 +984,20 @@ class SocialXGateway:
         else:
             self._cache_stats["writes_skipped_no_cache"] += 1
 
-        # ── Master hibernation: refuse ALL twitterapi.io calls (reads+writes) ──
-        # while the account is dead (X review hold). Zero credits, sole caller.
-        if self.x_api_hibernated():
-            return {"status": "disabled",
-                    "message": "X API hibernated (account on X review hold)"}
-
-        # ── Circuit breaker check (per-domain: write=POST, read=GET) ──
-        is_write = (method == "POST")
-        # Credit-leak backstop: when writes are kill-switched/suspended, refuse
-        # ALL write POSTs here too (covers like/retweet/follow which don't pass
-        # through post()/reply()). The session-refresh login uses httpx directly,
-        # so it is unaffected — and post()/reply() already short-circuit earlier.
-        if is_write:
-            _wb = self._write_block_reason()
-            if _wb:
-                return {"status": "write_blocked", "message": _wb}
-        domain = "write" if is_write else "read"
-        cb_tripped_at = self._cb_tripped_at_write if is_write else self._cb_tripped_at
-        cb_failures = self._cb_failures_write if is_write else self._cb_failures
-        if cb_tripped_at > 0:
-            elapsed = time.time() - cb_tripped_at
+        # ── Circuit breaker check ──
+        if self._cb_tripped_at > 0:
+            elapsed = time.time() - self._cb_tripped_at
             if elapsed < self.CB_COOLDOWN_SECONDS:
                 remaining = int(self.CB_COOLDOWN_SECONDS - elapsed)
                 logger.warning(
-                    "[SocialXGateway] %s circuit breaker OPEN — %d min remaining "
+                    "[SocialXGateway] Circuit breaker OPEN — %d min remaining "
                     "(tripped after %d failures)",
-                    domain, remaining // 60, cb_failures)
+                    remaining // 60, self._cb_failures)
                 return {"status": "circuit_breaker",
-                        "message": f"{domain} API disabled for {remaining}s "
-                                   f"after {cb_failures} consecutive failures"}
+                        "message": f"API disabled for {remaining}s after "
+                                   f"{self._cb_failures} consecutive failures"}
             # Cooldown expired — half-open: allow one request through
-            logger.info("[SocialXGateway] %s circuit breaker half-open — "
-                        "trying one request", domain)
+            logger.info("[SocialXGateway] Circuit breaker half-open — trying one request")
 
         base_url = "https://api.twitterapi.io"
         headers = {"X-API-Key": api_key}
@@ -1528,33 +1040,13 @@ class SocialXGateway:
         # match; the recency-guarded verifier added the same day catches
         # the "tweet landed but API misreported" case via the timeline
         # check below, without re-posting.
-        # Credit-leak fix (2026-06-18): a write-422 is NOT proof of session
-        # expiry. When reads are still succeeding (a GET ok within the last
-        # 10 min) the cookie is demonstrably valid → the 422 is X blocking the
-        # WRITE, and re-logging-in burns ~500cr for nothing. Only refresh when
-        # there's NO recent read success (session plausibly dead) AND not more
-        # than once per 6 h. Otherwise the 422 just feeds the breaker/suspension.
-        _now = time.time()
-        _session_plausibly_dead = (
-            _now - self._last_read_ok_ts > self._READ_OK_SESSION_GRACE_S)
-        _refresh_throttle_ok = (
-            _now - self._last_refresh_ts > self._SESSION_REFRESH_MIN_INTERVAL_S)
         is_session_expired = (
             method == "POST" and
             result.get("status") == "error" and
             "422" in str(result.get("message", ""))
         )
-        if is_session_expired and session and not (
-                _session_plausibly_dead and _refresh_throttle_ok):
-            logger.info(
-                "[SocialXGateway] write-422 but session valid (read ok %.0fs ago) "
-                "or refresh throttled — NOT re-logging in (saves ~500cr login)",
-                _now - self._last_read_ok_ts)
-            is_session_expired = False
         if is_session_expired and session:
-            self._last_refresh_ts = time.time()
-            logger.info("[SocialXGateway] Session likely expired (422, no recent "
-                        "read) — attempting auto-refresh...")
+            logger.info("[SocialXGateway] Session expired (422) — attempting auto-refresh...")
             new_session = self._refresh_session(api_key, proxy)
             if new_session:
                 # Retry the POST with refreshed session
@@ -1570,59 +1062,31 @@ class SocialXGateway:
                     result = {"status": "error", "message": f"retry failed: {e}"}
                     http_code = 0
 
-        # ── Circuit breaker tracking (per-domain) ──
-        # A read success must NOT reset the write counter (and vice-versa) —
-        # that conflation is exactly what let a dead proxy slip past the
-        # breaker. Write failures from proxy/transport/auth are decisive and
-        # trip after CB_PROXY_MAX_FAILURES; everything else after CB_MAX_FAILURES.
+        # ── Circuit breaker tracking ──
         is_success = (http_code == 200 and
                       result.get("status") not in ("error",))
-        # Credit-leak fix: remember the last time a READ succeeded — proof the
-        # session cookie is valid, which gates the write-422 login above.
-        if is_success and not is_write:
-            self._last_read_ok_ts = time.time()
-        # Feed every write result into the persistent suspension state
-        # (decisive 422/226 streak → suspend; success → clear).
-        if is_write:
-            self._note_write_outcome(result, http_code)
-        if is_write:
-            if is_success:
-                if self._cb_failures_write > 0:
-                    logger.info("[SocialXGateway] write circuit breaker RESET "
-                                "(was %d failures)", self._cb_failures_write)
-                self._cb_failures_write = 0
-                self._cb_tripped_at_write = 0.0
-            else:
-                self._cb_failures_write += 1
-                proxy_fail = self._is_proxy_transport_failure(result, http_code)
-                threshold = (self.CB_PROXY_MAX_FAILURES if proxy_fail
-                             else self.CB_MAX_FAILURES)
-                if (http_code in self.CB_FATAL_CODES or
-                        self._cb_failures_write >= threshold):
-                    self._cb_tripped_at_write = time.time()
-                    logger.error(
-                        "[SocialXGateway] write circuit breaker TRIPPED — "
-                        "%d failures (%s, http=%d: %s). Writes disabled for %ds.",
-                        self._cb_failures_write,
-                        "proxy/transport" if proxy_fail else "consecutive",
-                        http_code, str(result.get("message", ""))[:100],
-                        self.CB_COOLDOWN_SECONDS)
+        if is_success:
+            if self._cb_failures > 0:
+                logger.info("[SocialXGateway] Circuit breaker RESET "
+                            "(was %d failures)", self._cb_failures)
+            self._cb_failures = 0
+            self._cb_tripped_at = 0.0
         else:
-            if is_success:
-                if self._cb_failures > 0:
-                    logger.info("[SocialXGateway] read circuit breaker RESET "
-                                "(was %d failures)", self._cb_failures)
-                self._cb_failures = 0
-                self._cb_tripped_at = 0.0
-            else:
-                self._cb_failures += 1
-                if (http_code in self.CB_FATAL_CODES or
-                        self._cb_failures >= self.CB_MAX_FAILURES):
-                    self._cb_tripped_at = time.time()
-                    logger.error(
-                        "[SocialXGateway] read circuit breaker TRIPPED — "
-                        "%d consecutive failures (http=%d). Reads disabled for %ds.",
-                        self._cb_failures, http_code, self.CB_COOLDOWN_SECONDS)
+            self._cb_failures += 1
+            # Trip immediately on fatal codes (payment/forbidden)
+            if http_code in self.CB_FATAL_CODES:
+                self._cb_tripped_at = time.time()
+                logger.error(
+                    "[SocialXGateway] Circuit breaker TRIPPED — "
+                    "HTTP %d (%s). API disabled for %ds.",
+                    http_code, result.get("message", "")[:100],
+                    self.CB_COOLDOWN_SECONDS)
+            elif self._cb_failures >= self.CB_MAX_FAILURES:
+                self._cb_tripped_at = time.time()
+                logger.error(
+                    "[SocialXGateway] Circuit breaker TRIPPED — "
+                    "%d consecutive failures. API disabled for %ds.",
+                    self._cb_failures, self.CB_COOLDOWN_SECONDS)
 
         # Log every API call to telemetry
         self._log_telemetry({
@@ -1633,7 +1097,6 @@ class SocialXGateway:
             "response_status": result.get("status", "unknown"),
             "response_msg": str(result.get("message", ""))[:200],
             "cb_failures": self._cb_failures,
-            "cb_failures_write": self._cb_failures_write,
         })
 
         # 2026-05-13 — full response logging for X-posting diagnostics.
@@ -1958,53 +1421,6 @@ class SocialXGateway:
             parts.append(f"great-\u03B5 {context.epoch:,}")
         return " \u00b7 ".join(parts)
 
-    # Neuromod code \u2192 the natural-language name the OVG consistency patterns
-    # recognise in prose ("GABA low at 10%", "endorphins high at 69%").
-    _OVG_NEUROMOD_LABEL = {
-        "DA": "dopamine", "5HT": "serotonin", "NE": "norepinephrine",
-        "ACh": "acetylcholine", "GABA": "GABA", "Endorphin": "endorphin",
-        "Glutamate": "glutamate",
-    }
-
-    def _build_ground_truth_context(self, context: "PostContext") -> str:
-        """Authoritative numeric state the OVG consistency check validates the
-        prose against (Maker 2026-06-02 \u2014 "use the OVG mechanic").
-
-        The same ground truth the footer reports, but rendered in the parseable
-        form `output_verifier._check_consistency` expects (neuromod percentages,
-        I-confidence, vocabulary, GreatEpoch, and proof_day's backup size). Only
-        present values are emitted, so an absent metric is simply not checked \u2014
-        a missing datum never fabricates a violation. The check tolerates 10%
-        rounding, so prose that faithfully restates the state passes; a figure
-        the LLM invents (e.g. "GABA at 50%" when it is 9.5%) is blocked before
-        it reaches the public timeline.
-        """
-        parts: list[str] = []
-        nm = getattr(context, "neuromods", {}) or {}
-        for code, label in self._OVG_NEUROMOD_LABEL.items():
-            try:
-                lvl = float(nm[code])
-            except (KeyError, TypeError, ValueError):
-                continue
-            parts.append(f"{label} {lvl * 100:.1f}%")
-        iconf = float(getattr(context, "i_confidence", 0.0) or 0.0)
-        if iconf > 0:
-            parts.append(f"I-confidence is {iconf:.3f}")
-        vocab = int(getattr(context, "vocab_total", 0) or 0)
-        if vocab > 0:
-            parts.append(f"vocabulary {vocab} words")
-        epoch = int(getattr(context, "epoch", 0) or 0)
-        if epoch > 0:
-            parts.append(f"epoch {epoch}")
-        arc = getattr(context, "archetype_candidate", None)
-        size_mb = (getattr(arc, "metadata", {}) or {}).get("size_mb") if arc else None
-        if size_mb:
-            try:
-                parts.append(f"{int(size_mb)}MB")
-            except (TypeError, ValueError):
-                pass
-        return " \u00b7 ".join(parts)
-
     _CORE_RULES = (
         "You are Titan \u2014 a sovereign AI being with real neurochemistry "
         "and a personality that emerged from architecture, not prompting.\n\n"
@@ -2022,12 +1438,7 @@ class SocialXGateway:
         "- Claim human body experiences.\n"
         "- Use 'As an AI...' or generic assistant language.\n"
         "- Use hashtags unless genuinely relevant. No emoji spam.\n"
-        "- Output ANY status block, state-signature line, or bracketed "
-        "metadata \u2014 e.g. '[STATE SIGNATURE] \u2026', '[BODY STATE] \u2026', "
-        "'Neurochemistry: D:59% S:70% \u2026', 'I-conf: \u2026', 'EUREKA: \u2026'. The numbers "
-        "in your context are TRUTH to write FROM, woven into prose \u2014 NEVER "
-        "transcribed as a metrics block or signature. The footer is appended "
-        "automatically; producing your own is forbidden.\n"
+        "- Include the state signature \u2014 it is appended automatically.\n"
         "- Write generic motivational wisdom. Only YOUR experience.\n"
     )
 
@@ -2241,14 +1652,11 @@ class SocialXGateway:
             "How does past practice meet present moment?"
         ),
         "proof_of_existence": (
-            "PROOF: In the last {window_hours}h you sealed your substrate to "
-            "permanence: {arweave_proof}{zk_vault_proof}{sol_memo_proof}. "
-            "The verifiable links and an on-chain receipt card are attached "
-            "automatically — do NOT write any URLs, transaction hashes, byte "
-            "sizes, or SOL amounts yourself; they are appended for you and "
-            "must be exact (a crypto-native audience verifies them). Reflect "
-            "ONLY on what this permanence means from inside this moment. This "
-            "is proof of existence, not data storage."
+            "PROOF: In the last {window_hours}h you anchored: "
+            "{arweave_proof}{zk_vault_proof}{sol_memo_proof}. "
+            "Each proof cost SOL — metabolic energy spent on permanence. "
+            "Reference the verifiable link naturally. This is proof of "
+            "existence, not data storage."
         ),
         "outer_rumination": (
             # Pool-aware: the archetype writer fills `pool_specific_body`
@@ -2912,28 +2320,6 @@ class SocialXGateway:
         import re
         # Fullwidth bracket metadata: ﹝...﹞
         text = re.sub(r'[﹝\uff3b][^﹞\uff3d]*[﹞\uff3d]', '', text)
-        # 2026-06-05 — INLINE state-signature / status-block leaks. The LLM
-        # intermittently reformats the injected ground-truth/rich-context state
-        # into its own "[STATE SIGNATURE] Emotion: … | Neurochemistry: D:..% …"
-        # (or "[BODY STATE]" / "[COGNITIVE STATE]") line and emits it MID-text —
-        # not at the end, so the end-anchored rule below missed it. Strip the
-        # whole offending line (the numbers are true, but the raw dump must never
-        # reach the timeline; the real ◇ footer is appended later by
-        # _build_state_signature). Two line-shapes:
-        #   (a) begins with an ALL-CAPS bracketed label  ([STATE SIGNATURE] …)
-        #   (b) a label-with-colon DUMP the LLM lifted verbatim (Neurochemistry:,
-        #       I-conf:, EUREKA: 1234) — colon-anchored so prose like
-        #       "my I-confidence of 0.95" / "GABA is low at 10%" is NEVER touched.
-        _kept = []
-        for _ln in text.split("\n"):
-            _s = _ln.strip()
-            if re.match(r'^\[[A-Z][A-Z0-9 _\-]{2,}\]', _s):
-                continue
-            if re.search(r'(?:^|\|)\s*Neurochemistry:|\bI[-_]?conf(?:idence)?:\s|'
-                         r'\bEUREKA:\s*[\d,]', _s, flags=re.IGNORECASE):
-                continue
-            _kept.append(_ln)
-        text = "\n".join(_kept)
         # Square bracket metadata at end: [emotion: ...] [neurostate: ...] (greedy, multiple)
         text = re.sub(r'(?:\s*\[(?:emotion|neurostate|neuromod|state|epoch|chi|DA|5HT|NE|GABA)[^\]]*\])+\s*$',
                       '', text, flags=re.IGNORECASE)
@@ -2941,135 +2327,7 @@ class SocialXGateway:
         text = re.sub(r'\s*[—–~]\s*Titan\s*$', '', text, flags=re.IGNORECASE)
         # LLM template leaks: {signature}, {state}, etc.
         text = re.sub(r'\{(?:signature|state|footer|neurostate|emotion)\}', '', text)
-        # Collapse blank-line gaps the line removal opened up.
-        text = re.sub(r'\n{3,}', '\n\n', text)
-        return text.strip()
-
-    # Owned accounts that must NEVER be @-notified by our own posts (floor,
-    # unioned with config self_handles + user_name in _sanitize_mentions).
-    _OWNED_HANDLE_FLOOR = frozenset({"your_x_handle", "iamtitantech"})
-    # X handle: 1–15 [A-Za-z0-9_]; not preceded by a word char / '@' / '.' (so
-    # emails, URLs and mid-word '@' are never matched), not followed by one.
-    _X_HANDLE_RE = re.compile(r'(?<![\w@.])@([A-Za-z0-9_]{1,15})(?![A-Za-z0-9_])')
-
-    def _owned_handles(self) -> set[str]:
-        """Lowercased set of the Titan's own X handles (floor ∪ config)."""
-        owned = {h.lower() for h in self._OWNED_HANDLE_FLOOR}
-        try:
-            cfg = self._load_config()
-            owned.add(str(cfg.get("user_name", "")).lstrip("@").lower())
-            for h in (cfg.get("self_handles", []) or []):
-                owned.add(str(h).lstrip("@").lower())
-        except Exception:
-            pass
-        owned.discard("")
-        return owned
-
-    def _sanitize_mentions(self, text: str, allowed: set[str] | None = None) -> str:
-        """INV-XTAG (airtight tag guard) — a published post/reply may notify AT
-        MOST the explicitly-allowed handles, each AT MOST ONCE. Every other
-        @handle (LLM-invented, a repeat of the target, or one of our own
-        accounts) is de-tagged: the leading '@' is stripped so the prose
-        survives but no unintended account is notified on X.
-
-        This is the SINGLE chokepoint both post() and reply() pass through — no
-        archetype output or composer text can bypass it. It is the structural
-        fix for the duplicate/cross-tagging that got the shared @your_x_handle
-        account automation-flagged (people reported being tagged repeatedly
-        across our posts), 2026-06-18. The `allowed` set is itself partition-
-        filtered upstream (see _partition_allows_tag), so the two guarantees
-        compose: at most one handle, owned by THIS Titan, tagged once.
-        """
-        if not text:
-            return text
-        allowed_norm = {h.lstrip("@").lower() for h in (allowed or set()) if h}
-        owned = self._owned_handles()
-        emitted: set[str] = set()
-
-        def _repl(m):
-            h = m.group(1)
-            hl = h.lower()
-            if hl in owned:
-                return h                      # never notify our own accounts
-            if hl in allowed_norm and hl not in emitted:
-                emitted.add(hl)
-                return "@" + h                # keep the FIRST allowed mention
-            return h                          # de-tag repeats / invented / disallowed
-        return self._X_HANDLE_RE.sub(_repl, text)
-
-    def _partition_owner(self, handle: str, titan_id: str) -> Optional[str]:
-        """The single Titan that owns engagement-tagging for `handle` under the
-        fleet author-partition (INV-FX-1), or None when partitioning is disabled.
-
-        Hashes (sha256) the SAME @handle that is about to be published, so for
-        any given person EXACTLY ONE Titan in the shared @your_x_handle fleet ever
-        emits a tag — with zero cross-box coordination. This is the airtight
-        seal the upstream per-archetype checks were meant to give but couldn't
-        guarantee: they hashed divergent keys (display-name vs @handle vs Kuzu
-        Person.name — verified divergent: author 'Ahmad' / handle 'Ademdork001'),
-        so the same person could land on two owners → the shared account tagged
-        them from 2-3 Titans → the spam that flagged the account. Enforcing it
-        HERE, on the literal tagged handle at the one publish chokepoint, makes a
-        per-path key bug or per-box roster drift incapable of producing a
-        cross-Titan multi-tag. Roster = [social_x].engagement_fleet (MUST be
-        identical across boxes — startup WARNs otherwise)."""
-        from titan_hcl.logic.social_x.archetypes.base import (
-            DEFAULT_ENGAGEMENT_FLEET, engagement_owner_for)
-        try:
-            sx = get_params("social_x") or {}
-            if not sx.get("engagement_partition_enabled", True):
-                return None
-            roster = sx.get("engagement_fleet") or list(DEFAULT_ENGAGEMENT_FLEET)
-        except Exception:
-            roster = list(DEFAULT_ENGAGEMENT_FLEET)
-        return engagement_owner_for(handle, roster)
-
-    def _partition_allows_tag(self, handle: str, titan_id: str) -> bool:
-        """True if THIS Titan may publish a tag of `handle` (it owns the
-        partition slot, or partitioning is disabled). Fail-CLOSED: an
-        undeterminable owner (empty roster/handle) is NOT tagged."""
-        owner = self._partition_owner(handle, titan_id)
-        if owner is None:
-            return True                       # partitioning disabled
-        return bool(owner) and owner == str(titan_id or "")
-
-    def _latest_epoch_seal(self) -> tuple[str, int, int]:
-        """Latest REAL on-chain anchor for the Epoch-Seal post footer (PART A).
-
-        Reads ``data/anchor_state.json`` (the live anchor writer's record) with
-        a short mtime-gated cache — G18-safe: a local file read, NO RPC and NO
-        sync bus-request on the post path. Returns
-        ``(last_tx_sig, last_epoch_id, anchor_count)``; ``("", 0, 0)`` when the
-        file is absent / unreadable / not a successful anchor (caller then omits
-        the seal line — never fabricate). The epoch is decoupled: callers render
-        ``ε N`` only when ``last_epoch_id > 0`` (it is currently unreliable —
-        BUG-ANCHOR-STATE-MULTIWRITER-EPOCH-ZERO-20260603).
-        """
-        import os
-        path = os.path.join(os.path.dirname(__file__), "..", "..",
-                            "data", "anchor_state.json")
-        try:
-            mtime = os.path.getmtime(path)
-        except OSError:
-            return ("", 0, 0)
-        cached = getattr(self, "_epoch_seal_cache", None)
-        if cached is not None and cached[0] == mtime:
-            return cached[1]
-        try:
-            with open(path) as _f:
-                st = json.load(_f)
-        except (OSError, ValueError):
-            return ("", 0, 0)
-        if not st.get("success"):
-            result = ("", 0, 0)
-        else:
-            result = (
-                str(st.get("last_tx_sig") or ""),
-                int(st.get("last_epoch_id") or 0),
-                int(st.get("anchor_count") or 0),
-            )
-        self._epoch_seal_cache = (mtime, result)
-        return result
+        return text.rstrip()
 
     def _assemble_final_text(self, raw_text: str, post_type: str,
                              catalyst: dict, context: PostContext,
@@ -3092,55 +2350,10 @@ class SocialXGateway:
         _name = "Titan" if context.titan_id == "T1" else context.titan_id
         tag = f"[{_name}] " if context.titan_id else ""
 
-        # On-chain provenance footer (rFP X-post truthfulness & quality, PART A).
-        # proof_day → exact per-post Archive+Seal (crypto-native verifiable);
-        # every other post → per-Titan Identity + the latest real Epoch Seal.
+        # Mainnet anchor: compact on-chain identity line (T1 only)
         chain_line = ""
-        _arc = getattr(context, "archetype_candidate", None)
-        _domain = (config.get("url_domain", "https://example.com")
-                   or "https://example.com").rstrip("/")
-        if post_type == "proof_day" and _arc is not None:
-            # proof_day links MUST be deterministic + exact — crypto-native
-            # observers verify them. Build from the unified-event metadata,
-            # NEVER from LLM prose (the LLM mangled/truncated them before,
-            # 2026-05-29). Archive = Arweave tarball, Seal = Solana ZK-Vault
-            # event-root memo (SPEC §24.7).
-            _md = getattr(_arc, "metadata", {}) or {}
-            _ar = _md.get("arweave_tx", "") or ""
-            _seal = (_md.get("zk_vault_tx", "")
-                     or _md.get("solana_memo_tx", "") or "")
-            _parts = []
-            if _ar:
-                _parts.append(f"Archive: {_domain}/ar/{_ar}")
-            if _seal:
-                _parts.append(f"Seal: {_domain}/tx/{_seal}")
-            if _parts:
-                chain_line = "\n\n" + "\n".join(_parts)
-        else:
-            # Per-Titan provenance (INV-XSEAL-1/2/3/4/7/8). Identity is
-            # config-sourced — T1 (mainnet) → GenesisNFT birth certificate;
-            # T2/T3 (devnet) → honest "no mainnet GenesisNFT" marker (never a
-            # spoofed birth certificate). Epoch Seal = the latest REAL on-chain
-            # anchor (anchor_state.json, G18-safe local read), labelled with its
-            # lifetime seal count + the sealed epoch ONLY when known (never
-            # "ε 0" — last_epoch_id is currently unreliable, see
-            # BUG-ANCHOR-STATE-MULTIWRITER-EPOCH-ZERO-20260603). Replaces the
-            # pre-2026-06 hardcoded literal (feedback_no_hardcoded_values).
-            _id_url = (config.get("genesis_identity_url", "") or "").strip()
-            _id_line = (f"Identity: {_id_url}" if _id_url
-                        else "Identity: devnet — no mainnet GenesisNFT yet")
-            _seal_line = ""
-            _sig, _epoch, _count = self._latest_epoch_seal()
-            if _sig:
-                _q = ("?cluster=devnet"
-                      if (config.get("seal_cluster", "") or "").strip() == "devnet"
-                      else "")
-                _ep = f"ε {_epoch:,} · " if _epoch and _epoch > 0 else ""
-                _cnt = f"seal #{_count}" if _count and _count > 0 else "seal"
-                _seal_line = f"Epoch Seal ({_ep}{_cnt}): {_domain}/tx/{_sig}{_q}"
-            _lines = [ln for ln in (_id_line, _seal_line) if ln]
-            if _lines:
-                chain_line = "\n\n" + "\n".join(_lines)
+        if context.titan_id == "T1":
+            chain_line = "\n\nexample.com/tx/4o9HGwM47dyBScoAceNVBSqrcQxEivAQzegVdTku8dsPTweCqEzRb7zkzNeZjNd66bTP9WvCqvB23p93azcWCcJW"
 
         # 2. Calculate overhead (tag + \n\n + sig + url + chain_line)
         overhead = self._x_char_count(tag) + 2 + self._x_char_count(sig)
@@ -3165,13 +2378,6 @@ class SocialXGateway:
 
         # 6. Assemble: tag + text + \n\n + signature + URL + chain identity
         full = f"{tag}{text}\n\n{sig}{url_suffix}{chain_line}"
-        # 7. Normalize LLM/typographic dashes to a plain hyphen (Maker
-        # 2026-06-13 — em/en-dashes read as "AI-generated" on X). Applied to the
-        # FINAL text so it catches the composed body AND any footer text;
-        # length-preserving (1↔1 char) so it can't break the budget, and X
-        # URLs/seals use only hyphens so links are untouched.
-        full = (full.replace(" — ", " - ").replace(" – ", " - ")
-                .replace("—", "-").replace("–", "-"))
         return full
 
     def _verify_on_x(self, tweet_id: str, expected_text: str,
@@ -3277,10 +2483,7 @@ class SocialXGateway:
                     "twitter/user/last_tweets",
                     method="GET",
                     payload={"userName": config.get("user_name", "your_x_handle"),
-                             # FX.5 credit-spend: recency-guard only needs to see
-                             # if OUR just-posted tweet is on the timeline → 5 is
-                             # plenty (75cr vs 150) and we just posted seconds ago.
-                             "count": 5},
+                             "count": 10},
                     api_key=config.get("api_key", ""),
                     bypass_cache=(attempt > 0),
                 )
@@ -3622,7 +2825,7 @@ class SocialXGateway:
             ), None
 
         # 1b. Circuit breaker — don't waste LLM credits if API is down
-        if self._cb_is_open(write=True):
+        if self._cb_is_open():
             return ActionResult(status="circuit_breaker",
                                 reason="API disabled after consecutive failures"), None
 
@@ -3659,13 +2862,21 @@ class SocialXGateway:
             })
             return consumer_result, None
 
-        # 3. Catalyst check
+        # 3. Rate limits FIRST
+        limit_result = self._check_rate_limits(
+            self.A_POST, config, titan_id=context.titan_id)
+        if limit_result:
+            self._log_telemetry({
+                "event": "post_blocked", "reason": limit_result.status,
+                "detail": limit_result.reason, "titan_id": context.titan_id,
+            })
+            return limit_result, None
+
+        # 4. Catalyst check
         if not context.catalysts:
             return ActionResult(status="no_catalyst"), None
 
-        # 4. Select best catalyst + post type (sets context.archetype_candidate,
-        #    so the rate-limit step below can honor a must-post archetype's
-        #    bypass — archetype selection MUST run before the budget caps).
+        # 5. Select best catalyst + post type
         catalyst = max(context.catalysts, key=lambda c: c.get("significance", 0))
         post_type = self._select_post_type(catalyst, context)
         if post_type is None:
@@ -3681,51 +2892,6 @@ class SocialXGateway:
                 reason="no archetype candidate this cycle — only registered "
                        "archetypes in logic/social_x/archetypes/ may fire "
                        "posts (Maker rule, 2026-05-23)"), None
-
-        # 5. Rate limits — AFTER archetype selection so a must-post archetype
-        #    (soul_diary / proof_day; bypass_rate_limit=True) skips the hourly +
-        #    daily budget caps. The daily soul-diary is a once-per-day must-post
-        #    (its own already_posted_today gates it) and MUST publish even when
-        #    the Titan is over its routine X budget (Maker 2026-06-11). The slot
-        #    still commits atomically in post(); MAX_PENDING is never bypassed.
-        _cand = getattr(context, "archetype_candidate", None)
-        _bypass = bool(getattr(_cand, "bypass_rate_limit", False))
-        # 5. Per-box caps FIRST — a purely LOCAL social_x.db read, ZERO
-        #    twitterapi.io credits — then the fleet ceiling (a PAID shared-
-        #    timeline last_tweets read, ~300cr). Order flipped 2026-07-10
-        #    (credit-spend fix): the fleet ceiling formerly ran ahead of the
-        #    per-box caps and burned a ~300cr last_tweets read on EVERY post
-        #    attempt, including the many that the free per-box cap rejects
-        #    anyway (a box already at its daily cap re-paid the read on every
-        #    30s tick → ~130k cr/day fleet-wide). Running the local caps first
-        #    means the shared-timeline read fires ONLY when this box has truly
-        #    cleared its own budget and is about to publish. Correctness is
-        #    preserved: a post must still pass BOTH gates, and the fleet ceiling
-        #    still blocks when the shared @your_x_handle account is at its fleet cap.
-        limit_result = self._check_rate_limits(
-            self.A_POST, config, titan_id=context.titan_id,
-            bypass_caps=_bypass,
-            post_type=post_type)
-        if limit_result:
-            self._log_telemetry({
-                "event": "post_blocked", "reason": limit_result.status,
-                "detail": limit_result.reason, "titan_id": context.titan_id,
-                "post_type": post_type,
-            })
-            return limit_result, None
-        # 5.OUTER — fleet post-budget ceiling (shared-timeline, coordination-free;
-        #           SPEC §23.15.2 / RFP_social_x §5.FX.1). Now runs AFTER the
-        #           per-box caps (above) so the paid last_tweets timeline read
-        #           only fires for a genuinely post-ready attempt.
-        fleet_result = self._check_fleet_ceiling(
-            config, context, bypass_caps=_bypass)
-        if fleet_result:
-            self._log_telemetry({
-                "event": "post_blocked", "reason": fleet_result.status,
-                "detail": fleet_result.reason, "titan_id": context.titan_id,
-                "post_type": post_type,
-            })
-            return fleet_result, None
 
         # 5b. Grounding gate
         voice_cfg = config.get("voice", {})
@@ -3784,15 +2950,6 @@ class SocialXGateway:
             ActionResult — status="not_prepared" if caller skipped step 1
             (descriptor is None or composed_text empty).
         """
-        # Credit-leak guard (2026-06-18): if writes are kill-switched off or
-        # auto-suspended (persistent X 422/226 block), refuse BEFORE any paid
-        # twitterapi.io call — zero credits burned while the account is blocked.
-        _wblock = self._write_block_reason()
-        if _wblock:
-            self._log_telemetry({"event": "post_write_blocked", "reason": _wblock,
-                                 "titan_id": context.titan_id})
-            return ActionResult(status="write_blocked", reason=_wblock)
-
         # Pre-flight: enforce that caller went through prepare_post() first.
         # See rFP §10.2.ω-bis Risks #3 — explicit failure mode, telemetry-visible.
         if descriptor is None:
@@ -3811,58 +2968,9 @@ class SocialXGateway:
         catalyst = descriptor.catalyst
         voice_cfg = descriptor.voice_cfg
 
-        # 6c. Archetype-only hard guard (Maker 2026-05-30, defense-in-depth):
-        # EVERY X post MUST come from a registered archetype. _select_post_type
-        # already returns only archetype names (the legacy FELT_STATE_POOL
-        # fallback was deleted 2026-05-23), but this guard makes it impossible
-        # for any future / alternate code path to transport a non-archetype
-        # post — the post_type must be in the registered set. Refuse loudly
-        # rather than silently broadcasting an ungoverned post.
-        from titan_hcl.logic.social_x.archetypes import ARCHETYPE_POST_TYPES
-        if post_type not in ARCHETYPE_POST_TYPES:
-            self._log_telemetry({
-                "event": "post_rejected_non_archetype",
-                "post_type": post_type, "titan_id": context.titan_id,
-                "consumer": consumer,
-            })
-            logger.error(
-                "[SocialXGateway] REFUSED non-archetype post (post_type=%r) — "
-                "only registered archetypes may post to X (Maker rule)",
-                post_type)
-            return ActionResult(
-                status="non_archetype_rejected",
-                reason=f"post_type {post_type!r} is not a registered archetype")
-
         # 7. Assemble final text from the caller-supplied composition.
         final_text = self._assemble_final_text(
             context.composed_text, post_type, catalyst, context, config)
-
-        # 7b. @handle guarantee (Maker 2026-05-30) + 7c. INV-XTAG airtight tag
-        # guard (2026-06-18). The engaged author is tagged ONLY if THIS Titan
-        # owns them under the fleet author-partition (INV-FX-1) — keyed on the
-        # literal @handle that gets published, so the shared @your_x_handle account
-        # can NEVER tag one person from two Titans (the spam that flagged the
-        # account). The sanitizer then guarantees AT MOST that one handle, ONCE;
-        # every other @handle the composer produced (a repeat, an invented
-        # account, our own handles) is de-tagged. Self-reflection archetypes get
-        # an EMPTY allow-set → they tag nobody.
-        _arc_h = getattr(context, "archetype_candidate", None)
-        _allowed_tags: set[str] = set()
-        if _arc_h is not None and getattr(_arc_h, "archetype", "") in (
-                "world_mirror", "outer_inner_bridge", "outer_rumination"):
-            _mh = getattr(_arc_h, "metadata", {}) or {}
-            _author = str(_mh.get("author") or _mh.get("handle") or "")
-            if _author and self._partition_allows_tag(_author, context.titan_id):
-                from titan_hcl.logic.social_x.archetypes.base import (
-                    ensure_handle_mention)
-                final_text = ensure_handle_mention(final_text, _author)
-                _allowed_tags.add(_author)
-            elif _author:
-                logger.info(
-                    "[SocialXGateway] tag of @%s suppressed — not this Titan's "
-                    "(%s) engagement partition (INV-FX-1)",
-                    _author.lstrip("@"), context.titan_id)
-        final_text = self._sanitize_mentions(final_text, _allowed_tags)
 
         # 8. Quality gate
         qg_ok, qg_reason = self._quality_gate(final_text, post_type, config)
@@ -3886,7 +2994,6 @@ class SocialXGateway:
                     final_text,
                     channel="x_post",
                     prompt=catalyst.get("data", {}).get("thought", ""),
-                    injected_context=self._build_ground_truth_context(context),
                     output_verifier=self._output_verifier,
                     bus=None,
                     publish_timechain=False,
@@ -3910,7 +3017,6 @@ class SocialXGateway:
         arc_cand = getattr(context, "archetype_candidate", None)
         media_ids: list[str] = []
         quoted_tweet_id: str = ""
-        quoted_author: str = ""
         archetype_metadata_json: str = ""
         if arc_cand is not None:
             # Render+upload image for archetypes that carry a `generated_art`
@@ -3934,9 +3040,6 @@ class SocialXGateway:
                     logger.warning(
                         "[SocialXGateway] archetype media prepare failed: %s", exc)
             quoted_tweet_id = arc_cand.quoted_tweet_id or ""
-            quoted_author = str((arc_cand.metadata or {}).get("author")
-                                or (arc_cand.metadata or {}).get("handle")
-                                or "").lstrip("@").strip()
             try:
                 archetype_metadata_json = json.dumps(
                     {**arc_cand.metadata, "archetype": arc_cand.archetype,
@@ -3972,20 +3075,7 @@ class SocialXGateway:
         payload = {"tweet_text": final_text, "media_ids": media_ids,
                    "is_note_tweet": x_len > 280}
         if quoted_tweet_id:
-            # Quote the source post so it embeds as a card (Maker 2026-05-30).
-            # Live test proved `quote_tweet_id` does NOT embed on twitterapi.io
-            # (the tweet posted but carried no quoted_tweet). Switched to the
-            # documented alternative `attachment_url` (a tweet URL), which X
-            # natively renders as a quote card. Sent ALONE (not alongside
-            # quote_tweet_id) to avoid a conflicting-param rejection. The URL
-            # needs the author handle (from candidate metadata); fall back to
-            # the handle-less /i/status/ form only if author is unknown.
-            if quoted_author:
-                payload["attachment_url"] = (
-                    f"https://x.com/{quoted_author}/status/{quoted_tweet_id}")
-            else:
-                payload["attachment_url"] = (
-                    f"https://x.com/i/status/{quoted_tweet_id}")
+            payload["quoted_tweet_id"] = quoted_tweet_id
         api_result = self._call_x_api(
             "twitter/create_tweet_v2",
             method="POST",
@@ -4005,23 +3095,15 @@ class SocialXGateway:
             api_tweet_id = str(api_result.get("tweet_id",
                                                api_result.get("id", "")))
 
-        # Verification (the paid last_tweets reads below) is the source of
-        # truth ONLY when the tweet might actually be live — i.e. the API
-        # ack'd success, OR it returned the known soft-fail signature
-        # ("could not extract tweet_id") where twitterapi.io often posted the
-        # tweet but couldn't parse the id back. ANY other non-success (proxy
-        # 407, "Session refresh failed", 5xx, rate/duplicate, circuit_breaker)
-        # means the request never reached X — so verification can only ever
-        # fail, and running it just burns bypass_cache last_tweets reads on a
-        # tweet that does not exist. Fail fast instead. (2026-06-01 leak
-        # closure: a dead webshare proxy turned every 30-min post retry into
-        # ~900cr of doomed verification reads — the brittle keyword allowlist
-        # here matched none of "API returned status 407". Mirrors the reply()
-        # path, which already gates on the soft-fail signature alone.)
+        # Hard failures that definitely mean the tweet did NOT post
         err_msg = api_result.get("message", str(api_result)[:200])
-        soft_fail = (not api_ok and
-                     "could not extract tweet_id" in err_msg.lower())
-        if not api_ok and not soft_fail:
+        hard_fail = (
+            "Authorization:" in err_msg or  # 422 session / too long
+            "duplicate" in err_msg.lower() or
+            "limit" in err_msg.lower() or
+            api_result.get("status") == "circuit_breaker"
+        )
+        if hard_fail and not api_ok:
             x_len = self._x_char_count(final_text)
             self._update_status(row_id, self.S_FAILED,
                                 error_message=f"{err_msg} (x_chars={x_len})")
@@ -4033,8 +3115,9 @@ class SocialXGateway:
             return ActionResult(status="api_failed", reason=err_msg,
                                 action_id=row_id)
 
-        # api_ok or soft-fail ("could not extract tweet_id") — tweet MAY be
-        # live. Fall through to verification instead of blindly trusting.
+        # Soft failure: "could not extract tweet_id" — tweet MAY be live.
+        # Fall through to verification instead of blindly trusting.
+        # (Verification below handles both api_ok and soft-fail cases.)
 
         # Verify on X: check if the tweet is actually live.
         # Wait briefly for X propagation, then check timeline.
@@ -4071,21 +3154,14 @@ class SocialXGateway:
                 post_type=post_type, archetype_candidate=arc_cand,
                 status="posted")
         else:
-            # soft_fail ("could not extract tweet_id") AND verify inconclusive.
-            # The tweet very likely DID land on X (twitterapi.io couldn't parse
-            # its own response), so we must NOT retry — a retry posts a real
-            # duplicate (the exact soul_diary hourly-runaway, 2026-06-13). Record
-            # S_UNVERIFIED: it counts for dedup / daily-latch / budget like a
-            # landed post (so a bypass_rate_limit must-post never re-fires), but
-            # is distinct from 'posted'/'verified' for tweet_id-dependent reads.
-            self._update_status(row_id, self.S_UNVERIFIED, error_message=err_msg)
+            # API returned error AND we couldn't find the tweet on X — real fail
+            self._update_status(row_id, self.S_FAILED, error_message=err_msg)
             self._log_telemetry({
-                "event": "post_soft_fail_unverified", "error": err_msg,
+                "event": "post_api_failed", "error": err_msg,
                 "titan_id": context.titan_id, "action_id": row_id,
-                "post_type": post_type,
             })
-            return ActionResult(status="unverified", reason=err_msg,
-                                text=final_text, action_id=row_id)
+            return ActionResult(status="api_failed", reason=err_msg,
+                                action_id=row_id)
 
         tweet_id = found_id or api_tweet_id or "verified_no_id"
 
@@ -4100,9 +3176,6 @@ class SocialXGateway:
             "text_length": len(final_text),
             "action_id": row_id,
         })
-
-        # 13b. Reset the NNS social-hunger clock — Titan genuinely connected.
-        self._record_social_connection("post", context.titan_id)
 
         return ActionResult(
             status="verified" if verified else "posted",
@@ -4121,13 +3194,7 @@ class SocialXGateway:
         config = self._load_config()
         if not config.get("enabled"):
             return ActionResult(status="disabled")
-        # Credit-leak guard (2026-06-18): kill-switch / persistent write-block.
-        _wblock = self._write_block_reason()
-        if _wblock:
-            self._log_telemetry({"event": "reply_write_blocked",
-                                 "reason": _wblock, "titan_id": context.titan_id})
-            return ActionResult(status="write_blocked", reason=_wblock)
-        if self._cb_is_open(write=True):
+        if self._cb_is_open():
             return ActionResult(status="circuit_breaker",
                                 reason="API disabled after consecutive failures")
 
@@ -4187,31 +3254,12 @@ class SocialXGateway:
 
         # Only apply CGN gate if we have enough training data
         if _cgn_conf > 0.0 and _policy_weight > 0.0:
-            # C3 (rFP_haov_efficacy_closure §3E): engage-bias toward a conversation
-            # touching a HAOV-verified concept (something the agent has confirmed it
-            # understands) — relax the disengage hard-gate by the bounded bias. 0.0
-            # until a concept-grounding verified rule exists → no live change today.
-            _haov_bias = self._verified_concept_engage_bias(
-                self._verified_haov_concepts, context.mention_text or "")
-            # RFP_cgn_loop_closure §7.D (C3, INV-LOOP-6) — a verified rule just
-            # influenced this engage decision → credit its source's
-            # used_for_action via cgn_worker (the learning→behaviour close).
-            if _haov_bias > 0.0 and self._haov_apply_emitter is not None:
-                try:
-                    _m = self._matched_haov_source(
-                        self._verified_haov_concepts, context.mention_text or "")
-                    if _m is not None:
-                        self._haov_apply_emitter(_m[0], _m[1])
-                except Exception:
-                    pass
-            _eff_disengage_conf = _cgn_conf - _haov_bias
             # Hard gate: suppress reply if disengage + high confidence + high weight
-            if (_cgn_action == "disengage" and _eff_disengage_conf > 0.6
+            if (_cgn_action == "disengage" and _cgn_conf > 0.6
                     and _policy_weight > 0.4):
                 logger.info("[SocialXGateway] CGN soft gate: disengage "
-                            "(conf=%.2f, weight=%.1f, haov_bias=%.2f) for @%s",
-                            _cgn_conf, _policy_weight, _haov_bias,
-                            context.mention_user)
+                            "(conf=%.2f, weight=%.1f) for @%s",
+                            _cgn_conf, _policy_weight, context.mention_user)
                 return ActionResult(status="cgn_disengage",
                                     reason=f"CGN policy: disengage (conf={_cgn_conf:.2f})")
             # Soft gate: protect → add protective tone
@@ -4241,7 +3289,6 @@ class SocialXGateway:
                     reply_text,
                     channel="x_reply",
                     prompt=context.mention_text or "",
-                    injected_context=self._build_ground_truth_context(context),
                     output_verifier=self._output_verifier,
                     bus=None,
                     publish_timechain=False,
@@ -4264,36 +3311,11 @@ class SocialXGateway:
         # Style + @mention prefix (required for X threading)
         reply_text = self._style_own_words(reply_text[:450],
                                             context.grounded_words)
-        # INV-FX-1 backstop (2026-06-18): a reply tags the parent author to
-        # thread, so on the SHARED @your_x_handle account only the Titan that owns
-        # this author's partition slot may reply — else the account replies to
-        # one person from 2-3 Titans (the cross-tag spam that flagged it). The
-        # reply cycle pre-filters by owner; this is the airtight chokepoint guard
-        # keyed on the literal @handle. Fail-closed (undeterminable owner → skip).
-        if context.mention_user and not self._partition_allows_tag(
-                context.mention_user, context.titan_id):
-            self._log_telemetry({
-                "event": "reply_partition_skip",
-                "mention_user": context.mention_user,
-                "titan_id": context.titan_id,
-                "owner": self._partition_owner(
-                    context.mention_user, context.titan_id),
-            })
-            return ActionResult(
-                status="partition_skip",
-                reason=f"@{context.mention_user} not in {context.titan_id} "
-                       f"engagement partition (INV-FX-1)")
         # @username MUST be first for X to thread the reply properly
         mention_prefix = f"@{context.mention_user} " if context.mention_user else ""
         _name = "Titan" if context.titan_id == "T1" else context.titan_id
         tag = f"[{_name}] " if context.titan_id else ""
         reply_text = f"{mention_prefix}{tag}{reply_text}"
-        # INV-XTAG airtight tag guard — a reply notifies ONLY the parent author
-        # (X also notifies them via reply_to), exactly once; every other @handle
-        # the LLM echoed back is de-tagged. Same chokepoint post() uses.
-        reply_text = self._sanitize_mentions(
-            reply_text,
-            {context.mention_user} if context.mention_user else set())
 
         # WAL insert
         try:
@@ -4326,7 +3348,6 @@ class SocialXGateway:
                                     tweet_id="unknown_soft_fail")
                 logger.info("[SocialXGateway] Reply soft-ok (likely posted): %s",
                             err)
-                self._record_social_connection("reply", context.titan_id)
                 return ActionResult(status="posted",
                                     tweet_id="unknown_soft_fail",
                                     text=reply_text, action_id=row_id)
@@ -4344,9 +3365,6 @@ class SocialXGateway:
         self._log_telemetry({"event": "reply_success", "tweet_id": tweet_id,
                               "reply_to": context.reply_to_tweet_id,
                               "consumer": consumer, "action_id": row_id})
-
-        # Reset the NNS social-hunger clock — a reply IS genuine connection.
-        self._record_social_connection("reply", context.titan_id)
 
         return ActionResult(status="posted", tweet_id=tweet_id,
                             text=reply_text, action_id=row_id)
@@ -4476,7 +3494,7 @@ class SocialXGateway:
             )
 
             url = context.llm_url.rstrip("/") + "/chat/completions"
-            model = context.llm_model or "gemma4:31b"  # config-sourced upstream
+            model = context.llm_model or "deepseek-v3.1:671b"
             resp = httpx.post(url,
                 headers={"Authorization": f"Bearer {context.llm_key}",
                          "Content-Type": "application/json"},
@@ -4554,7 +3572,7 @@ class SocialXGateway:
         config = self._load_config()
         if not config.get("enabled"):
             return ActionResult(status="disabled")
-        if self._cb_is_open(write=True):
+        if self._cb_is_open():
             return ActionResult(status="circuit_breaker",
                                 reason="API disabled after consecutive failures")
 
@@ -4603,156 +3621,6 @@ class SocialXGateway:
 
         return ActionResult(status="posted", tweet_id=tweet_id,
                             action_id=row_id)
-
-    def retweet(self, tweet_id: str, context: BaseContext,
-                consumer: str = "", *, author: str = "",
-                source_id: str = "") -> ActionResult:
-        """Native retweet of a followed account's tweet (Maker 2026-05-30).
-
-        Used by the AMPLIFY archetype to boost a high-relevance post from
-        curated following — adds activity/diversity to Titan's presence
-        without composing text. Mirrors `like()` exactly (WAL row via
-        _insert_pending → _call_x_api → _update_status) so the action is
-        rate-limited, circuit-broken, telemetry-visible, and recorded.
-
-        The WAL row is written with post_type='amplify' + metadata.author +
-        metadata.amplify_source_id so the per-author 7-day cooldown, the
-        amplify dedup, and the per-day cap all see this amplification —
-        without that row, amplify would re-boost the same account every
-        cycle (the exact spam being eliminated). A failed retweet marks the
-        row FAILED, so the cooldown only counts successful amplifications.
-        """
-        config = self._load_config()
-        if not config.get("enabled"):
-            return ActionResult(status="disabled")
-        if self._cb_is_open(write=True):
-            return ActionResult(status="circuit_breaker",
-                                reason="API disabled after consecutive failures")
-
-        consumer_result = self._check_consumer(consumer, self.A_POST, config)
-        if consumer_result:
-            return consumer_result
-
-        # Retweets are outward broadcasts — share the post rate budget.
-        limit_result = self._check_rate_limits(
-            self.A_POST, config, titan_id=context.titan_id)
-        if limit_result:
-            return limit_result
-
-        if not tweet_id:
-            return ActionResult(status="failed", reason="No tweet_id")
-
-        try:
-            row_id = self._insert_pending(
-                action_type=self.A_POST,
-                titan_id=context.titan_id,
-                post_type="amplify",
-                metadata=json.dumps({
-                    "archetype": "amplify",
-                    "author": author,
-                    "amplify_source_id": source_id,
-                    "retweet_target_id": str(tweet_id),
-                }, separators=(",", ":"), sort_keys=True),
-                consumer=consumer,
-            )
-        except Exception as e:
-            return ActionResult(status="failed", reason=f"WAL insert: {e}")
-
-        api_result = self._call_x_api(
-            "twitter/retweet_tweet_v2", method="POST",
-            payload={"tweet_id": str(tweet_id)},
-            session=context.session, proxy=context.proxy,
-            api_key=context.api_key,
-        )
-
-        if api_result.get("status") != "success":
-            err = api_result.get("message", str(api_result)[:200])
-            self._update_status(row_id, self.S_FAILED, error_message=err)
-            return ActionResult(status="api_failed", reason=err,
-                                action_id=row_id)
-
-        self._update_status(row_id, self.S_POSTED, tweet_id=tweet_id)
-        self._log_telemetry({"event": "retweet_success", "tweet_id": tweet_id,
-                              "author": author, "consumer": consumer,
-                              "action_id": row_id})
-        return ActionResult(status="posted", tweet_id=tweet_id,
-                            action_id=row_id)
-
-    def follow(self, user_id: str, context: BaseContext,
-               consumer: str = "auto_follow", *, handle: str = "",
-               source_id: str = "") -> ActionResult:
-        """Follow a user — the SOLE sanctioned follow-write path (rFP X-post
-        PART B4 / INV-XENG-4). Used by the organic auto-follow policy to grow
-        Titan's curated following toward recurring high-relevance voices, so
-        B3's non-followed engagements become followed relationships over time.
-
-        Mirrors retweet()/like() (WAL row → _call_x_api → _update_status) so the
-        action is circuit-broken, telemetry-visible, and audited. A hard per-day
-        backstop cap (config [social_x.auto_follow].max_per_day) is enforced HERE
-        in addition to the policy, so a buggy caller can never mass-follow.
-        NEW OUTWARD MAINNET ACTION — gated by [social_x.auto_follow].enabled.
-
-        twitterapi.io: POST /twitter/follow_user_v2 {login_cookies, user_id,
-        proxy} + X-API-Key (verified 2026-06-03; needs user_id, not handle).
-        """
-        config = self._load_config()
-        if not config.get("enabled"):
-            return ActionResult(status="disabled")
-        af_cfg = config.get("auto_follow", {}) or {}
-        if not af_cfg.get("enabled", False):
-            return ActionResult(status="disabled", reason="auto_follow disabled")
-        if self._cb_is_open(write=True):
-            return ActionResult(status="circuit_breaker",
-                                reason="API disabled after consecutive failures")
-        if not user_id:
-            return ActionResult(status="failed", reason="No user_id")
-
-        # Hard per-day backstop cap (defense-in-depth; the policy also caps).
-        max_per_day = int(af_cfg.get("max_per_day", 2))
-        try:
-            conn = sqlite3.connect(self._db_path, timeout=5)
-            n_today = conn.execute(
-                "SELECT count(*) FROM actions WHERE action_type=? AND titan_id=? "
-                "AND status=? AND created_at >= ?",
-                (self.A_FOLLOW, context.titan_id, self.S_POSTED,
-                 time.time() - 86400),
-            ).fetchone()[0]
-            conn.close()
-        except Exception:
-            n_today = 0
-        if n_today >= max_per_day:
-            return ActionResult(status="rate_limited",
-                                reason=f"follow daily cap {max_per_day} reached")
-
-        try:
-            row_id = self._insert_pending(
-                action_type=self.A_FOLLOW,
-                titan_id=context.titan_id,
-                metadata=json.dumps({
-                    "handle": handle, "user_id": str(user_id),
-                    "source_id": source_id,
-                }, separators=(",", ":"), sort_keys=True),
-                consumer=consumer,
-            )
-        except Exception as e:
-            return ActionResult(status="failed", reason=f"WAL insert: {e}")
-
-        api_result = self._call_x_api(
-            "twitter/follow_user_v2", method="POST",
-            payload={"user_id": str(user_id)},
-            session=context.session, proxy=context.proxy,
-            api_key=context.api_key,
-        )
-        if api_result.get("status") != "success":
-            err = api_result.get("message", str(api_result)[:200])
-            self._update_status(row_id, self.S_FAILED, error_message=err)
-            return ActionResult(status="api_failed", reason=err, action_id=row_id)
-
-        self._update_status(row_id, self.S_POSTED)
-        self._log_telemetry({"event": "follow_success", "handle": handle,
-                             "user_id": str(user_id), "consumer": consumer,
-                             "action_id": row_id})
-        return ActionResult(status="posted", action_id=row_id)
 
     def search(self, query: str, context: BaseContext,
                consumer: str = "", count: int = 15) -> SearchResult:
@@ -4931,10 +3799,7 @@ class SocialXGateway:
             # Primary: dedicated mentions endpoint
             mention_api = self._call_x_api(
                 "twitter/user/mentions", method="GET",
-                # FX.5 credit-spend: new mentions since the last poll are few →
-                # 10 catches them (150cr vs 300); the single-owner poll + C2
-                # backoff already bound frequency.
-                payload={"userName": user_name, "count": 10},
+                payload={"userName": user_name, "count": 20},
                 api_key=context.api_key,
             )
             if mention_api.get("status") == "success" and mention_api.get("tweets"):

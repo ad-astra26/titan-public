@@ -6,18 +6,8 @@ and abstract reasoning. Implements a single concept grounding algorithm shared
 across all higher cognitive consumers (language, reasoning, creative, social).
 
 Design: Shared V(s) value net (what states are good for concept learning) +
-per-consumer policy nets (what to DO about a concept in each domain) +
-per-consumer Q(s,a) nets. Dream-consolidated from a shared replay buffer.
-
-Learner (two selectable paths, `cgn_iql_enabled` DNA flag):
-  • legacy (flag off, default): advantage-REINFORCE policy + MC value net.
-  • canonical IQL (flag on, RFP_cgn_canonical_iql_upgrade): expectile-V
-    regression + Bellman-Q backup with V(s') (never max_a Q) + advantage-
-    weighted policy extraction (AWR). Multi-step over the per-concept,
-    per-consumer grounding trajectory (s' = the concept's next grounding).
-    Trains on the periodic offline batch consolidation (every N transitions)
-    + the dream pass; the per-outcome online micro-step is frozen (s' unknown
-    at record time). All updates read only the buffer (offline-stable).
+per-consumer Q(s,a) action nets (what to DO about a concept in each domain).
+IQL training via shared buffer, dream-consolidated.
 
 ADDITIVE: If CGN fails, consumers fall back to their legacy paths.
 CGN enhances and optimizes — never blocks.
@@ -61,9 +51,6 @@ from titan_hcl.logic.cgn_types import (  # noqa: F401  (re-export)
     CGNTransition,
     GeneralizedHypothesis,
     GeneralizedHAOVTracker,
-    FELT_EMA_ALPHA,
-    felt_ema,
-    normalize_neuromods,
 )
 
 logger = logging.getLogger("titan.cgn")
@@ -91,14 +78,7 @@ class SharedValueNet(nn.Module):
 
 
 class ConsumerActionNet(nn.Module):
-    """π(a|s) — per-consumer policy. Selects grounding action + continuous params.
-
-    NOTE: this is the POLICY net (emits action logits), NOT a Q-value net. The
-    learned action-value function Q(s,a) lives in ConsumerQNet below (added by
-    RFP_cgn_canonical_iql_upgrade for canonical IQL). The old "Q(s,a)" docstring
-    here was inaccurate — under legacy REINFORCE the only value net was V(s) and
-    the advantage used raw reward as the Q proxy.
-    """
+    """Q(s,a) — per-consumer action policy. Selects grounding action + continuous params."""
 
     def __init__(self, input_dim: int = 30, action_dims: int = 8):
         super().__init__()
@@ -121,66 +101,11 @@ class ConsumerActionNet(nn.Module):
         return action_logits, params
 
 
-class ConsumerQNet(nn.Module):
-    """Q(s,a) — per-consumer action-value net (canonical IQL).
-
-    Outputs one Q-value per discrete grounding action (action_dims). Trained by
-    Bellman backup toward r + γ·V(s') (RFP_cgn_canonical_iql_upgrade §1.2); a
-    Polyak-averaged target copy supplies the V-expectile regression target.
-    Only used/trained when cgn_iql_enabled — additive, the legacy path never
-    references it. Mirrors ConsumerActionNet's backbone width (30→24→12).
-    """
-
-    def __init__(self, input_dim: int = 30, action_dims: int = 8):
-        super().__init__()
-        self.action_dims = action_dims
-        self.net = nn.Sequential(
-            nn.Linear(input_dim, 24),
-            nn.ReLU(),
-            nn.Linear(24, 12),
-            nn.ReLU(),
-            nn.Linear(12, action_dims),
-        )
-
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
-        return self.net(x)  # (B, action_dims) Q-values
-
-
-def _grow_linear_out(layer: "nn.Linear", new_out: int) -> "nn.Linear":
-    """Return a NEW nn.Linear with the same in_features but `new_out` (≥ old)
-    output features — the existing rows COPIED, the appended rows ZERO-init.
-
-    RFP_affective_grounding_loop §7.D (D.4) primitive: grows a discrete-action
-    output head by one (emot 8→9 for MAKER_PRESENCE) while preserving every
-    learned weight for the existing actions; the appended action starts neutral
-    (zero logit / zero Q) and learns from its own evidence (the same additive
-    zero-init-append the affective FEATURE_DIM migration used)."""
-    old_out, in_f = int(layer.weight.shape[0]), int(layer.weight.shape[1])
-    new_layer = nn.Linear(in_f, int(new_out))
-    with torch.no_grad():
-        new_layer.weight.zero_()
-        new_layer.bias.zero_()
-        new_layer.weight[:old_out].copy_(layer.weight)
-        new_layer.bias[:old_out].copy_(layer.bias)
-    return new_layer
-
-
 # ── Transition Buffer ─────────────────────────��─────────────────────────────
 
 
 class TransitionBuffer:
-    """Shared buffer with per-consumer sub-views. FAIR per-consumer eviction.
-
-    §7.D-A2 (formation-layer): the old global-FIFO eviction let a high-rate
-    consumer (meta ~8242 lifetime) crowd low-rate ones (emotional/language/
-    self_model) out of the shared buffer, so `get_consumer_transitions` returned
-    < 10 for them and `detect_impasse` (≥10) + the causal generator never fired —
-    dormancy that no amount of correct per-consumer wiring could fix. Eviction now
-    drops the OLDEST transition of the MOST-REPRESENTED consumer, so every
-    consumer retains roughly `max_size / n_active_consumers` recent transitions —
-    well above the formation thresholds — regardless of others' volume. Parameter-
-    free (emergence over a hand-tuned per-consumer cap).
-    """
+    """Shared buffer with per-consumer sub-views. FIFO eviction."""
 
     def __init__(self, max_size: int = 2000):
         self.max_size = max_size
@@ -189,18 +114,7 @@ class TransitionBuffer:
     def add(self, transition: CGNTransition) -> None:
         self._buffer.append(transition)
         if len(self._buffer) > self.max_size:
-            # Fair eviction: remove the oldest transition belonging to whichever
-            # consumer currently has the most in the buffer (never a low-rate
-            # consumer while a higher-rate one has any). Preserves chronological
-            # order for the survivors.
-            counts: Dict[str, int] = {}
-            for t in self._buffer:
-                counts[t.consumer] = counts.get(t.consumer, 0) + 1
-            dominant = max(counts, key=counts.get)
-            for i, t in enumerate(self._buffer):
-                if t.consumer == dominant:
-                    del self._buffer[i]
-                    break
+            self._buffer = self._buffer[-self.max_size:]
 
     def get_consumer_transitions(self, consumer: str,
                                  max_count: int = 1000) -> List[CGNTransition]:
@@ -250,32 +164,11 @@ class ConceptGroundingNetwork:
                  policy_lr: float = 3e-4,
                  gamma: float = 0.99,
                  haov_config: dict = None,
-                 causal_generator_config: dict = None,
-                 iql_config: dict = None):
+                 causal_generator_config: dict = None):
         self._db_path = db_path
         self._state_dir = state_dir
         self._gamma = gamma
         self._haov_config = haov_config or {}
-
-        # ── Canonical IQL learner (RFP_cgn_canonical_iql_upgrade) ──────────
-        # ADDITIVE + reversible (INV-CGN-IQL-3): when disabled the legacy
-        # advantage-REINFORCE path (_train_value_net / _train_consumer_policy)
-        # runs unchanged. When enabled the dream consolidation routes through
-        # _train_iql (expectile-V + Bellman-Q-with-V + AWR-policy), multi-step
-        # over the per-concept/per-consumer grounding trajectory.
-        _iql = iql_config or {}
-        self._iql_enabled = bool(_iql.get("enabled", False))
-        self._iql_tau = float(_iql.get("tau", 0.7))      # expectile asymmetry
-        self._iql_beta = float(_iql.get("beta", 3.0))    # AWR temperature
-        self._iql_adv_clip = float(_iql.get("adv_clip", 100.0))  # AWR weight cap
-        self._iql_polyak = float(_iql.get("polyak", 0.005))      # target EMA τ
-        self._iql_gamma = float(_iql.get("gamma", gamma))        # Bellman discount
-        # per-consumer Q(s,a) + slow target copy (built in register_consumer)
-        self._q_nets: Dict[str, ConsumerQNet] = {}
-        self._q_targets: Dict[str, ConsumerQNet] = {}
-        self._q_optimizers: Dict[str, torch.optim.Adam] = {}
-        self._policy_lr = policy_lr
-        self._online_iql_count = 0  # throttled-telemetry counter (awake IQL batches)
         # H.4 Phase 1 (v1) — causal hypothesis generator config.
         # Default: enabled=False (flag-default-false per design lock).
         self._causal_cfg = causal_generator_config or {}
@@ -320,15 +213,6 @@ class ConceptGroundingNetwork:
 
         # Concept lifecycle: track concept journey across consumers
         self._concept_journeys: Dict[str, dict] = {}  # concept_id → {first_consumer, consumers_seen, ...}
-        # Phase B (RFP_cgn_enhancements §9.2) — multi-consumer maturity → CGN_CONCEPT_GROUNDED.
-        # The central cgn (cgn_worker) sees every consumer's outcomes via record_outcome,
-        # so it grows a per-concept consumer-set there; when a concept crosses ≥2 distinct
-        # consumers it has "matured" cross-consumer → queued here for cgn_worker to emit
-        # CGN_CONCEPT_GROUNDED (the Level-B trigger). _matured_emitted dedups (once per
-        # concept, persisted) so a restart doesn't re-fire.
-        self._pending_matured: list = []          # concept_ids that just crossed ≥2 consumers
-        self._matured_emitted: set = set()         # concepts already emitted (persisted)
-        self._concept_grounded_maturity_min = 2    # ≥N distinct consumers = cross-consumer mature
 
         # Shared surprise signal: any consumer records surprise, all benefit
         self._surprise_buffer: List[dict] = []
@@ -365,14 +249,7 @@ class ConceptGroundingNetwork:
     def register_consumer(self, config: CGNConsumerConfig) -> str:
         """Register a cognitive consumer. Returns consumer handle (name)."""
         if config.name in self._consumers:
-            # RFP §7.D (D.4) — if re-registered with a LARGER action space (emot
-            # 8→9 when MAKER_PRESENCE is appended), grow the action-head + Q-nets
-            # by zero-init append (preserving learned weights). No-op for every
-            # unchanged consumer (the common case → byte-identical behaviour).
-            if int(config.action_dims) > int(self._consumers[config.name].action_dims):
-                self._grow_consumer_action_dims(config)
-            else:
-                logger.debug("[CGN] Consumer '%s' already registered", config.name)
+            logger.debug("[CGN] Consumer '%s' already registered", config.name)
             return config.name
 
         self._consumers[config.name] = config
@@ -383,24 +260,7 @@ class ConceptGroundingNetwork:
             action_dims=config.action_dims)
         self._action_nets[config.name] = net
         self._action_optimizers[config.name] = torch.optim.Adam(
-            net.parameters(), lr=self._policy_lr)
-
-        # Canonical-IQL Q(s,a) + Polyak target (built unconditionally so the
-        # cgn_iql_enabled flag can flip at runtime without re-registration;
-        # only _train_iql ever reads/updates them — additive, INV-CGN-IQL-3).
-        q_net = ConsumerQNet(
-            input_dim=config.feature_dims,
-            action_dims=config.action_dims)
-        q_target = ConsumerQNet(
-            input_dim=config.feature_dims,
-            action_dims=config.action_dims)
-        q_target.load_state_dict(q_net.state_dict())
-        for _p in q_target.parameters():
-            _p.requires_grad_(False)
-        self._q_nets[config.name] = q_net
-        self._q_targets[config.name] = q_target
-        self._q_optimizers[config.name] = torch.optim.Adam(
-            q_net.parameters(), lr=self._policy_lr)
+            net.parameters(), lr=3e-4)
 
         # Create per-consumer HAOV tracker (generalized hypothesis testing)
         if config.name not in self._haov_trackers:
@@ -411,46 +271,6 @@ class ConceptGroundingNetwork:
                     config.name, config.feature_dims, config.action_dims,
                     ", ".join(config.action_names))
         return config.name
-
-    def _grow_consumer_action_dims(self, config: CGNConsumerConfig) -> None:
-        """RFP_affective_grounding_loop §7.D (D.4) — grow an ALREADY-registered
-        consumer's discrete action space (emot 8→9 for the appended
-        MAKER_PRESENCE primitive) by ZERO-INIT-APPENDING the new rows to the
-        action-head + Q/target output layers, preserving the learned weights of
-        the existing actions. Optimizers are rebuilt (their param refs go stale
-        on the layer swap). Idempotent + no-op when new ≤ old, so a settled fleet
-        re-running registration never double-grows."""
-        name = config.name
-        old_dims = int(self._consumers[name].action_dims)
-        new_dims = int(config.action_dims)
-        if new_dims <= old_dims:
-            return
-        anet = self._action_nets.get(name)
-        if anet is not None:
-            with torch.no_grad():
-                anet.action_head = _grow_linear_out(anet.action_head, new_dims)
-            anet.action_dims = new_dims
-            self._action_optimizers[name] = torch.optim.Adam(
-                anet.parameters(), lr=self._policy_lr)
-        for store in (self._q_nets, self._q_targets):
-            qnet = store.get(name)
-            if qnet is not None:
-                with torch.no_grad():
-                    qnet.net[-1] = _grow_linear_out(qnet.net[-1], new_dims)
-                qnet.action_dims = new_dims
-        if name in self._q_nets:
-            self._q_optimizers[name] = torch.optim.Adam(
-                self._q_nets[name].parameters(), lr=self._policy_lr)
-        # Re-sync the Polyak target to the (grown) live Q-net so the appended
-        # action's target Q starts identical to its zero-init online Q.
-        if name in self._q_targets and name in self._q_nets:
-            self._q_targets[name].load_state_dict(self._q_nets[name].state_dict())
-            for _p in self._q_targets[name].parameters():
-                _p.requires_grad_(False)
-        self._consumers[name] = config   # adopt the new dims + action_names
-        logger.info("[CGN] Grew consumer '%s' action space %d→%d (zero-init "
-                    "append, learned weights preserved) — RFP §7.D D.4",
-                    name, old_dims, new_dims)
 
     # ── Core: ground() ───────────────────────���──────────────────────────
 
@@ -597,70 +417,29 @@ class ConceptGroundingNetwork:
                 t.metadata.update(outcome_context or {})
                 self._total_rewards += reward
 
-                # Phase B (§9.2) — grow the CENTRAL cross-consumer journey here
-                # (ground() runs on consumers' local clients; the central cgn only
-                # sees outcomes, so this is where it learns which consumers touched
-                # a concept). When the set crosses the maturity floor, queue a
-                # CGN_CONCEPT_GROUNDED emission (once per concept; cgn_worker drains).
-                _j = self._concept_journeys.get(concept_id)
-                if _j is None:
-                    _j = {"first_consumer": consumer, "first_ts": time.time(),
-                          "consumers_seen": set()}
-                    self._concept_journeys[concept_id] = _j
-                _seen = _j.setdefault("consumers_seen", set())
-                if not isinstance(_seen, set):
-                    _seen = set(_seen); _j["consumers_seen"] = _seen
-                _seen.add(consumer)
-                # CGN-felt RFP §1.2 MATERIALIZE — accumulate the per-concept felt
-                # centroid from the lived felt this outcome was grounded under. This
-                # is the ONLY felt that reaches the central (emitting) instance —
-                # record_outcome, never ground() (§1.4). EMA: bounded, recency-weighted.
-                # Currently fed by felt_teaching (it ships outcome_context.felt_state);
-                # forward-compatible as more consumers do. value_net/action-net untouched.
-                _felt = (outcome_context or {}).get("felt_state")
-                _norm = normalize_neuromods(_felt) if isinstance(_felt, dict) else {}
-                if _norm:
-                    _j["felt_centroid"] = felt_ema(
-                        _j.get("felt_centroid"), _norm, FELT_EMA_ALPHA)
-                if (len(_seen) >= self._concept_grounded_maturity_min
-                        and concept_id not in self._matured_emitted):
-                    self._matured_emitted.add(concept_id)
-                    self._pending_matured.append({
-                        "concept_id": concept_id,
-                        "consumers": sorted(_seen),
-                        "first_consumer": _j.get("first_consumer", consumer),
-                    })
-
-                # Sigma: one V(s) micro-update (continuous gradient learning).
-                # The consumer_freq bookkeeping always runs (legacy path +
-                # telemetry need it). The per-outcome online gradient step is
-                # frozen when cgn_iql_enabled: s' isn't known yet at record time
-                # (the next grounding hasn't happened). IQL instead trains on the
-                # periodic offline batch consolidation (consolidate(), which
-                # derives s' from the buffer) — INV-CGN-IQL-4 offline-stability.
+                # Sigma: one V(s) micro-update (continuous gradient learning)
                 try:
                     self._consumer_freq[consumer] = self._consumer_freq.get(consumer, 0) + 1
-                    if not self._iql_enabled:
-                        freq = self._consumer_freq[consumer]
-                        total_freq = max(1, sum(self._consumer_freq.values()))
-                        n_consumers = max(1, len(self._consumer_freq))
-                        # Scale lr inversely by relative frequency to prevent dominant consumers
-                        freq_scale = min(2.0, total_freq / max(1, freq * n_consumers))
-                        scaled_lr = self._online_lr * freq_scale
+                    freq = self._consumer_freq[consumer]
+                    total_freq = max(1, sum(self._consumer_freq.values()))
+                    n_consumers = max(1, len(self._consumer_freq))
+                    # Scale lr inversely by relative frequency to prevent dominant consumers
+                    freq_scale = min(2.0, total_freq / max(1, freq * n_consumers))
+                    scaled_lr = self._online_lr * freq_scale
 
-                        state_t = torch.FloatTensor(t.state).unsqueeze(0)
-                        v_pred = self._value_net(state_t).squeeze()
-                        target = torch.tensor(reward, dtype=torch.float32)
-                        loss = torch.nn.functional.mse_loss(v_pred, target)
-                        self._value_optimizer.zero_grad()
-                        loss.backward()
-                        torch.nn.utils.clip_grad_norm_(self._value_net.parameters(), 0.5)
-                        # Apply with scaled lr, then restore dream lr
-                        for pg in self._value_optimizer.param_groups:
-                            pg['lr'] = scaled_lr
-                        self._value_optimizer.step()
-                        for pg in self._value_optimizer.param_groups:
-                            pg['lr'] = self._value_lr
+                    state_t = torch.FloatTensor(t.state).unsqueeze(0)
+                    v_pred = self._value_net(state_t).squeeze()
+                    target = torch.tensor(reward, dtype=torch.float32)
+                    loss = torch.nn.functional.mse_loss(v_pred, target)
+                    self._value_optimizer.zero_grad()
+                    loss.backward()
+                    torch.nn.utils.clip_grad_norm_(self._value_net.parameters(), 0.5)
+                    # Apply with scaled lr, then restore dream lr
+                    for pg in self._value_optimizer.param_groups:
+                        pg['lr'] = scaled_lr
+                    self._value_optimizer.step()
+                    for pg in self._value_optimizer.param_groups:
+                        pg['lr'] = self._value_lr
                 except Exception:
                     pass  # Non-critical — don't break reward recording
 
@@ -708,52 +487,6 @@ class ConceptGroundingNetwork:
         # or concept_id mismatch). Track separately from unregistered attempts.
         self._unmatched_outcome_attempts[consumer] = (
             self._unmatched_outcome_attempts.get(consumer, 0) + 1)
-
-    def record_experience(self, consumer: str, concept_id: str, reward: float,
-                          action: int = 0, state=None, action_params=None,
-                          outcome_context: dict = None,
-                          metadata: dict = None) -> None:
-        """Record a single-shot COMPLETE transition (action + reward together).
-
-        For simultaneous-outcome consumers whose encounter and outcome coincide
-        (emotional / meta / self_model / reasoning_strategy / knowledge) — they
-        have no real action→outcome delay, so the two-phase pending→outcome split
-        record_outcome() expects locked them out of the causal observe_for() feed
-        (only language/social, with genuine delayed grounding, completed it). This
-        buffers the action as a pending (reward 0.0) transition and immediately
-        self-matches it via record_outcome(), so it runs the IDENTICAL Sigma
-        micro-update + concept-journey growth + causal observe_for() path. The
-        (b) central wake for the dormant consumers (SPEC §6.5 / DEFERRED G1).
-        """
-        if consumer not in self._consumers:
-            # Mirror record_outcome's unregistered-consumer accounting (it would
-            # no-op the match anyway) so silent-drop telemetry stays honest.
-            self._unregistered_outcome_attempts[consumer] = (
-                self._unregistered_outcome_attempts.get(consumer, 0) + 1)
-            return
-        pending = CGNTransition(
-            consumer=consumer,
-            concept_id=concept_id,
-            state=np.asarray(state if state is not None else [0.0] * 30,
-                             dtype=np.float32),
-            action=int(action),
-            action_params=np.asarray(
-                action_params if action_params is not None else [0.0] * 4,
-                dtype=np.float32),
-            reward=0.0,  # pending — record_outcome sets the real reward on match
-            timestamp=time.time(),
-            # BUG-CGN-CAUSAL-EFFECT-METADATA-DROPPED fix: carry the emit's effect
-            # metadata onto the pending transition so the causal generator's
-            # per-consumer effect extractor (haov_causal_generator.py:48-107) sees
-            # the real domain-effect delta instead of falling back to reward-bucket.
-            # record_outcome (:597) further merges outcome_context onto this same dict.
-            metadata=dict(metadata) if metadata else {},
-        )
-        self._buffer.add(pending)
-        # Self-match: record_outcome finds this most-recent reward==0.0 pending
-        # for (consumer, concept_id), applies the reward, runs the full path.
-        self.record_outcome(consumer=consumer, concept_id=concept_id,
-                             reward=reward, outcome_context=outcome_context)
 
     def get_silent_drop_telemetry(self) -> dict:
         """Phase 0 observability accessor for BUG-CGN-SILENT-UNREGISTERED-CONSUMER.
@@ -820,74 +553,35 @@ class ConceptGroundingNetwork:
         stats = {"trained": True, "consumers": {}}
 
         if not dream_phase:
-            if self._iql_enabled:
-                # Periodic OFFLINE IQL batch — fires every
-                # online_consolidation_every transitions (cgn_worker), the
-                # reliable training cadence (legacy trains V here too; the
-                # dream_phase=True trigger is sparse). Offline-stable
-                # (INV-CGN-IQL-4): reads ONLY the buffer, derives s' from it,
-                # no live-LLM. The per-OUTCOME online micro-step in
-                # record_outcome stays frozen — THAT can't know s' yet; this
-                # periodic batch can. Light pass (steps=5, batch=16 in _train_iql).
-                iql_stats = self._train_iql(dream_phase=False)
-                stats["v_loss"] = round(iql_stats.get("v_loss", 0.0), 6)
-                stats["learner"] = "iql"
-                stats["consumers"] = iql_stats.get("consumers", {})
-                # Observability: log every Nth online IQL batch (throttled) so a
-                # soak can confirm IQL is actually training off the awake cadence
-                # (the awake path is otherwise silent). Trained-consumer losses
-                # only (skipped consumers omitted).
-                self._online_iql_count += 1
-                if self._online_iql_count % 10 == 1:
-                    _trained = {k: v for k, v in iql_stats.get("consumers", {}).items()
-                                if isinstance(v, dict) and "v_loss" in v}
-                    if _trained:
-                        self._log_telemetry({
-                            "event": "iql_online_consolidation",
-                            "online_batch": self._online_iql_count,
-                            "v_loss": stats["v_loss"],
-                            "consumers": _trained,
-                        })
-                return stats
-            # Lightweight online update — V(s) only (legacy)
+            # Lightweight online update — V(s) only
             v_loss = self._train_value_net(batch_size=16, steps=5)
             stats["v_loss"] = round(v_loss, 6)
             return stats
 
         # Full dream consolidation
-        if self._iql_enabled:
-            # Canonical IQL: expectile-V + Bellman-Q-with-V + AWR policy, over
-            # the per-concept/per-consumer trajectory (RFP §1.2). Replaces both
-            # the MC value net and the REINFORCE policy in one offline pass.
-            iql_stats = self._train_iql(dream_phase=True)
-            v_loss = iql_stats.get("v_loss", 0.0)
-            stats["v_loss"] = round(v_loss, 6)
-            stats["learner"] = "iql"
-            stats["consumers"] = iql_stats.get("consumers", {})
-        else:
-            # Legacy: 1. shared V(s) MC regression, 2. per-consumer REINFORCE.
-            # Dynamic priority: reward velocity + static priority (Sigma-inspired)
-            v_loss = self._train_value_net(batch_size=32, steps=20)
-            stats["v_loss"] = round(v_loss, 6)
-            stats["learner"] = "reinforce"
+        # 1. Train shared V(s) from all transitions
+        v_loss = self._train_value_net(batch_size=32, steps=20)
+        stats["v_loss"] = round(v_loss, 6)
 
-            sorted_consumers = sorted(
-                self._consumers.items(),
-                key=lambda x: (-self._compute_reward_velocity(x[0]),
-                               x[1].consolidation_priority))
+        # 2. Train each consumer's Q(s,a) with advantage
+        # Dynamic priority: reward velocity + static priority (Sigma-inspired)
+        sorted_consumers = sorted(
+            self._consumers.items(),
+            key=lambda x: (-self._compute_reward_velocity(x[0]),
+                           x[1].consolidation_priority))
 
-            for name, config in sorted_consumers:
-                transitions = self._buffer.get_consumer_transitions(name)
-                if len(transitions) < 5:
-                    stats["consumers"][name] = {"skipped": True,
-                                                "transitions": len(transitions)}
-                    continue
+        for name, config in sorted_consumers:
+            transitions = self._buffer.get_consumer_transitions(name)
+            if len(transitions) < 5:
+                stats["consumers"][name] = {"skipped": True,
+                                            "transitions": len(transitions)}
+                continue
 
-                q_loss = self._train_consumer_policy(name, batch_size=32, steps=15)
-                stats["consumers"][name] = {
-                    "q_loss": round(q_loss, 6),
-                    "transitions": len(transitions),
-                }
+            q_loss = self._train_consumer_policy(name, batch_size=32, steps=15)
+            stats["consumers"][name] = {
+                "q_loss": round(q_loss, 6),
+                "transitions": len(transitions),
+            }
 
         # 3. Decay low-confidence concepts (gentle)
         self._decay_unused_concepts(factor=0.995)
@@ -1002,45 +696,10 @@ class ConceptGroundingNetwork:
 
         return count
 
-    # ── Phase B: cross-consumer maturity (§9.2) ─────────────────────────
-    def pop_matured_concepts(self) -> list:
-        """Return + clear concepts that just crossed the cross-consumer maturity
-        floor (≥N distinct consumers). Drained by cgn_worker, which publishes a
-        CGN_CONCEPT_GROUNDED bus event per concept (the Level-B trigger). Each
-        concept reports at most once (deduped via _matured_emitted)."""
-        if not self._pending_matured:
-            return []
-        out = self._pending_matured
-        self._pending_matured = []
-        return out
-
-    def concept_felt_centroid(self, concept_id: str) -> dict:
-        """CGN-felt RFP §1.2 — the per-concept felt centroid (read-only accessor).
-
-        Returns the running-EMA neuromod-felt this concept has been grounded under
-        (canonical key-space), or ``{}`` if none has accumulated yet (probationary /
-        no felt-bearing outcome seen). cgn_worker attaches this to CGN_CONCEPT_GROUNDED
-        at maturation (the G18 read-down exposure channel). Never mutates state.
-        """
-        j = self._concept_journeys.get(concept_id)
-        if not j:
-            return {}
-        fc = j.get("felt_centroid")
-        return dict(fc) if isinstance(fc, dict) else {}
-
     # ── Cross-Domain Insights ─────────────────────────��─────────────────
 
     def get_cross_insights(self, consumer: str) -> List[dict]:
-        """Retrieve insights from OTHER consumers.
-
-        Two kinds: (1) high-reward transition summaries, and (2) **verified HAOV
-        rules** — Phase C1 of `rFP_generalized_haov_cognitive_engine`, built
-        2026-05-29 per `rFP_haov_efficacy_closure` F1 (it had never been wired —
-        verified rules accumulated but never flowed anywhere, so HAOV's
-        verification loop was open). A `source="haov_verified"` insight lets a
-        consumer act on what OTHER consumers have confirmed (e.g. language's
-        confirmed concepts inform social engagement, per C2/C3).
-        """
+        """Retrieve insights from OTHER consumers."""
         insights = []
         for other_name, other_config in self._consumers.items():
             if other_name == consumer:
@@ -1060,30 +719,6 @@ class ConceptGroundingNetwork:
                     "avg_reward": round(avg_reward, 4),
                     "top_concepts": top_concepts,
                 })
-
-        # Phase C1 — verified HAOV rules from other consumers (confidence-gated).
-        for other_name, other_tracker in self._haov_trackers.items():
-            if other_name == consumer:
-                continue
-            for h in other_tracker._verified_rules:
-                if h.confidence > 0.5:
-                    insights.append({
-                        "source": "haov_verified",
-                        "source_consumer": other_name,
-                        "rule": h.rule,
-                        "confidence": round(h.confidence, 4),
-                        "effect": h.predicted_effect,
-                        # §7.D-B (G7 apply): carry the concept A1 puts in
-                        # action_context (plateau/causal/concept-grounding rules)
-                        # so the cross-process C2/C3 apply can match on the actual
-                        # concept instead of parsing the rule name — and so
-                        # concept-bearing impasse rules (effect=resolve_*) are no
-                        # longer skipped as contentless. Empty for concept-less
-                        # impasse rules (stuck/declining) → matcher still skips.
-                        "concept": str((h.action_context or {}).get("topic")
-                                       or (h.action_context or {}).get("concept")
-                                       or ""),
-                    })
 
         return insights
 
@@ -1189,16 +824,11 @@ class ConceptGroundingNetwork:
 
     # ── SOAR Impasse Detection ─────────────────────────────────────────
 
-    def detect_impasse(self, consumer: str,
-                       form_hypothesis: bool = True) -> Optional[dict]:
+    def detect_impasse(self, consumer: str) -> Optional[dict]:
         """SOAR-inspired impasse detection for a consumer.
 
         Returns impasse dict or None. When impasse is detected AND
-        ``form_hypothesis`` AND a HAOV tracker exists, generates a targeted
-        hypothesis (the SOAR→HAOV bridge). Pass ``form_hypothesis=False`` for a
-        pure, side-effect-free check (used by the generic impasse-resolution
-        verifier `verify_impasse_resolution`, which must not spawn new
-        hypotheses while confirming an existing one).
+        HAOV tracker exists, generates targeted hypothesis.
 
         Impasse types:
           stuck — no positive reward in recent window (reasoning)
@@ -1217,7 +847,7 @@ class ConceptGroundingNetwork:
             severity = 1.0 - (len([t for t in recent if t.reward > 0.01]) / len(recent))
             result = {"type": "stuck", "severity": severity, "consumer": consumer}
             # SOAR → HAOV bridge: generate subgoal hypothesis
-            if form_hypothesis and consumer in self._haov_trackers:
+            if consumer in self._haov_trackers:
                 self._haov_trackers[consumer].hypothesize_from_impasse(result)
             return result
 
@@ -1231,7 +861,7 @@ class ConceptGroundingNetwork:
             if max(dominant_rewards) - min(dominant_rewards) < 0.02:
                 result = {"type": "plateau", "concept": dominant[0],
                           "consumer": consumer, "repetitions": dominant[1]}
-                if form_hypothesis and consumer in self._haov_trackers:
+                if consumer in self._haov_trackers:
                     self._haov_trackers[consumer].hypothesize_from_impasse(result)
                 return result
 
@@ -1248,38 +878,6 @@ class ConceptGroundingNetwork:
                 return result
 
         return None
-
-    def verify_impasse_resolution(self, consumer: str,
-                                  impasse_type: str) -> Tuple[bool, float]:
-        """Generic in-process verifier for impasse-sourced HAOV hypotheses.
-
-        An impasse hypothesis (`source="soar_impasse"`, rule
-        `<consumer>_impasse_<type>`) predicts the impasse will resolve. It is
-        consumer-AGNOSTIC and answerable directly from the CGN transition
-        buffer — no bus round-trip, no per-consumer verifier module. This is the
-        SPEC-correct home for impasse verification per
-        `rFP_haov_efficacy_closure` (the per-consumer bus verifiers —
-        language/knowledge/emot_cgn — handle only topic-ful concept-grounding
-        hypotheses). It replaces the dead `_HAOV_DEST_MAP → "spirit"` routing
-        that black-holed verification for 6 consumers after the spirit
-        retirement.
-
-        Confirmed (with a recovery-magnitude reward) when the consumer is no
-        longer in the impasse type that spawned the hypothesis; falsified
-        (reward 0) while it persists. Uses a side-effect-free
-        ``detect_impasse(form_hypothesis=False)`` so verification never spawns
-        fresh hypotheses.
-        """
-        current = self.detect_impasse(consumer, form_hypothesis=False)
-        if current is None or current.get("type") != impasse_type:
-            # Impasse cleared (or morphed to a different type) → resolved.
-            recent = self._buffer.get_consumer_transitions(consumer, max_count=20)
-            rewarded = [t for t in recent if t.reward > 0.05]
-            reward = ((sum(t.reward for t in rewarded) / len(rewarded))
-                      if rewarded else 0.3)
-            return True, min(1.0, max(0.1, reward))
-        # Still in the same impasse → prediction not (yet) borne out.
-        return False, 0.0
 
     # ── Social Policy Inference ──────────────────────────────────────────
 
@@ -1692,172 +1290,6 @@ class ConceptGroundingNetwork:
 
         return total_loss / max(steps, 1)
 
-    # ── Canonical IQL learner (RFP_cgn_canonical_iql_upgrade §1.2) ─────────
-
-    def _build_trajectory_links(self) -> None:
-        """Derive s' / terminal for every buffered transition (RFP §7.A).
-
-        The grounding trajectory is per (consumer, concept_id): a concept's
-        next state is its state at the next time the SAME consumer grounds it.
-        Computed lazily here (not at record time — the successor hasn't happened
-        yet), so next_state can never go stale. The tail transition of each
-        trajectory has no successor → terminal=True, V(s')=0 in the backup.
-        Mutates the live CGNTransition objects in the buffer in place.
-        """
-        from collections import defaultdict
-        groups: Dict[tuple, List[CGNTransition]] = defaultdict(list)
-        for t in self._buffer.get_all():
-            groups[(t.consumer, t.concept_id)].append(t)
-        for _key, seq in groups.items():
-            seq.sort(key=lambda x: x.timestamp)
-            for i, t in enumerate(seq):
-                if i + 1 < len(seq):
-                    t.next_state = seq[i + 1].state
-                    t.terminal = False
-                else:
-                    t.next_state = None
-                    t.terminal = True
-
-    @staticmethod
-    def _expectile_loss(diff: torch.Tensor, tau: float) -> torch.Tensor:
-        """Asymmetric expectile regression loss L_τ(u)=|τ−1(u<0)|·u².
-
-        diff = target − pred. τ>0.5 penalises under-estimation (pred<target)
-        more heavily → V learns an OPTIMISTIC (upper-) expectile of Q, the
-        core of IQL's implicit max without ever querying OOD actions. τ=0.5
-        recovers ½·MSE.
-        """
-        weight = torch.where(diff < 0.0,
-                             torch.as_tensor(1.0 - tau, dtype=diff.dtype),
-                             torch.as_tensor(tau, dtype=diff.dtype))
-        return (weight * diff.pow(2)).mean()
-
-    @staticmethod
-    def _soft_update(target: nn.Module, source: nn.Module, tau: float) -> None:
-        """Polyak (EMA) update: θ_target ← (1−τ)·θ_target + τ·θ_source."""
-        with torch.no_grad():
-            for tp, sp in zip(target.parameters(), source.parameters()):
-                tp.mul_(1.0 - tau).add_(tau * sp)
-
-    def _train_iql(self, dream_phase: bool = True) -> dict:
-        """Canonical IQL consolidation pass over the shared buffer.
-
-        Per consumer: expectile-V regression toward Q_target(s,a), Bellman-Q
-        backup toward r+γ·(1−done)·V(s'), and advantage-weighted-regression
-        policy extraction. V(s) is shared across consumers (trained against each
-        consumer's Q_target at its taken action); Q(s,a) and π(a|s) are
-        per-consumer. Returns {"v_loss": mean, "consumers": {name: {...}}}.
-        """
-        self._build_trajectory_links()
-        steps = 20 if dream_phase else 5
-        batch_size = 32 if dream_phase else 16
-        out: Dict[str, dict] = {}
-        v_losses: List[float] = []
-
-        # Same dynamic-priority ordering as the legacy path (Sigma-inspired).
-        sorted_consumers = sorted(
-            self._consumers.items(),
-            key=lambda x: (-self._compute_reward_velocity(x[0]),
-                           x[1].consolidation_priority))
-
-        for name, _config in sorted_consumers:
-            transitions = self._buffer.get_consumer_transitions(name)
-            if len(transitions) < 5 or name not in self._q_nets:
-                out[name] = {"skipped": True, "transitions": len(transitions)}
-                continue
-            v_l, q_l, p_l = self._iql_update_consumer(
-                name, transitions, batch_size=batch_size, steps=steps)
-            v_losses.append(v_l)
-            out[name] = {
-                "v_loss": round(v_l, 6),
-                "q_loss": round(q_l, 6),
-                "policy_loss": round(p_l, 6),
-                "transitions": len(transitions),
-            }
-
-        return {"v_loss": (sum(v_losses) / len(v_losses)) if v_losses else 0.0,
-                "consumers": out}
-
-    def _iql_update_consumer(self, consumer: str,
-                             transitions: List[CGNTransition],
-                             batch_size: int = 32,
-                             steps: int = 20) -> Tuple[float, float, float]:
-        """One consumer's IQL update loop. Returns (v_loss, q_loss, policy_loss)."""
-        if len(transitions) < batch_size:
-            batch_size = len(transitions)
-        if batch_size < 2:
-            return 0.0, 0.0, 0.0
-
-        pi_net = self._action_nets[consumer]
-        q_net = self._q_nets[consumer]
-        q_target = self._q_targets[consumer]
-        pi_opt = self._action_optimizers[consumer]
-        q_opt = self._q_optimizers[consumer]
-        feat_dim = self._consumers[consumer].feature_dims
-
-        tau, beta, gamma = self._iql_tau, self._iql_beta, self._iql_gamma
-        adv_clip, polyak = self._iql_adv_clip, self._iql_polyak
-
-        tot_v = tot_q = tot_p = 0.0
-        for _ in range(steps):
-            idx = np.random.choice(len(transitions),
-                                   min(batch_size, len(transitions)),
-                                   replace=False)
-            batch = [transitions[i] for i in idx]
-            states = torch.FloatTensor(np.array([b.state for b in batch]))
-            actions = torch.LongTensor([int(b.action) for b in batch])
-            rewards = torch.FloatTensor([float(b.reward) for b in batch])
-            nonterminal = torch.FloatTensor(
-                [0.0 if b.terminal else 1.0 for b in batch])
-            next_states = torch.FloatTensor(np.array([
-                (b.next_state if b.next_state is not None
-                 else np.zeros(feat_dim, dtype=np.float32)) for b in batch]))
-            act_idx = actions.unsqueeze(1)
-
-            # 1. V update — expectile regression toward Q_target(s, a_taken).
-            with torch.no_grad():
-                q_sa_tgt = q_target(states).gather(1, act_idx).squeeze(1)
-            v_pred = self._value_net(states)
-            v_loss = self._expectile_loss(q_sa_tgt - v_pred, tau)
-            self._value_optimizer.zero_grad()
-            v_loss.backward()
-            torch.nn.utils.clip_grad_norm_(self._value_net.parameters(), 1.0)
-            self._value_optimizer.step()
-
-            # 2. Q update — Bellman backup with V(s') (never max_a Q → no OOD).
-            with torch.no_grad():
-                v_next = self._value_net(next_states) * nonterminal
-                q_backup = rewards + gamma * v_next
-            q_sa = q_net(states).gather(1, act_idx).squeeze(1)
-            q_loss = nn.functional.mse_loss(q_sa, q_backup)
-            q_opt.zero_grad()
-            q_loss.backward()
-            torch.nn.utils.clip_grad_norm_(q_net.parameters(), 1.0)
-            q_opt.step()
-
-            # 3. Policy update — advantage-weighted regression (AWR).
-            with torch.no_grad():
-                adv = q_net(states).gather(1, act_idx).squeeze(1) \
-                    - self._value_net(states)
-                weight = torch.exp(beta * adv).clamp(max=adv_clip)
-            logits, _ = pi_net(states)
-            log_probs = torch.log_softmax(logits, dim=-1)
-            selected = log_probs.gather(1, act_idx).squeeze(1)
-            policy_loss = -(weight * selected).mean()
-            pi_opt.zero_grad()
-            policy_loss.backward()
-            torch.nn.utils.clip_grad_norm_(pi_net.parameters(), 1.0)
-            pi_opt.step()
-
-            # 4. Polyak target update.
-            self._soft_update(q_target, q_net, polyak)
-
-            tot_v += float(v_loss.item())
-            tot_q += float(q_loss.item())
-            tot_p += float(policy_loss.item())
-
-        return tot_v / steps, tot_q / steps, tot_p / steps
-
     def _decay_unused_concepts(self, factor: float = 0.995) -> None:
         """Gentle decay of concepts not recently encountered."""
         # Implemented via DB query — decay cross_modal_conf for stale words
@@ -1953,7 +1385,7 @@ class ConceptGroundingNetwork:
                 "consumers": {},
             }
             for name, net in self._action_nets.items():
-                _consumer_state = {
+                state["consumers"][name] = {
                     "action_net": net.state_dict(),
                     "config": {
                         "name": self._consumers[name].name,
@@ -1962,11 +1394,6 @@ class ConceptGroundingNetwork:
                         "action_names": self._consumers[name].action_names,
                     },
                 }
-                # Persist the IQL Q(s,a) net (RFP §1.2). Target is re-derived as
-                # a copy on load, so only the online Q net needs saving.
-                if name in self._q_nets:
-                    _consumer_state["q_net"] = self._q_nets[name].state_dict()
-                state["consumers"][name] = _consumer_state
 
             # Save buffer (last 500 transitions for cold-start)
             buf_transitions = self._buffer.get_all(500)
@@ -1983,9 +1410,6 @@ class ConceptGroundingNetwork:
                 k: {**v, "consumers_seen": list(v.get("consumers_seen", set()))}
                 for k, v in self._concept_journeys.items()
             }
-            # Phase B (§9.2) — persist already-emitted matured concepts so a restart
-            # doesn't re-fire CGN_CONCEPT_GROUNDED for concepts that already matured.
-            state["matured_emitted"] = list(self._matured_emitted)
             state["surprise_buffer"] = self._surprise_buffer[-50:]
 
             # HAOV: save verified rules per consumer
@@ -2009,59 +1433,15 @@ class ConceptGroundingNetwork:
             logger.info("[CGN] State saved: %d consumers, %d buffer entries",
                         len(state["consumers"]), len(buf_transitions))
 
-            # Save HAOV stats + consumer_freq as JSON sidecar (torch-free API
-            # access). consumer_freq rides under the reserved "_consumer_freq"
-            # key so the flat per-consumer HAOV map stays unambiguous — the API
-            # reader pops it before iterating consumers
-            # (BUG-CGN-CONSUMER-FREQ-INVISIBLE-VIA-API-SIDECAR-20260526).
-            if state.get("haov") or state.get("consumer_freq"):
+            # Save HAOV stats as JSON sidecar (torch-free API access)
+            if state.get("haov"):
                 import json as _json
-                payload = dict(state.get("haov") or {})
-                payload["_consumer_freq"] = dict(state.get("consumer_freq") or {})
-                # Per-consumer causal-generator telemetry (transitions_observed,
-                # candidates_active/ready, promoted_total, below_threshold_skips)
-                # rides under the reserved "_causal_generator" key — the API
-                # reader pops it before iterating consumers. Splits HAOV-formation
-                # dormancy into producer-starvation vs uncalibrated-threshold
-                # (DEFERRED G1 / OBS-haov-efficacy-rewire-soak F3 diagnosis).
-                payload["_causal_generator"] = self.get_causal_generator_stats()
                 haov_path = os.path.join(self._state_dir, "haov_stats.json")
                 try:
                     with open(haov_path, "w") as _hf:
-                        _json.dump(payload, _hf)
+                        _json.dump(state["haov"], _hf)
                 except Exception:
                     pass  # Non-critical
-
-            # ── pattern_logic inner feed (RFP_pattern_logic §7.1) — ADDITIVE +
-            # READ-ONLY. Export the FULL reasoning_strategy hypothesis set (NOT
-            # just _verified_rules — pattern_logic needs the falsified ones too, as
-            # NEGATIVE verified-transitions) so the pattern_logic_worker (separate
-            # process) observes the inner substrate. Serializes tracker state only;
-            # touches no consumer net / buffer / reward → cannot affect grounding or
-            # the cgn_beta_state→emot_cgn coupling (the CRITICAL-NO blast radius).
-            try:
-                import json as _json2
-                _rs_tracker = self._haov_trackers.get("reasoning_strategy")
-                if _rs_tracker is not None:
-                    _rs_hyps = [
-                        {"rule": h.rule, "action_context": h.action_context,
-                         "predicted_effect": h.predicted_effect,
-                         "confidence": h.confidence, "tests": h.tests,
-                         "confirmations": h.confirmations,
-                         "falsifications": h.falsifications, "source": h.source}
-                        for h in list(_rs_tracker._hypotheses)
-                    ]
-                    _rs_payload = {"version": 1, "exported_at": time.time(),
-                                   "consumer": "reasoning_strategy",
-                                   "hypotheses": _rs_hyps}
-                    _rs_path = os.path.join(
-                        self._state_dir, "haov_reasoning_strategy_snapshot.json")
-                    _rs_tmp = _rs_path + ".tmp"
-                    with open(_rs_tmp, "w") as _rf:
-                        _json2.dump(_rs_payload, _rf)
-                    os.replace(_rs_tmp, _rs_path)
-            except Exception:
-                pass  # Non-critical — additive feed
         except Exception as e:
             logger.warning("[CGN] Save failed: %s", e)
 
@@ -2090,12 +1470,6 @@ class ConceptGroundingNetwork:
                 )
                 self.register_consumer(config)
                 self._action_nets[name].load_state_dict(cstate["action_net"])
-                # Restore the IQL Q net if present (legacy state files predate
-                # it → leave the freshly-initialised Q net). Re-sync the target.
-                _q_sd = cstate.get("q_net")
-                if _q_sd is not None and name in self._q_nets:
-                    self._q_nets[name].load_state_dict(_q_sd)
-                    self._q_targets[name].load_state_dict(_q_sd)
 
             # Restore buffer
             for bt in state.get("buffer", []):
@@ -2118,8 +1492,6 @@ class ConceptGroundingNetwork:
                 k: {**v, "consumers_seen": set(v.get("consumers_seen", []))}
                 for k, v in raw_journeys.items()
             }
-            # Phase B (§9.2) — restore already-emitted matured concepts (don't re-fire).
-            self._matured_emitted = set(state.get("matured_emitted", []))
             self._surprise_buffer = state.get("surprise_buffer", [])
 
             # HAOV: restore verified rules per consumer

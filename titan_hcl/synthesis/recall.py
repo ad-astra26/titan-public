@@ -84,20 +84,8 @@ DEFAULT_K = 8
 GRANULARITY_TURN = "turn"
 GRANULARITY_TOPIC = "topic"
 GRANULARITY_SESSION = "session"
-# Phase 9 §13.2 — RECALL sub-mode granularities (FORK_READ-based, no embedder).
-# archive          → RECALL.chain_archive          → FORK_READ(meta) + CROSS_REF
-# autobiographical → RECALL.autobiographical_relevant → FORK_READ(main genesis) + DIFF
-GRANULARITY_ARCHIVE = "archive"
-GRANULARITY_AUTOBIOGRAPHICAL = "autobiographical"
-# RFP_titan_authored_soul_diary §7.P4 — self-recall: traverse the Kuzu `Self`
-# hub (SELF_HAS_ENGRAM diary+self-engrams, SELF_HAS_SKILL skills), per-spine like
-# "concept"/"procedural" (NOT a FORK_READ mode). Requires kuzu_reader.
-GRANULARITY_SELF = "self"
 _VALID_GRANULARITIES = frozenset(
     {GRANULARITY_TURN, GRANULARITY_TOPIC, GRANULARITY_SESSION})
-# Default recency windows (hours) for the FORK_READ-based modes.
-ARCHIVE_WINDOW_H = 720           # meta-fork archive: 30d
-AUTOBIOGRAPHICAL_WINDOW_H = 8760  # genesis self-journey: ~1y
 
 # $var used by the granularity-augmented FORK_READ. Public constant so
 # tests + a future Maker-tuned contract version can reference it.
@@ -138,10 +126,6 @@ class RecallResult:
     base_level: float = 0.0
     norm_base_level: float = 0.0
     importance: float = 0.0
-    # P8.3 — the scoring oracle behind a procedural-skill match ("web_api_oracle"
-    # = knowledge/ground-concept → synchronous reuse-reward lane; "coding_sandbox"
-    # = executable → sandbox-verdict lane). "" for non-procedural results.
-    oracle_id: str = ""
 
 
 # ── Engine recall ────────────────────────────────────────────────────────
@@ -158,16 +142,6 @@ class EngineRecall:
         activation_lookup: Callable[[list[str]], dict[str, float]],
         embedder: Optional[Callable[[str], list[float]]] = None,
         contracts_dir: Optional[str] = None,
-        # Phase 4 §P4.H — kuzu reader for granularity="concept" recall.
-        # Anything exposing spine_list_concepts + spine_get_latest_concept
-        # (TitanKnowledgeGraph in production; BridgeRecall later for
-        # cross-process readers — INV-Syn-4 / G18). None disables concept-
-        # granularity recall (returns None — caller falls back).
-        kuzu_reader: Optional[Any] = None,
-        # Phase 8 §P8.D — procedural reader for granularity="procedural"
-        # recall. ProceduralSkillReader (in synthesis_worker) or BridgeRecall
-        # wrapper (cross-process). None disables that granularity.
-        procedural_reader: Optional[Any] = None,
     ) -> None:
         """
         Args:
@@ -184,17 +158,10 @@ class EngineRecall:
             contracts_dir: Override the default
                 `titan_hcl/contracts/meta_cognitive/`. Tests use this to
                 point at a tmp directory with a fixture contract.
-            kuzu_reader: Phase 4 — optional Kuzu graph handle for
-                granularity="concept" recall. When supplied, recall()
-                with granularity="concept" returns concept-spine results
-                ranked by groundedness; when None, that granularity
-                returns None (caller falls back to per-TX recall).
         """
         self._evaluator = rule_evaluator
         self._activation_lookup = activation_lookup
         self._embedder = embedder
-        self._kuzu_reader = kuzu_reader
-        self._procedural_reader = procedural_reader
         if contracts_dir is None:
             here = os.path.dirname(os.path.abspath(__file__))
             # titan_hcl/synthesis → titan_hcl/contracts/meta_cognitive
@@ -252,11 +219,6 @@ class EngineRecall:
         granularity: Optional[str] = None,
         chat_id: Optional[str] = None,
         topic_tag: Optional[str] = None,
-        # P4 (RFP_synthesis_decision_authority) embed-once: a caller-supplied
-        # shared prompt vector (get_text_embedder() output threaded from the
-        # agno PreHook). When provided it is reused verbatim for the SEARCH
-        # cosine — the injected embedder is NOT invoked (1 embed/turn, G9).
-        query_vec: Optional[list] = None,
     ) -> Optional[list[RecallResult]]:
         """Contract-driven episodic recall.
 
@@ -284,101 +246,7 @@ class EngineRecall:
         """
         self._total_recall_calls += 1
 
-        # Phase 4 §P4.H — concept-granularity recall. Bypasses the
-        # contract pipeline because the result type is per-spine, not
-        # per-TX (the Kuzu spine IS the per-concept index by arch §6.1).
-        # The embedder is NOT required for concept granularity (P4 ranks
-        # by groundedness + name substring match; cosine-over-names is
-        # Phase 5+); kuzu_reader IS required.
-        if granularity == "concept":
-            results = self._concept_granularity_recall(
-                query_text=query_text, k=k,
-            )
-            if results is None:
-                self._total_fallbacks += 1
-            else:
-                self._total_contract_hits += 1
-            return results
-
-        # §7.P4 — self-recall: traverse the Kuzu `Self` hub (per-spine, like
-        # concept; bypasses the contract pipeline). kuzu_reader-gated.
-        if granularity == GRANULARITY_SELF:
-            results = self._self_granularity_recall(
-                query_text=query_text, k=k,
-            )
-            if results is None:
-                self._total_fallbacks += 1
-            else:
-                self._total_contract_hits += 1
-            return results
-
-        # Phase 8 §P8.D — procedural-granularity recall. Bypasses the
-        # contract pipeline (the result type is per-skill, not per-TX —
-        # `procedural_skills` is its own index by arch §8.1). Uses the
-        # injected procedural_reader (binds to ProceduralSkillStore in
-        # synthesis_worker); None disables this granularity (returns
-        # None, caller falls back to per-TX recall).
-        if granularity == "procedural":
-            if self._procedural_reader is None:
-                logger.debug(
-                    "[EngineRecall] procedural granularity requested but "
-                    "procedural_reader is None — caller falls back",
-                )
-                self._total_fallbacks += 1
-                return None
-            try:
-                skill_rows = self._procedural_reader.recall(query_text, k=k)
-            except Exception as e:
-                logger.warning(
-                    "[EngineRecall] procedural_reader raised: %s — fallback", e,
-                )
-                self._total_fallbacks += 1
-                return None
-            if not skill_rows:
-                self._total_fallbacks += 1
-                return []
-            self._total_contract_hits += 1
-            # Map procedural skill dicts onto uniform RecallResult shape so
-            # downstream callers (engine, agno tool) handle one type.
-            return [
-                RecallResult(
-                    tx_hash=row.get("skill_id", ""),
-                    score=float(row.get("match_score") or 0.0),
-                    fork="procedural_skill",
-                    source="synthesis_procedural_skill",
-                    summary=row.get("name") or row.get("nl_description") or "",
-                    cosine=float(row.get("cosine_surrogate") or 0.0),
-                    importance=float(row.get("utility_score") or 0.0),
-                    oracle_id=str(row.get("oracle_id") or ""),  # P8.3 knowledge/coding split
-                )
-                for row in skill_rows
-            ]
-
-        # Phase 9 §13.2 — FORK_READ-based RECALL sub-modes (INV-Syn-22). These
-        # bypass the embedder + helper-contract path: they read a fork directly
-        # (meta archive / FORK_MAIN genesis) and rank by activation + importance
-        # (cosine defaults to 0.5 — recency/frequency carries the ranking).
-        if granularity == GRANULARITY_ARCHIVE:
-            results = self._fork_scoped_recall(
-                fork="meta", k=k, current_chat_tx=current_chat_tx,
-                with_cross_ref=True, since_hours=ARCHIVE_WINDOW_H,
-                src_label="synthesis_archive",
-            )
-            self._tally(results)
-            return results
-        if granularity == GRANULARITY_AUTOBIOGRAPHICAL:
-            results = self._fork_scoped_recall(
-                fork="main", k=k, current_chat_tx=current_chat_tx,
-                with_cross_ref=False, since_hours=AUTOBIOGRAPHICAL_WINDOW_H,
-                src_label="synthesis_autobiographical",
-            )
-            self._tally(results)
-            return results
-
-        # P4 embed-once: a caller-supplied query_vec (the shared
-        # get_text_embedder() vector threaded from the agno PreHook) is reused
-        # verbatim; only when it is absent do we require + invoke the embedder.
-        if query_vec is None and not self._embedder:
+        if not self._embedder:
             logger.debug("[EngineRecall] no embedder injected — fallback")
             self._total_fallbacks += 1
             return None
@@ -388,17 +256,14 @@ class EngineRecall:
             self._total_fallbacks += 1
             return None
 
-        # 1. Embed the query (or reuse the shared embed-once vector).
-        if query_vec is not None:
-            qe = list(query_vec)
-        else:
-            try:
-                qe = list(self._embedder(query_text))
-            except Exception as exc:
-                logger.warning(
-                    "[EngineRecall] embedder failed: %s — fallback", exc)
-                self._total_fallbacks += 1
-                return None
+        # 1. Embed the query.
+        try:
+            qe = list(self._embedder(query_text))
+        except Exception as exc:
+            logger.warning(
+                "[EngineRecall] embedder failed: %s — fallback", exc)
+            self._total_fallbacks += 1
+            return None
         if not qe:
             self._total_fallbacks += 1
             return None
@@ -473,76 +338,6 @@ class EngineRecall:
         # 4. Consume rank_composite — merge candidate $vars + dedup +
         #    score + return top-K.
         return self._consume_rank_composite(action, k)
-
-    # ── Phase 9 FORK_READ-based RECALL sub-modes (INV-Syn-22) ──────────
-
-    def _tally(self, results: Optional[list]) -> None:
-        if results is None:
-            self._total_fallbacks += 1
-        else:
-            self._total_contract_hits += 1
-
-    def _fork_scoped_recall(
-        self,
-        *,
-        fork: str,
-        k: int,
-        current_chat_tx: Optional[str],
-        with_cross_ref: bool,
-        since_hours: int,
-        src_label: str,
-    ) -> Optional[list[RecallResult]]:
-        """RECALL.chain_archive / .autobiographical_relevant (§13.2).
-
-        Runs a FORK_READ on `fork` (+ optional CROSS_REF threading through the
-        current chat TX), then ranks the rows by the ACT-R composite (activation
-        + importance; cosine defaults to 0.5 since there is no query embedding —
-        archive/autobiographical recall is recency/frequency-driven). Reuses the
-        evaluator's binding-op machinery + `_consume_rank_composite`. Returns
-        None on evaluator failure (caller falls back); [] when the fork is empty.
-        """
-        src_var = "$fork_scoped_src"
-        rules: list[dict] = [{
-            "op": "FORK_READ", "fork": fork,
-            "since_hours": since_hours, "limit": 50, "store": src_var,
-        }]
-        candidates_from = [src_var]
-        initial_vars: dict[str, Any] = {"$current_chat_tx": current_chat_tx or ""}
-        if with_cross_ref and current_chat_tx:
-            xref_var = "$fork_scoped_xref"
-            rules.append({
-                "op": "CROSS_REF", "tx_hash": "$current_chat_tx",
-                "via_field": "parent_chat_tx", "limit": 20, "store": xref_var,
-            })
-            candidates_from.append(xref_var)
-
-        ctx = {"event": "retrieval_request", "k": k}
-        try:
-            # Binding ops populate the evaluator's $vars; no action fires (we
-            # synthesize the rank_composite action ourselves below).
-            self._evaluator.evaluate(rules, ctx, initial_variables=initial_vars)
-        except Exception as exc:
-            logger.warning(
-                "[EngineRecall] %s fork-scoped eval failed: %s — fallback",
-                src_label, exc, exc_info=True,
-            )
-            return None
-
-        action = {
-            "action": "rank_composite",
-            "candidates_from": candidates_from,
-            "weights": {
-                "w_b": DEFAULT_W_B, "w_s": DEFAULT_W_S,
-                "w_r": DEFAULT_W_R, "w_p": DEFAULT_W_P,
-            },
-            "limit": k,
-        }
-        results = self._consume_rank_composite(action, k)
-        # Stamp the RECALL-mode label for observability (which sub-mode produced
-        # this result), overriding the per-row producer source.
-        for r in results:
-            r.source = src_label
-        return results
 
     # ── action consumption ────────────────────────────────────────────
 
@@ -627,168 +422,6 @@ class EngineRecall:
                 importance=sc.importance,
             ))
         return results
-
-    # ── Phase 4 §P4.H — concept-granularity recall ───────────────────
-
-    def _concept_granularity_recall(
-        self,
-        *,
-        query_text: str,
-        k: int,
-    ) -> Optional[list[RecallResult]]:
-        """Return up to `k` Concept spines ranked by composite score.
-
-        Scoring:
-          score = groundedness * (1 + name_match_boost)
-
-        where `name_match_boost = 0.5` when any token of query_text is a
-        case-folded substring of the concept name (cheap, no embedder
-        needed); 0 otherwise. This makes high-groundedness concepts
-        always rank well + lets a query about "linux" surface
-        linux-named concepts above unrelated high-groundedness ones.
-
-        Returned RecallResult shape — uniform with per-TX recall so
-        downstream consumers handle one type:
-          tx_hash = the spine's latest anchor_tx
-          fork    = "concept_spine"  (disambiguator)
-          source  = "synthesis_concept_spine"
-          summary = the concept's human-readable name
-          importance = the concept's groundedness  (so consumers that
-                       only look at importance still get a useful signal)
-
-        Returns None if no kuzu_reader is wired (caller falls back to
-        legacy P2/P3 recall) or if the spine is empty.
-        """
-        if self._kuzu_reader is None:
-            logger.debug(
-                "[EngineRecall] concept granularity requested but kuzu_reader "
-                "is None — caller falls back to per-TX recall",
-            )
-            return None
-
-        try:
-            # Pull a generous candidate pool; concept count is bounded by
-            # the dream-boundary cap (§P4.G) so this is cheap.
-            candidates = self._kuzu_reader.spine_list_concepts(limit=200)
-        except Exception as e:
-            logger.warning(
-                "[EngineRecall] spine_list_concepts failed: %s — fallback", e,
-            )
-            return None
-
-        if not candidates:
-            return None
-
-        # Cheap query-token match against concept name. Case-folded
-        # substring; tokens shorter than 3 chars dropped (stop-word guard).
-        query_tokens = {
-            t.lower() for t in (query_text or "").split()
-            if len(t) >= 3
-        }
-
-        scored: list[tuple[float, dict]] = []
-        for row in candidates:
-            g = float(row.get("groundedness", 0.0) or 0.0)
-            name = str(row.get("name", "") or "")
-            name_lc = name.lower()
-            boost = 0.5 if any(t in name_lc for t in query_tokens) else 0.0
-            score = g * (1.0 + boost)
-            if score <= 0:
-                continue
-            scored.append((score, row))
-
-        scored.sort(key=lambda kv: kv[0], reverse=True)
-        top = scored[:k]
-
-        results: list[RecallResult] = []
-        for score, row in top:
-            results.append(RecallResult(
-                tx_hash=str(row.get("anchor_tx", "")),
-                score=score,
-                fork="concept_spine",
-                source="synthesis_concept_spine",
-                summary=str(row.get("name", "")),
-                cosine=0.0,
-                base_level=0.0,
-                norm_base_level=0.0,
-                importance=float(row.get("groundedness", 0.0) or 0.0),
-            ))
-        return results
-
-    def _self_granularity_recall(
-        self,
-        *,
-        query_text: str,
-        k: int,
-    ) -> Optional[list[RecallResult]]:
-        """RECALL.self — the focused self-recall (RFP_titan_authored_soul_diary
-        §7.P4, decided mechanic): traverse the `Self` hub
-        (`TitanKnowledgeGraph.spine_self_recall`, built P3a) — SELF_HAS_ENGRAM
-        (diary + self-engrams) + SELF_HAS_SKILL (skills) — to surface his path +
-        abilities in ONE hop, WITHOUT scanning whole memory. Ranks by
-        groundedness/utility × (1 + name-match boost); a small floor keeps a
-        fresh (groundedness-0) diary engram surfacing on a self-query (the hub
-        traversal already ordered engrams newest-first).
-
-        Returned RecallResult shape — uniform with per-TX recall:
-          engram → tx_hash=anchor_tx, fork="self_hub",  source="synthesis_self_recall"
-          skill  → tx_hash=skill_id,  fork="self_skill", source="synthesis_self_skill"
-
-        Returns None if no kuzu_reader is wired / it lacks `spine_self_recall`
-        (caller falls back to per-TX recall), or the hub is empty.
-        """
-        reader = self._kuzu_reader
-        if reader is None or not hasattr(reader, "spine_self_recall"):
-            logger.debug(
-                "[EngineRecall] self granularity requested but no kuzu_reader "
-                "with spine_self_recall — caller falls back",
-            )
-            return None
-        try:
-            hub = reader.spine_self_recall() or {}
-        except Exception as e:
-            logger.warning(
-                "[EngineRecall] spine_self_recall failed: %s — fallback", e,
-            )
-            return None
-
-        engrams = hub.get("engrams") or []
-        skills = hub.get("skills") or []
-        if not engrams and not skills:
-            return None
-
-        query_tokens = {
-            t.lower() for t in (query_text or "").split() if len(t) >= 3
-        }
-
-        def _boost(name: str) -> float:
-            nlc = name.lower()
-            return 0.5 if any(t in nlc for t in query_tokens) else 0.0
-
-        scored: list[tuple[float, RecallResult]] = []
-        for row in engrams:
-            g = float(row.get("groundedness", 0.0) or 0.0)
-            name = str(row.get("name", "") or "")
-            score = max(g, 0.05) * (1.0 + _boost(name))
-            scored.append((score, RecallResult(
-                tx_hash=str(row.get("anchor_tx", "") or ""),
-                score=score, fork="self_hub", source="synthesis_self_recall",
-                summary=name, cosine=0.0, base_level=0.0, norm_base_level=0.0,
-                importance=g,
-            )))
-        for row in skills:
-            u = float(row.get("utility_score", 0.0) or 0.0)
-            name = str(row.get("name", "") or "")
-            score = max(u, 0.05) * (1.0 + _boost(name))
-            scored.append((score, RecallResult(
-                tx_hash=str(row.get("skill_id", "") or ""),
-                score=score, fork="self_skill", source="synthesis_self_skill",
-                summary=name, cosine=0.0, base_level=0.0, norm_base_level=0.0,
-                importance=u,
-            )))
-
-        scored.sort(key=lambda kv: kv[0], reverse=True)
-        return [rr for _, rr in scored[:k]]
 
     # ── stats ─────────────────────────────────────────────────────────
 
@@ -923,8 +556,6 @@ __all__ = [
     "GRANULARITY_TURN",
     "GRANULARITY_TOPIC",
     "GRANULARITY_SESSION",
-    "GRANULARITY_ARCHIVE",
-    "GRANULARITY_AUTOBIOGRAPHICAL",
     "GRANULARITY_SOURCE_VAR",
     "GRANULARITY_DEFAULT_WINDOW_H",
     "GRANULARITY_DEFAULT_LIMIT",

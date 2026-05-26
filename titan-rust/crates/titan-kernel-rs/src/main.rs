@@ -14,18 +14,14 @@
 #![warn(missing_docs)]
 #![warn(rust_2018_idioms)]
 
-pub mod api_reload_subscriber;
 pub mod broker_publisher;
 pub mod cli;
-pub mod config_daemon;
-pub mod config_schema;
 pub mod exit;
 pub mod fastbus_publisher;
 pub mod identity_load;
 pub mod kernel;
 pub mod kernel_supervisor;
 pub mod logging;
-pub mod orphan_reaper;
 pub mod persistence;
 pub mod spawn;
 pub mod substrate_watch;
@@ -78,7 +74,7 @@ async fn main() -> ExitCode {
 
     // Phase C C-S7 activation prep (2026-05-05): production runs MUST spawn
     // the Python plugin (titan_HCL — runs Guardian + L2/L3 modules + API).
-    // KernelRunOptions::default() ships with spawn_guardian_hcl=false because tests
+    // KernelRunOptions::default() ships with spawn_python=false because tests
     // construct it without overrides; production explicitly flips it on here.
     // Per SPEC §10.A B9 + §9.B titan_HCL row.
     //
@@ -91,19 +87,8 @@ async fn main() -> ExitCode {
     let skip_python = std::env::var("TITAN_KERNEL_SKIP_PYTHON")
         .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
         .unwrap_or(false);
-    // Phase 11 §11.I.1 / D-SPEC-141 — kernel-rs peer-spawns titan_hcl +
-    // titan_hcl_api as siblings to guardian_hcl. Python side shipped:
-    //   * scripts/titan_hcl.py owns Orchestrator + start_all + lifecycle
-    //   * scripts/guardian_hcl.py reduced to Supervisor (no Popen)
-    //   * scripts/titan_hcl_api.py is the L3 peer entry-point
-    // INV-PROC-3 / INV-PROC-5 hold: independent crash domains, titan_hcl_api
-    // stays UP through titan_hcl restart. TITAN_KERNEL_SKIP_PYTHON remains
-    // the test-only escape hatch (rFP_phase_c_bus_authkey_contract_fix §3
-    // cross-language integration tests).
     let options = KernelRunOptions {
-        spawn_guardian_hcl: !skip_python,
-        spawn_titan_hcl: !skip_python,
-        spawn_titan_hcl_api: !skip_python,
+        spawn_python: !skip_python,
         ..KernelRunOptions::default()
     };
 

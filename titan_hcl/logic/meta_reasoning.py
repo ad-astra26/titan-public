@@ -155,15 +155,6 @@ META_POLICY_INPUT_DIM = 80
 SUB_MODE_INPUT_DIM = 30
 
 
-def _softmax(x: "np.ndarray", temperature: float = 1.0) -> "np.ndarray":
-    """Numerically-stable softmax over a 1-D logit vector (temperature ≥ 0.1).
-    Shared by the Phase-B Option-β grounded-V selection blend."""
-    t = max(0.1, float(temperature))
-    z = np.asarray(x, dtype=np.float32) / t
-    e = np.exp(z - z.max())
-    return e / (e.sum() + 1e-8)
-
-
 # ── Meta-Chain State ──────────────────────────────────────────────
 
 @dataclass
@@ -185,7 +176,6 @@ class MetaChainState:
     trigger_reason: str = ""
     awaiting_delegate: bool = False
     delegate_start_chains: int = 0
-    delegate_wait_ticks: int = 0   # diagnostic (2026-06-10): how long a DELEGATE has waited
     pre_state_132d: list = field(default_factory=list)
     # M7: BREAK checkpoints
     checkpoints: list = field(default_factory=list)
@@ -237,33 +227,6 @@ class MetaChainState:
     # outer_context_used flips True on first primitive that reads a
     # non-empty outer_context. Drives META_OUTER_REWARD at conclude.
     outer_context_used: bool = False
-    # ── Phase A (RFP_cgn_enhancements §9.1) — learning-event grounding ──
-    # Set by _start_chain when the chain was triggered by a consumer learning
-    # event (Path #0). grounding_concept also seeds entity_refs["current_topic"]
-    # so existing concept-aware primitives walk it; entry_primitive biases the
-    # first step toward the SIGNAL_TO_PRIMITIVE primitive (the §5.3/§11.6 fix).
-    grounding_concept: str = ""
-    grounding_consumer: str = ""
-    entry_primitive: str = ""
-    # RFP_cgn_loop_closure §7.A (ARC-4) — the originating request's id +
-    # question_type, carried so _conclude_chain can emit a META_REASON_OUTCOME
-    # back to the emergent-reward accumulator (handle_outcome REQUIRES a
-    # request_id). Empty for the mechanical experience_pressure/periodic
-    # chains, which therefore emit no outcome (only concept-seeded Level-A
-    # chains feed the loop).
-    grounding_request_id: str = ""
-    grounding_question_type: str = ""
-    # ── Phase G (RFP_cgn_enhancements §9.3) — teacher-binding outcome tracking ──
-    # The strongest ReasoningBinding that matched this chain's context (highest
-    # sim×conf), plus whether the chain CHOSE its recommended primitive
-    # (recognized) and whether the UNBIASED policy already ranked it top
-    # (produced — the curriculum-graduation signal). Emitted in
-    # META_CHAIN_COMPLETE.binding_outcome so the teacher (sole writer) applies
-    # the G.iv counters without the policy writing to the store.
-    binding_match_id: int = -1
-    binding_match_sim: float = 0.0
-    binding_recognized: bool = False
-    binding_produced: bool = False
 
 
 # ── Policy Networks ───────────────────────────────────────────────
@@ -545,20 +508,6 @@ class MetaTransitionBuffer:
 
 # ── Trigger Evaluation ────────────────────────────────────────────
 
-def _nm_level(neuromods, name: str) -> float:
-    """Extract a neuromod level from a dict that may hold floats or {level:..}."""
-    if not isinstance(neuromods, dict):
-        return 0.0
-    for key in (name, name.lower(), name.upper()):
-        if key in neuromods:
-            v = neuromods[key]
-            try:
-                return float(v.get("level", v)) if isinstance(v, dict) else float(v)
-            except (TypeError, ValueError):
-                return 0.0
-    return 0.0
-
-
 def should_trigger_meta(reasoning_engine, neuromods: dict,
                         chain_archive, config: dict) -> tuple:
     """Check if meta-reasoning should start. Returns (should_trigger, reason)."""
@@ -566,7 +515,7 @@ def should_trigger_meta(reasoning_engine, neuromods: dict,
         return False, ""
 
     total_chains = reasoning_engine._total_chains
-    total_commits = reasoning_engine._total_commits  # renamed 2026-06-11 (was _total_conclusions)
+    total_commits = reasoning_engine._total_conclusions
 
     # 1. Low commit rate
     threshold = config.get("trigger_commit_rate_threshold", 0.30)
@@ -733,978 +682,6 @@ class MultiChainScheduler:
         self.total_steps_used = 0
 
 
-# ── Primitive Handlers Mixin (OML Phase C — shared inner/outer) ───────
-class PrimitiveHandlersMixin:
-    """Meta-reasoning PRIMITIVE HANDLERS — the plane-agnostic execution layer.
-
-    Relocated here (OML Phase C piece 4, RFP §7.C) so BOTH the inner
-    ``MetaReasoningEngine`` (which inherits this mixin — byte-identical, additive)
-    and the outer ``OuterMetaReasoningEngine`` (piece 5) reuse the SAME handler
-    code with NO duplication and NO cherry-pick.
-
-    Behavior-preserving relocation: ``self`` resolves identically via inheritance.
-    These methods read ONLY ``self.state`` (a ``MetaChainState``) + deps injected
-    as args (``reasoning_engine`` / ``meta_wisdom`` / ``autoencoder`` / ``sv`` /
-    ``nm`` / ``chain_archive`` / ``exp_orchestrator``) + a few instance attrs the
-    host sets in __init__ (``_delegate_max_bias`` / ``_baseline_confidence`` /
-    ``_ema_state`` / ``_outer_reader`` / ``_spirit_self_cooldown_max`` / …).
-    ZERO ``self._meta_cgn`` ([V] census 2026-06-11) — the inner CGN/meta-CGN/
-    neuromod coupling lives in the TICK orchestration + conclude, which stay in
-    ``MetaReasoningEngine`` and are UNTOUCHED. ``_check_delegate`` /
-    ``_save_checkpoint`` are the delegate/checkpoint helpers physically co-located
-    in this execution block (verified ``self``-only; the host's orchestration
-    calls them via ``self``).
-    """
-
-    def _prim_formulate(self, sub, sv, nm, meta_wisdom, autoencoder):
-        """Define or refine the problem being investigated."""
-        sv_arr = np.array(sv[:132], dtype=np.float32)
-
-        if sub == "define":
-            # Find top anomalous dimensions (deviation from EMA)
-            deviation = np.abs(sv_arr - self._ema_state)
-            top_dims = np.argsort(deviation)[-5:][::-1].tolist()
-            # Classify domain from anomalous dimension ranges
-            domain = "general"
-            avg_dim = np.mean(top_dims)
-            if avg_dim < 20:
-                domain = "body_mind"
-            elif avg_dim < 65:
-                domain = "inner_spirit"
-            elif avg_dim < 85:
-                domain = "outer_perception"
-            else:
-                domain = "outer_spirit"
-
-            difficulty = float(np.mean(deviation[top_dims]))
-            template = f"{domain} anomaly: dims {top_dims}, deviation={difficulty:.3f}"
-
-            self.state.formulate_output = {
-                "problem_template": template,
-                "domain": domain,
-                "anomalous_dims": top_dims,
-                "difficulty": difficulty,
-                "trigger": self.state.trigger_reason,
-            }
-            return {"primitive": "FORMULATE", "sub_mode": "define",
-                    "domain": domain, "difficulty": round(difficulty, 4),
-                    "anomalous_dims": top_dims, "confidence": 0.5}
-
-        elif sub == "refine":
-            # Narrow problem based on recall data
-            if self.state.recalled_data:
-                best = self.state.recalled_data.get("best_match")
-                if best:
-                    self.state.formulate_output["prior_strategy"] = best
-                    self.state.formulate_output["refined"] = True
-            return {"primitive": "FORMULATE", "sub_mode": "refine",
-                    "refined": bool(self.state.recalled_data),
-                    "confidence": min(0.6, self.state.confidence + 0.05)}
-
-        elif sub == "load_wisdom":
-            wisdom_found = False
-            if meta_wisdom and self.state.formulate_output:
-                template = self.state.formulate_output.get("problem_template", "")
-                results = meta_wisdom.query_by_pattern(template, min_confidence=0.4)
-                if not results and autoencoder and autoencoder.is_trained:
-                    emb = autoencoder.encode(sv[:132])
-                    results = meta_wisdom.query_by_embedding(emb, min_confidence=0.4)
-                if results:
-                    self.state.formulate_output["prior_strategy"] = results[0]
-                    wisdom_found = True
-            return {"primitive": "FORMULATE", "sub_mode": "load_wisdom",
-                    "wisdom_found": wisdom_found, "confidence": 0.6 if wisdom_found else 0.4}
-
-        # ── F-phase compositional sub-modes (rFP §6) ────────────────────
-        # Session 1: each new sub-mode extends `define` (anomaly-based problem
-        # formulation) with a compositional operator tag. Session 2 dispatches
-        # these through the Recruitment Layer to reasoning primitives
-        # (DECOMPOSE / CONTRAST / GENERALIZE) + pattern_primitives.merge/abstract.
-        elif sub in ("compose_intersection", "compose_union",
-                     "compose_difference", "narrow_to_subset",
-                     "generalize_from_instance"):
-            deviation = np.abs(sv_arr - self._ema_state)
-            top_k = 3 if sub == "narrow_to_subset" else 5
-            top_dims = np.argsort(deviation)[-top_k:][::-1].tolist()
-            avg_dim = np.mean(top_dims)
-            if avg_dim < 20:
-                domain = "body_mind"
-            elif avg_dim < 65:
-                domain = "inner_spirit"
-            elif avg_dim < 85:
-                domain = "outer_perception"
-            else:
-                domain = "outer_spirit"
-            difficulty = float(np.mean(deviation[top_dims]))
-            compose_op = {
-                "compose_intersection": "intersection",
-                "compose_union": "union",
-                "compose_difference": "difference",
-                "narrow_to_subset": "narrow",
-                "generalize_from_instance": "generalize",
-            }[sub]
-            template = (f"{domain} anomaly [{compose_op}]: dims {top_dims}, "
-                        f"deviation={difficulty:.3f}")
-            self.state.formulate_output = {
-                "problem_template": template,
-                "domain": domain,
-                "anomalous_dims": top_dims,
-                "difficulty": difficulty,
-                "compose_op": compose_op,
-                "trigger": self.state.trigger_reason,
-            }
-            return {"primitive": "FORMULATE", "sub_mode": sub,
-                    "domain": domain, "difficulty": round(difficulty, 4),
-                    "anomalous_dims": top_dims, "compose_op": compose_op,
-                    "confidence": 0.5, "session_1_stub": True,
-                    "recruitment_resolved": False}
-
-    def _prim_recall(self, sub, chain_archive, meta_wisdom, exp_orchestrator):
-        """Query memory sources."""
-        results = []
-        best_match = None
-        # §5.2 — set True when episodic_specific/autobiographical_relevant resolve to
-        # the real ACT-R Episodic faculty (no longer the session-1 exp_orchestrator stub).
-        _episodic_resolved = False
-
-        if sub == "chain_archive" and chain_archive:
-            domain = self.state.formulate_output.get("domain", "general")
-            results = chain_archive.query_by_domain(domain, min_outcome=0.3, limit=10)
-            if not results:
-                results = chain_archive.query_high_scoring(min_outcome=0.5, limit=10)
-            if results:
-                best_match = results[0]
-
-        elif sub == "experience" and exp_orchestrator:
-            try:
-                domain = self.state.formulate_output.get("domain", "general")
-                results = exp_orchestrator.recall_similar(domain, top_k=5)
-                if results:
-                    best_match = results[0] if isinstance(results[0], dict) else {"score": results[0]}
-            except Exception as _swallow_exc:
-                swallow_warn("[logic.meta_reasoning] MetaReasoningEngine._prim_recall: domain = self.state.formulate_output.get('domain', 'gener...", _swallow_exc,
-                             key='logic.meta_reasoning.MetaReasoningEngine._prim_recall.line3589', throttle=100)
-
-        elif sub == "wisdom" and meta_wisdom:
-            template = self.state.formulate_output.get("problem_template", "")
-            results = meta_wisdom.query_by_pattern(template, min_confidence=0.3)
-            if results:
-                best_match = results[0]
-
-        elif sub == "entity":
-            # rFP_titan_meta_outer_layer Bridge 1+2 — composed RECALL across
-            # heterogeneous stores keyed by entity_refs["primary_person"].
-            # Blocks up to 200ms on the async composed-recall future that
-            # FORMULATE dispatched. Falls back to inner-only gracefully if
-            # outer_reader not wired or is_active() is False.
-            outer = self._await_outer_context(timeout_s=0.2)
-            if outer:
-                person = (outer.get("person") or {})
-                felt = outer.get("felt_history") or []
-                events = outer.get("recent_events") or []
-                if person or felt or events:
-                    results = []
-                    if person:
-                        results.append({"kind": "person", "data": person})
-                    for f in felt[:5]:
-                        results.append({"kind": "felt", "data": f})
-                    for e in events[:3]:
-                        results.append({"kind": "event", "data": e})
-                    if results:
-                        best_match = results[0]
-                        self.state.outer_context_used = True
-
-        elif sub == "topic":
-            # rFP_titan_meta_outer_layer Bridge 1 — topic-scoped composed recall.
-            # Pulls concept (via knowledge_worker bus-RPC) + felt_experiences
-            # mentioning the topic + inner narrative snippets.
-            outer = self._await_outer_context(timeout_s=0.2)
-            if outer:
-                concept = outer.get("topic")
-                felt = outer.get("felt_history") or []
-                inner = outer.get("inner_narrative") or []
-                if concept or felt or inner:
-                    results = []
-                    if concept:
-                        results.append({"kind": "concept", "data": concept})
-                    for f in felt[:5]:
-                        results.append({"kind": "felt", "data": f})
-                    for n in inner[:5]:
-                        results.append({"kind": "inner", "data": n})
-                    if results:
-                        best_match = results[0]
-                        self.state.outer_context_used = True
-
-        # ── F-phase compositional sub-modes (rFP §6) ────────────────────
-        # Session 1: each new sub-mode falls back to the closest existing
-        # retrieval path. Session 2 dispatches through Recruitment Layer
-        # to episodic_memory / semantic_graph / chain_archive / timechain.
-        elif sub == "episodic_specific":
-            # §5.2 (Recall) — resonant autobiographical recall: the episodes where
-            # Titan FELT like he does now (cosine over the current state_vector).
-            # Dispatches to the real ACT-R Episodic faculty; falls back to the
-            # session-1 exp_orchestrator stub only if the faculty is unwired.
-            _em = getattr(self, "_episodic_mem", None)
-            _sv = getattr(self, "_cur_state_132d", None)
-            if _em is not None and _sv:
-                try:
-                    _sv_list = (_sv.to_list() if hasattr(_sv, "to_list")
-                                else list(_sv))
-                    results = _em.recall_by_feeling(_sv_list, top_k=5)
-                    if results:
-                        best_match = results[0]
-                    _episodic_resolved = True
-                except Exception as _swallow_exc:
-                    swallow_warn("[logic.meta_reasoning] _prim_recall.episodic_specific "
-                                 "recall_by_feeling", _swallow_exc,
-                                 key='logic.meta_reasoning._prim_recall.episodic_specific',
-                                 throttle=100)
-            elif exp_orchestrator:
-                try:
-                    domain = self.state.formulate_output.get("domain", "general")
-                    results = exp_orchestrator.recall_similar(domain, top_k=5)
-                    if results:
-                        best_match = (results[0] if isinstance(results[0], dict)
-                                      else {"score": results[0]})
-                except Exception as _swallow_exc:
-                    swallow_warn("[logic.meta_reasoning] _prim_recall.episodic_specific "
-                                 "fallback", _swallow_exc,
-                                 key='logic.meta_reasoning._prim_recall.episodic_specific_fb',
-                                 throttle=100)
-
-        elif sub == "semantic_neighbors":
-            pass  # Session 2: semantic_graph.neighbors resolver
-
-        elif sub == "procedural_matching" and chain_archive:
-            domain = self.state.formulate_output.get("domain", "general")
-            results = chain_archive.query_by_domain(domain, min_outcome=0.3,
-                                                     limit=10)
-            if results:
-                best_match = results[0]
-
-        elif sub == "autobiographical_relevant":
-            # §5.2 (Recall) — the life story: Titan's most SIGNIFICANT episodes
-            # (get_autobiography, significance-ranked). Real faculty; stub fallback.
-            _em = getattr(self, "_episodic_mem", None)
-            if _em is not None:
-                try:
-                    results = _em.get_autobiography(limit=10)
-                    if results:
-                        best_match = results[0]
-                    _episodic_resolved = True
-                except Exception as _swallow_exc:
-                    swallow_warn("[logic.meta_reasoning] _prim_recall.autobiographical "
-                                 "get_autobiography", _swallow_exc,
-                                 key='logic.meta_reasoning._prim_recall.autobiographical',
-                                 throttle=100)
-            elif exp_orchestrator:
-                try:
-                    domain = self.state.formulate_output.get("domain", "general")
-                    results = exp_orchestrator.recall_similar(domain, top_k=10)
-                    if results:
-                        best_match = (results[0] if isinstance(results[0], dict)
-                                      else {"score": results[0]})
-                except Exception as _swallow_exc:
-                    swallow_warn("[logic.meta_reasoning] _prim_recall.autobiographical "
-                                 "fallback", _swallow_exc,
-                                 key='logic.meta_reasoning._prim_recall.autobiographical_fb',
-                                 throttle=100)
-
-        is_new_mode = sub in ("episodic_specific", "semantic_neighbors",
-                               "procedural_matching",
-                               "autobiographical_relevant")
-        self.state.recalled_data = {
-            "source": sub, "results": results,
-            "count": len(results), "best_match": best_match,
-        }
-        out = {"primitive": "RECALL", "sub_mode": sub,
-               "count": len(results), "best_match": best_match is not None,
-               "confidence": min(0.7, 0.4 + len(results) * 0.03)}
-        if is_new_mode:
-            # §5.2 — episodic sub-modes are no longer stubs once the faculty resolves.
-            out["session_1_stub"] = not _episodic_resolved
-            out["recruitment_resolved"] = _episodic_resolved
-            if _episodic_resolved:
-                # Verifiability (§5.2) — throttled confirmation the deliberate recall
-                # leg dispatched to the real Episodic faculty live (not the stub).
-                _rn = int(getattr(self, "_episodic_recall_log_n", 0)) + 1
-                self._episodic_recall_log_n = _rn
-                if _rn == 1 or _rn % 10 == 0:
-                    _bm = best_match if isinstance(best_match, dict) else {}
-                    logger.info(
-                        "[MetaReasoning] RECALL.%s #%d → episodic faculty: "
-                        "%d episode(s), top sig=%.2f", sub, _rn, len(results),
-                        float(_bm.get("significance", 0) or 0))
-        return out
-
-    def _prim_hypothesize(self, sub, nm):
-        """Generate or refine strategy hypotheses."""
-        if sub == "generate":
-            # Build hypothesis from formulation + recall
-            strategy = []
-            # Default strategy template based on domain
-            domain = self.state.formulate_output.get("domain", "general")
-            if domain in ("body_mind", "outer_perception"):
-                strategy = ["DECOMPOSE", "COMPARE", "IF_THEN"]
-            elif domain in ("inner_spirit", "outer_spirit"):
-                strategy = ["ASSOCIATE", "SEQUENCE", "COMPARE"]
-            else:
-                strategy = ["COMPARE", "DECOMPOSE", "IF_THEN"]
-
-            # Enhance from recalled best match
-            if self.state.recalled_data.get("best_match"):
-                recalled = self.state.recalled_data["best_match"]
-                if isinstance(recalled, dict) and recalled.get("chain_sequence"):
-                    strategy = recalled["chain_sequence"][:5]
-
-            predicted = 0.5 + random.random() * 0.3
-            hypothesis = {
-                "strategy": strategy,
-                "predicted_confidence": predicted,
-                "domain": domain,
-                "reasoning": f"Based on {self.state.recalled_data.get('count', 0)} recalled chains",
-            }
-            self.state.hypotheses.append(hypothesis)
-            return {"primitive": "HYPOTHESIZE", "sub_mode": "generate",
-                    "hypothesis": hypothesis, "confidence": predicted}
-
-        elif sub == "refine":
-            if self.state.hypotheses and self.state.delegate_results:
-                last_result = self.state.delegate_results[-1]
-                best_hyp = self.state.hypotheses[-1]
-                actual = last_result.get("confidence", 0.5)
-                if actual < best_hyp["predicted_confidence"] * 0.7:
-                    # Strategy underperformed — try different primitives
-                    alt_prims = ["ASSOCIATE", "NEGATE", "LOOP", "SEQUENCE"]
-                    best_hyp["strategy"] = random.sample(alt_prims, min(3, len(alt_prims)))
-                    best_hyp["predicted_confidence"] *= 0.8
-                    best_hyp["refined"] = True
-            return {"primitive": "HYPOTHESIZE", "sub_mode": "refine",
-                    "refined": bool(self.state.delegate_results),
-                    "confidence": self.state.confidence}
-
-        elif sub == "compare":
-            if len(self.state.hypotheses) >= 2:
-                ranked = sorted(self.state.hypotheses,
-                                key=lambda h: h.get("predicted_confidence", 0), reverse=True)
-                spread = ranked[0]["predicted_confidence"] - ranked[-1]["predicted_confidence"]
-                return {"primitive": "HYPOTHESIZE", "sub_mode": "compare",
-                        "best": ranked[0], "spread": round(spread, 3),
-                        "count": len(ranked), "confidence": ranked[0]["predicted_confidence"]}
-            return {"primitive": "HYPOTHESIZE", "sub_mode": "compare",
-                    "count": len(self.state.hypotheses), "confidence": self.state.confidence}
-
-        # ── F-phase compositional sub-modes (rFP §6) ────────────────────
-        # Session 1: fall back to closest existing mode + tag the hypothesis
-        # with the compositional operator. Session 2 routes via Recruitment
-        # Layer to reasoning.ANALOGIZE / CONTRAST / IF_THEN + CREATIVITY
-        # for richer downstream strategies.
-        elif sub in ("analogize_from", "contrast_with",
-                     "propose_by_inversion", "extend_pattern"):
-            domain = self.state.formulate_output.get("domain", "general")
-            # Strategy template biased by compositional intent
-            if sub == "analogize_from":
-                strategy = ["ASSOCIATE", "COMPARE", "SEQUENCE"]
-            elif sub == "contrast_with":
-                strategy = ["COMPARE", "NEGATE", "IF_THEN"]
-            elif sub == "propose_by_inversion":
-                strategy = ["NEGATE", "IF_THEN", "COMPARE"]
-            else:  # extend_pattern
-                strategy = ["SEQUENCE", "ASSOCIATE", "IF_THEN"]
-            if self.state.recalled_data.get("best_match"):
-                recalled = self.state.recalled_data["best_match"]
-                if isinstance(recalled, dict) and recalled.get("chain_sequence"):
-                    strategy = recalled["chain_sequence"][:5]
-            predicted = 0.5 + random.random() * 0.3
-            hypothesis = {
-                "strategy": strategy,
-                "predicted_confidence": predicted,
-                "domain": domain,
-                "compose_op": sub,
-                "reasoning": (f"[{sub}] "
-                              f"Based on {self.state.recalled_data.get('count', 0)} "
-                              f"recalled chains"),
-            }
-            self.state.hypotheses.append(hypothesis)
-            return {"primitive": "HYPOTHESIZE", "sub_mode": sub,
-                    "hypothesis": hypothesis, "confidence": predicted,
-                    "session_1_stub": True, "recruitment_resolved": False}
-
-    def _prim_delegate(self, sub, reasoning_engine):
-        """Inject strategy bias into main reasoning."""
-        # rFP_titan_meta_outer_layer Bridge 3 — active search / gap-fill.
-        # When chain hit impasse OR composed recall returned thin, DELEGATE
-        # can invoke external fetchers: knowledge_search, X timeline,
-        # events_window_poll. Result flows into outer_context.gap_fill.
-        if sub == "gap_fill":
-            return self._prim_delegate_gap_fill()
-
-        if not reasoning_engine or not self.state.hypotheses:
-            return {"primitive": "DELEGATE", "sub_mode": sub,
-                    "delegated": False, "reason": "no_hypothesis"}
-
-        best_hyp = max(self.state.hypotheses,
-                       key=lambda h: h.get("predicted_confidence", 0))
-        strategy = best_hyp.get("strategy", [])
-
-        # Build 8D bias vector for main reasoning primitives
-        MAIN_PRIMITIVES = ["COMPARE", "IF_THEN", "SEQUENCE", "ASSOCIATE",
-                           "DECOMPOSE", "LOOP", "NEGATE", "CONCLUDE"]
-        bias = np.zeros(8, dtype=np.float32)
-        for prim in strategy:
-            if prim in MAIN_PRIMITIVES:
-                idx = MAIN_PRIMITIVES.index(prim)
-                bias[idx] += self._delegate_bias_strength
-        bias = np.clip(bias, -self._delegate_max_bias, self._delegate_max_bias)
-
-        # Set bias on reasoning engine
-        if hasattr(reasoning_engine, 'set_strategy_bias'):
-            reasoning_engine.set_strategy_bias(bias)
-
-        # Track delegation
-        self.state.awaiting_delegate = True
-        self.state.delegate_start_chains = reasoning_engine._total_chains
-        self.state.delegate_wait_ticks = 0
-
-        return {"primitive": "DELEGATE", "sub_mode": sub,
-                "delegated": True, "bias": bias.tolist(),
-                "strategy": strategy, "confidence": self.state.confidence}
-
-    def _prim_delegate_gap_fill(self):
-        """DELEGATE.gap_fill — pull fresh external data when chain is thin.
-
-        Invokes knowledge_search, X timeline search, or events window poll
-        based on what the chain seems to need. Config-gated per source:
-          - active_search_knowledge (default True)
-          - active_search_x (default False)
-          - active_search_events (default False)
-
-        Result stored in outer_context["gap_fill"] for subsequent primitives.
-        """
-        if not self._outer_enabled():
-            return {"primitive": "DELEGATE", "sub_mode": "gap_fill",
-                    "gap_filled": False, "reason": "outer_inactive"}
-        reader = self._outer_reader
-        topic = self.state.entity_refs.get("current_topic") or ""
-        person = self.state.entity_refs.get("primary_person") or ""
-        if not topic and not person and not self.state.impasse_topic:
-            return {"primitive": "DELEGATE", "sub_mode": "gap_fill",
-                    "gap_filled": False, "reason": "no_handle"}
-        gap: dict = {"sources": []}
-        try:
-            if topic or self.state.impasse_topic:
-                t = topic or self.state.impasse_topic
-                kn = reader.knowledge_search(t, max_results=5)
-                if kn:
-                    gap["knowledge"] = kn
-                    gap["sources"].append("knowledge")
-                if reader.config.active_search_x:
-                    x_q = (f"@{person[1:]} {t}".strip()
-                           if person.startswith("@") else t)
-                    x_hits = reader.x_timeline_search(x_q, count=10)
-                    if x_hits:
-                        gap["x_timeline"] = x_hits
-                        gap["sources"].append("x_timeline")
-            if reader.config.active_search_events:
-                ev = reader.events_window_poll()
-                if ev:
-                    gap["events_window"] = ev
-                    gap["sources"].append("events_window")
-        except Exception as e:
-            swallow_warn('[MetaOuter] gap_fill err', e,
-                         key="logic.meta_reasoning.gap_fill_err", throttle=100)
-        if not gap["sources"]:
-            return {"primitive": "DELEGATE", "sub_mode": "gap_fill",
-                    "gap_filled": False, "reason": "all_sources_empty"}
-        # Stash onto outer_context so downstream primitives can read
-        self.state.outer_context.setdefault("gap_fill", {})
-        self.state.outer_context["gap_fill"] = gap
-        self.state.outer_context_used = True
-        return {"primitive": "DELEGATE", "sub_mode": "gap_fill",
-                "gap_filled": True, "sources": gap["sources"],
-                "confidence": self.state.confidence}
-
-    def _check_delegate(self, reasoning_engine):
-        """Check if delegated main reasoning has completed."""
-        if not reasoning_engine:
-            self.state.awaiting_delegate = False
-            return {"action": "CONTINUE", "primitive": "DELEGATE", "waiting": False}
-
-        chains_since = reasoning_engine._total_chains - self.state.delegate_start_chains
-        if chains_since < 1:
-            # DIAGNOSTIC (2026-06-10): an unbounded DELEGATE wait wedges the whole
-            # meta-chain (tick early-returns here every epoch → no step → frozen).
-            # Latent for ages; only surfaced once meta-reasoning ran long enough to
-            # hit a DELEGATE. Log WHY it never resolves (throttled): if chains_since
-            # is stuck/negative, delegate_start_chains is stale vs the live reasoning
-            # _total_chains (e.g. reasoning's lifetime counter was restored LOWER
-            # than the baseline captured at delegate time → never reaches +1).
-            self.state.delegate_wait_ticks += 1
-            if (self.state.delegate_wait_ticks == 1
-                    or self.state.delegate_wait_ticks % 20 == 0):
-                logger.warning(
-                    "[META] DELEGATE waiting %d ticks: chains_since=%d "
-                    "(reasoning._total_chains=%d - delegate_start_chains=%d) "
-                    "chain_len=%d",
-                    self.state.delegate_wait_ticks, chains_since,
-                    int(getattr(reasoning_engine, "_total_chains", -1)),
-                    int(self.state.delegate_start_chains),
-                    len(self.state.chain))
-            # FIX (2026-06-10): bound the wait so a stale baseline or a stuck/slow
-            # reasoning engine can NEVER wedge the whole meta-chain again (the
-            # weeks-long freeze). Abandon the delegate gracefully and CONTINUE on:
-            #   - chains_since < 0 : the reasoning lifetime counter was restored/reset
-            #     BELOW delegate_start_chains → the +1 condition is UNREACHABLE
-            #     (the exact stuck-chain wedge confirmed on T2); OR
-            #   - delegate_wait_ticks >= max : a chronically-slow/stuck reasoning
-            #     engine (a normal delegate resolves in ~1 tick).
-            if (chains_since < 0
-                    or self.state.delegate_wait_ticks
-                    >= self._delegate_max_wait_ticks):
-                logger.warning(
-                    "[META] DELEGATE wait ABANDONED (ticks=%d chains_since=%d) — "
-                    "stale baseline or stuck reasoning; continuing chain with empty "
-                    "delegate result", self.state.delegate_wait_ticks, chains_since)
-                self.state.delegate_results.append({
-                    "confidence": 0.0, "gut_agreement": 0.0,
-                    "chains_completed": 0, "abandoned": True})
-                self.state.awaiting_delegate = False
-                self.state.delegate_wait_ticks = 0
-                return {"action": "CONTINUE", "primitive": "DELEGATE",
-                        "delegate_done": True, "abandoned": True,
-                        "result_confidence": 0.0,
-                        "confidence": self.state.confidence}
-            return {"action": "WAITING", "primitive": "DELEGATE",
-                    "chains_since": chains_since}
-
-        # Collect result
-        conf = reasoning_engine.confidence
-        gut = reasoning_engine.gut_agreement
-        self.state.delegate_results.append({
-            "confidence": conf, "gut_agreement": gut,
-            "chains_completed": chains_since,
-        })
-        self.state.awaiting_delegate = False
-
-        # Clear bias
-        if hasattr(reasoning_engine, 'clear_strategy_bias'):
-            reasoning_engine.clear_strategy_bias()
-
-        # Update meta confidence
-        self.state.confidence = 0.4 * self.state.confidence + 0.6 * conf
-
-        return {"action": "CONTINUE", "primitive": "DELEGATE",
-                "delegate_done": True, "result_confidence": conf,
-                "confidence": self.state.confidence}
-
-    def _prim_synthesize(self, sub, meta_wisdom, autoencoder, sv):
-        """Integrate insights from the meta-chain."""
-        if sub == "combine":
-            combined = {
-                "formulation": self.state.formulate_output.get("problem_template", ""),
-                "recalled_count": self.state.recalled_data.get("count", 0),
-                "hypotheses_count": len(self.state.hypotheses),
-                "delegate_count": len(self.state.delegate_results),
-            }
-            if self.state.delegate_results:
-                avg_conf = np.mean([r["confidence"] for r in self.state.delegate_results])
-                combined["avg_delegate_confidence"] = round(float(avg_conf), 4)
-            self.state.synthesized = combined
-            return {"primitive": "SYNTHESIZE", "sub_mode": "combine",
-                    "combined": combined, "confidence": self.state.confidence}
-
-        elif sub == "abstract":
-            insight = f"Domain {self.state.formulate_output.get('domain', '?')}: "
-            if self.state.delegate_results:
-                best_del = max(self.state.delegate_results, key=lambda r: r["confidence"])
-                insight += f"best strategy achieved {best_del['confidence']:.2f} confidence"
-            else:
-                insight += "no delegation results to abstract from"
-            self.state.synthesized["insight"] = insight
-            return {"primitive": "SYNTHESIZE", "sub_mode": "abstract",
-                    "insight": insight, "confidence": self.state.confidence}
-
-        elif sub == "rank":
-            if self.state.hypotheses:
-                ranked = sorted(self.state.hypotheses,
-                                key=lambda h: h.get("predicted_confidence", 0), reverse=True)
-                self.state.synthesized["ranked_strategies"] = [
-                    {"strategy": h["strategy"], "predicted": h["predicted_confidence"]}
-                    for h in ranked[:3]
-                ]
-            return {"primitive": "SYNTHESIZE", "sub_mode": "rank",
-                    "count": len(self.state.hypotheses), "confidence": self.state.confidence}
-
-        elif sub == "distill_save":
-            saved = False
-            if meta_wisdom and self.state.confidence > 0.4 and self.state.formulate_output:
-                prob_emb = None
-                if autoencoder and autoencoder.is_trained:
-                    prob_emb = autoencoder.encode(sv[:132])
-                meta_wisdom.store_wisdom(
-                    problem_pattern=self.state.formulate_output.get("problem_template",
-                                                                    self.state.trigger_reason),
-                    strategy_sequence=self.state.chain,
-                    outcome_score=self.state.confidence,
-                    problem_embedding=prob_emb,
-                )
-                saved = True
-                self._total_wisdom_saved += 1
-            return {"primitive": "SYNTHESIZE", "sub_mode": "distill_save",
-                    "saved": saved, "confidence": self.state.confidence}
-
-    def _prim_evaluate(self, sub, nm):
-        """Assess meta-chain quality."""
-        n = len(self.state.chain)
-
-        if sub == "check_progress":
-            conf_trend = 0.0
-            if len(self.state.chain_results) >= 3:
-                recent = [r.get("confidence", 0.5) for r in self.state.chain_results[-5:]]
-                conf_trend = (recent[-1] - recent[0]) / max(len(recent), 1)
-
-            should_continue = n < self.state.max_steps and (conf_trend >= -0.1 or n < 5)
-            rec = "continue" if should_continue else "conclude"
-
-            return {"primitive": "EVALUATE", "sub_mode": "check_progress",
-                    "should_continue": should_continue,
-                    "confidence_trend": round(conf_trend, 4),
-                    "steps_remaining": self.state.max_steps - n,
-                    "recommendation": rec,
-                    "confidence": self.state.confidence}
-
-        elif sub == "check_strategy":
-            improvement = 0.0
-            if self.state.delegate_results:
-                avg = np.mean([r["confidence"] for r in self.state.delegate_results])
-                improvement = float(avg - self._baseline_confidence)
-            return {"primitive": "EVALUATE", "sub_mode": "check_strategy",
-                    "improvement": round(improvement, 4),
-                    "baseline": round(self._baseline_confidence, 4),
-                    "confidence": self.state.confidence}
-
-        elif sub == "check_resources":
-            fatigue_signal = nm.get("GABA", 0.5)
-            has_energy = fatigue_signal < 0.7
-            return {"primitive": "EVALUATE", "sub_mode": "check_resources",
-                    "has_energy": has_energy, "gaba": round(fatigue_signal, 3),
-                    "recommendation": "continue" if has_energy else "conclude",
-                    "confidence": self.state.confidence}
-
-        elif sub == "peer_cgn":
-            # rFP_titan_meta_outer_layer Bridge 4 — weight meta confidence
-            # by peer CGN consumers' β-posterior on current topic. When
-            # peers are well-grounded on the topic, meta should be more
-            # confident; when peers are uncertain, meta tempers down.
-            if not self._outer_enabled():
-                return {"primitive": "EVALUATE", "sub_mode": "peer_cgn",
-                        "grounded": False, "reason": "outer_inactive",
-                        "confidence": self.state.confidence}
-            reader = self._outer_reader
-            topic = (self.state.entity_refs.get("current_topic")
-                     or self.state.impasse_topic or "")
-            if not topic:
-                return {"primitive": "EVALUATE", "sub_mode": "peer_cgn",
-                        "grounded": False, "reason": "no_topic",
-                        "confidence": self.state.confidence}
-            betas = []
-            for consumer in ("knowledge", "language", "social", "reasoning"):
-                b = reader.peer_cgn_beta(consumer, topic)
-                if b is not None:
-                    betas.append((consumer, b))
-            if not betas:
-                return {"primitive": "EVALUATE", "sub_mode": "peer_cgn",
-                        "grounded": False, "reason": "no_peer_data",
-                        "peers_queried": ["knowledge", "language", "social",
-                                           "reasoning"],
-                        "confidence": self.state.confidence}
-            avg_beta = sum(b for _, b in betas) / len(betas)
-            # Soft-modulate confidence (±10% max) — peer β is informative
-            # but cannot override meta's own estimate.
-            weight_nudge = (avg_beta - 0.5) * 0.2
-            new_conf = float(np.clip(self.state.confidence + weight_nudge,
-                                      0.0, 1.0))
-            self.state.confidence = new_conf
-            self.state.outer_context_used = True
-            return {"primitive": "EVALUATE", "sub_mode": "peer_cgn",
-                    "grounded": True, "peers": dict(betas),
-                    "avg_beta": round(avg_beta, 4),
-                    "confidence_nudge": round(weight_nudge, 4),
-                    "confidence": round(new_conf, 4)}
-
-    # ── M7: BREAK Primitive ────────────────────────────────────────
-
-    def _save_checkpoint(self):
-        """Auto-save checkpoint at FORMULATE/SYNTHESIZE steps."""
-        import copy
-        self.state.checkpoints.append({
-            "step_index": len(self.state.chain),
-            "chain_snapshot": list(self.state.chain),
-            "results_snapshot": list(self.state.chain_results),
-            "confidence": self.state.confidence,
-            "formulate_output": copy.deepcopy(self.state.formulate_output),
-            "recalled_data": copy.deepcopy(self.state.recalled_data),
-            "hypotheses": copy.deepcopy(self.state.hypotheses),
-            "delegate_results": copy.deepcopy(self.state.delegate_results),
-        })
-
-    def _prim_break(self, sub, sv, reasoning_engine):
-        """Backtrack the meta-chain."""
-        self.state.break_count += 1
-
-        if sub == "rewind_last":
-            if self.state.chain:
-                removed = self.state.chain.pop()
-                if self.state.chain_results:
-                    self.state.chain_results.pop()
-                # Recalculate confidence from remaining results
-                if self.state.chain_results:
-                    self.state.confidence = self.state.chain_results[-1].get(
-                        "confidence", self.state.confidence)
-                else:
-                    self.state.confidence = 0.5
-                # Clear bias if we had DELEGATE
-                if reasoning_engine and hasattr(reasoning_engine, 'clear_strategy_bias'):
-                    reasoning_engine.clear_strategy_bias()
-                return {"primitive": "BREAK", "sub_mode": "rewind_last",
-                        "removed": removed, "confidence": self.state.confidence}
-            return {"primitive": "BREAK", "sub_mode": "rewind_last",
-                    "removed": None, "confidence": self.state.confidence}
-
-        elif sub == "rewind_to_checkpoint":
-            if self.state.checkpoints:
-                cp = self.state.checkpoints.pop()
-                self.state.chain = cp["chain_snapshot"]
-                self.state.chain_results = cp["results_snapshot"]
-                self.state.confidence = cp["confidence"]
-                self.state.formulate_output = cp["formulate_output"]
-                self.state.recalled_data = cp["recalled_data"]
-                self.state.hypotheses = cp["hypotheses"]
-                self.state.delegate_results = cp["delegate_results"]
-                if reasoning_engine and hasattr(reasoning_engine, 'clear_strategy_bias'):
-                    reasoning_engine.clear_strategy_bias()
-                logger.info("[META] BREAK rewind to checkpoint (step %d)", cp["step_index"])
-                return {"primitive": "BREAK", "sub_mode": "rewind_to_checkpoint",
-                        "rewound_to": cp["step_index"], "confidence": cp["confidence"]}
-            return {"primitive": "BREAK", "sub_mode": "rewind_to_checkpoint",
-                    "rewound_to": None, "confidence": self.state.confidence}
-
-        elif sub == "restart_fresh":
-            # Remember what failed for negative bias
-            failed_strategy = list(self.state.chain[-5:]) if self.state.chain else []
-            self.state.chain.clear()
-            self.state.chain_results.clear()
-            self.state.checkpoints.clear()
-            self.state.hypotheses.clear()
-            self.state.delegate_results.clear()
-            self.state.synthesized.clear()
-            self.state.confidence = 0.5
-            self.state.awaiting_delegate = False
-            if reasoning_engine and hasattr(reasoning_engine, 'clear_strategy_bias'):
-                reasoning_engine.clear_strategy_bias()
-            logger.info("[META] BREAK restart_fresh (failed: %s)", failed_strategy[:3])
-            return {"primitive": "BREAK", "sub_mode": "restart_fresh",
-                    "failed_strategy": failed_strategy, "confidence": 0.5}
-
-        return {"primitive": "BREAK", "sub_mode": sub, "confidence": self.state.confidence}
-
-    # ── M8: SPIRIT_SELF Primitive ────────────────────────────────
-
-    def _prim_spirit_self(self, sub, nm):
-        """Nudge own neuromodulators to shift emotional context."""
-        nudges = SPIRIT_SELF_NUDGE_MAP.get(sub, {})
-        self.state.pre_nudge_confidence = self.state.confidence
-        self.state.last_spirit_self_step = len(self.state.chain)
-        self.state.spirit_self_cooldown = self._spirit_self_cooldown_max
-        logger.info("[META] SPIRIT_SELF.%s — nudges=%s", sub, nudges)
-        return {"primitive": "SPIRIT_SELF", "sub_mode": sub,
-                "nudge_request": {"sub_mode": sub, "nudges": nudges},
-                "confidence": self.state.confidence}
-
-    # ── INTROSPECT Primitive ───────────────────────────────────
-
-    def _prim_introspect(self, sub, sv, nm):
-        """Self-reasoning: observe and model own cognitive state.
-
-        Delegates to SelfReasoningEngine for actual introspection.
-        If no engine attached, returns a minimal self-observation from
-        the 132D state vector and neuromod levels.
-        """
-        self.state.introspect_used = True  # Max 1 per chain
-
-        # Tier 3: maker_alignment queries the Maker-Titan bond state
-        if sub == "maker_alignment":
-            try:
-                from titan_hcl.maker import get_titan_maker
-                _tm = get_titan_maker()
-                if _tm:
-                    alignment = _tm.get_maker_alignment_score()
-                    bond_health = _tm.get_bond_health()
-                    dialogue_summary = _tm.get_dialogue_for_introspect(n=5)
-                    result = {
-                        "primitive": "INTROSPECT", "sub_mode": "maker_alignment",
-                        "alignment_score": round(alignment, 4),
-                        "bond_health": bond_health,
-                        "dialogue_summary": dialogue_summary,
-                        "confidence": min(0.9, 0.3 + alignment * 0.6),
-                        "note": "Maker-Titan bond state via TitanMaker Tier 3",
-                    }
-                    logger.info(
-                        "[META] INTROSPECT.maker_alignment — score=%.3f "
-                        "interactions=%d trajectory=%.3f",
-                        alignment, bond_health.get("interaction_count", 0),
-                        bond_health.get("agreement_trajectory", 0))
-                    return result
-            except Exception as _ma_err:
-                swallow_warn('[META] maker_alignment error', _ma_err,
-                             key="logic.meta_reasoning.maker_alignment_error", throttle=100)
-            return {
-                "primitive": "INTROSPECT", "sub_mode": "maker_alignment",
-                "alignment_score": 0.5, "confidence": 0.2,
-                "note": "TitanMaker not available",
-            }
-
-        # ── D-SPEC-70 v1.15.0 (2026-05-17) SHM-bridge pattern ──
-        # Pre-Phase-C: in-process `sr = self._self_reasoning` → sr.introspect.
-        # Post-D8-3 spirit_worker retirement: SelfReasoningEngine lives in
-        # self_reflection_worker (separate process). _prim_introspect:
-        #   1. Reads pre-warmed inner_self_insight.bin SHM slot for the
-        #      latest insight (cognitive_worker's last-tick request).
-        #   2. Fires a fire-and-forget META_INTROSPECT_REQUEST bus event
-        #      for next tick's result (send_queue.put_nowait per §8.0.ter
-        #      D-SPEC-48; no awaiting Future — preserves G20 hot-path).
-        #   3. Populates META-CGN Producer #13/#14 queues from the cached
-        #      insight (deduped per epoch to avoid drain-side double-emit).
-        #   4. Returns the cached result (or synthetic placeholder on
-        #      cold-start — matches the legacy "fallback" shape; zero
-        #      regression vs broken state).
-        # Closes F-8 fleet-wide.
-
-        ctx = getattr(self, '_introspect_context', {})
-        epoch = int(ctx.get("epoch", 0))
-
-        # Step 1: SHM read (pre-warmed cache).
-        cached = None
-        reader_bank = getattr(self, '_inner_self_insight_reader', None)
-        if reader_bank is not None:
-            try:
-                cached = reader_bank.read_inner_self_insight()
-            except Exception as _read_err:
-                logger.debug(
-                    "[META] inner_self_insight SHM read failed: %s "
-                    "(falling back to cold-start placeholder)", _read_err)
-
-        # Step 2: fire-and-forget next-tick request.
-        # The handler in self_reflection_worker calls sr.introspect with
-        # this payload + writes the result to SHM for cognitive_worker's
-        # next tick. No correlation_id, no Future — pure fire-and-forget
-        # per Maker Q1 greenlight (NEW META_INTROSPECT_REQUEST event).
-        if self._send_queue is not None:
-            try:
-                # Local import to avoid module-import cycle at MetaReasoning
-                # boot (bus.py is heavy; this lazy-load matches the
-                # _send_queue.put pattern at L2567 / L3104).
-                from titan_hcl import bus as _bus
-                _req_payload = {
-                    "sub_mode": sub,
-                    "epoch": epoch,
-                    "neuromods": dict(nm) if nm else {},
-                    "msl_data": ctx.get("msl_data"),
-                    "reasoning_stats": ctx.get("reasoning_stats"),
-                    "language_stats": ctx.get("language_stats"),
-                    "coordinator_data": ctx.get("coordinator_data"),
-                    "state_132d": list(sv[:132]) if sv else [],
-                    "ts": time.time(),
-                }
-                self._send_queue.put_nowait({
-                    "type": _bus.META_INTROSPECT_REQUEST,
-                    "src": "cognitive_worker",
-                    "dst": "self_reflection_worker",
-                    "payload": _req_payload,
-                    "ts": time.time(),
-                })
-            except Exception as _pub_err:
-                # Send queue saturated or worker shutting down — skip
-                # this tick; next tick will retry. Bounded log per
-                # directive_error_visibility.
-                _err_count = getattr(self, '_meta_introspect_pub_err_count', 0) + 1
-                self._meta_introspect_pub_err_count = _err_count
-                if _err_count <= 3 or _err_count % 100 == 0:
-                    logger.warning(
-                        "[META] META_INTROSPECT_REQUEST publish failed "
-                        "(#%d): %s", _err_count, _pub_err)
-
-        # Step 3: handle cold-start (SHM empty) — return synthetic placeholder
-        # matching the legacy fallback shape. The placeholder's confidence=0.3
-        # is preserved to maintain numerical compatibility with downstream
-        # consumers that previously saw the same value when sr was None.
-        if not isinstance(cached, dict) or not cached:
-            sv_arr = np.array(sv[:132], dtype=np.float32) if sv else np.zeros(132, dtype=np.float32)
-            inner_avg = float(np.mean(sv_arr[:65]))
-            outer_avg = float(np.mean(sv_arr[65:])) if len(sv_arr) > 65 else 0.5
-            placeholder = {
-                "primitive": "INTROSPECT", "sub_mode": sub,
-                "inner_avg": round(inner_avg, 4),
-                "outer_avg": round(outer_avg, 4),
-                "neuromods": {k: round(v, 3) for k, v in nm.items()},
-                "confidence": 0.3,
-                "note": "cold_start — awaiting first inner_self_insight write",
-                "cold_start": True,
-            }
-            logger.info(
-                "[META] INTROSPECT.%s (cold_start) — inner=%.3f outer=%.3f "
-                "(awaiting self_reflection_worker SHM publish)",
-                sub, inner_avg, outer_avg)
-            return placeholder
-
-        # Step 4: cache hit — return result + populate META-CGN queues.
-        cached_epoch = int(cached.get("epoch", -1))
-        effective_sub = str(cached.get("effective_sub_mode") or
-                              cached.get("sub_mode") or sub)
-        logger.info(
-            "[META] INTROSPECT.%s (cached effective=%s epoch=%d) — "
-            "conf=%.3f trigger=%s",
-            sub, effective_sub, cached_epoch,
-            float(cached.get("confidence", 0.0)),
-            str(cached.get("mode_trigger", "default")))
-
-        # Producer #13/#14 dedup: enqueue only when SHM epoch advances
-        # past the last consumed epoch. Without this, every _prim_introspect
-        # call between SR worker publishes would re-enqueue the same result
-        # → drainage emits duplicate META-CGN signals → EdgeDetector still
-        # dedupes downstream but the queue churn is wasted.
-        if cached_epoch > self._last_shm_insight_epoch:
-            self._last_shm_insight_epoch = cached_epoch
-            # META-CGN Producer #13: self_reasoning.reflection_depth
-            try:
-                _rd_conf = cached.get("confidence")
-                if _rd_conf is not None:
-                    self._pending_cgn_reflection_events.append({
-                        "sub_mode": effective_sub,
-                        "confidence": float(_rd_conf),
-                    })
-            except Exception as _rd_q_err:
-                logger.warning(
-                    "[META-CGN] Failed to queue reflection_depth event "
-                    "for producer #13 drain: %s (sub_mode=%s) — emission missed",
-                    _rd_q_err, effective_sub)
-            # META-CGN Producer #14: self_reasoning.coherence_gain
-            # Fires only on coherence_check sub-mode (matches pre-fix behavior).
-            try:
-                if effective_sub == "coherence_check":
-                    _cg_chi = cached.get("chi_coh")
-                    if _cg_chi is not None:
-                        self._pending_cgn_coherence_events.append({
-                            "chi_coh": float(_cg_chi),
-                        })
-            except Exception as _cg_q_err:
-                logger.warning(
-                    "[META-CGN] Failed to queue coherence_gain event "
-                    "for producer #14 drain: %s — emission missed", _cg_q_err)
-
-        return cached
-
-
 # ── Meta-Reasoning Engine ─────────────────────────────────────────
 
 # PERSISTENCE_BY_DESIGN: MetaReasoningEngine._chain_iql + _meta_cgn are
@@ -1712,7 +689,7 @@ class PrimitiveHandlersMixin:
 # (chain_iql state + primitive_grounding.json). _subsystem_cache_pending is
 # a transient async-fetch flag. None are state the MetaReasoningEngine
 # should restore itself.
-class MetaReasoningEngine(PrimitiveHandlersMixin):
+class MetaReasoningEngine:
     """Meta-reasoning: thinking about thinking.
 
     Runs at epoch rate. Resource-aware chain budget (20-100 steps).
@@ -1726,92 +703,6 @@ class MetaReasoningEngine(PrimitiveHandlersMixin):
         # None in standalone/test contexts — META-CGN falls back to local-only
         # grounding accumulation with no CGN worker interaction.
         self._send_queue = send_queue
-        # ── Phase A (RFP_cgn_enhancements §9.1) — learning-event chain trigger ──
-        # Consumer learning events (concept_grounded / impasse_resolved / …) are
-        # appended here as concept-grounding payloads via enqueue_grounding()
-        # (called by MetaService._grounding_sink). should_trigger_meta Path #0
-        # drains this queue and _start_chain seeds the popped concept so the
-        # chain walks a REAL concept (the §5.3 FORMULATE-collapse fix). deque
-        # append/popleft are thread-safe (bus-recv thread appends, cognitive
-        # loop pops). Bounded so a producer burst can't grow unbounded.
-        self._pending_groundings = deque(maxlen=50)
-        self._active_grounding = None
-        # Strength of the first-step bias toward the SIGNAL_TO_PRIMITIVE entry
-        # primitive (monoculture-aware entry per §11.6). Config gain, not a
-        # hardcoded behavioural floor (feedback_no_hardcoded_values).
-        self._entry_bias_strength = float(cfg.get("entry_primitive_bias", 0.5))
-        # ── Phase B (RFP_cgn_enhancements §9.2) — Level-B cross-consumer abstraction ──
-        # CGN_CONCEPT_GROUNDED events (concepts matured across ≥2 consumers, from
-        # cgn_worker) accumulate here; when enough have matured AND a neuromod gate
-        # opens (CURIOSITY/REFLECTION high), the Level-B step synthesizes a
-        # cross-consumer composition into the store ABOVE CGN (§11.3/§12.2).
-        self._pending_concept_grounded: list = []
-        self._concept_grounded_since_levelb = 0
-        self._levelb_count_threshold = int(cfg.get("level_b_concept_threshold", 3))
-        self._levelb_curiosity_gate = float(cfg.get("level_b_curiosity_gate", 0.7))
-        self._levelb_reflection_gate = float(cfg.get("level_b_reflection_gate", 0.75))
-        try:
-            from titan_hcl.logic.cross_consumer_composition import (
-                CrossConsumerCompositionStore)
-            self._composition_store = CrossConsumerCompositionStore()
-        except Exception:
-            self._composition_store = None
-        # ── Phase G (RFP_cgn_enhancements §9.3 / proto-SPEC §9.5c) — teacher→policy binding ──
-        # The meta-teacher mints ReasoningBindings ("in context X, the proper next
-        # primitive is Y") to reasoning_bindings.db (sole writer). The policy opens
-        # that store READ-ONLY and, each pre-step, retrieves top-k bindings by cosine
-        # sim on the current numeric context_signature and adds a logit bias toward
-        # the taught primitive — the strong cross-process channel the pre-G scalar
-        # reward_bonus (≤0.05) never provided. Non-linguistic inner loop (§11.4): the
-        # bias is a precomputed scalar vector, no LLM. The legacy reward_bonus +
-        # suggested_primitives template path is KEPT (feedback_never_delete_live_logic).
-        self._teacher_bias_max = float(cfg.get("teacher_binding_bias_max", 0.5))
-        self._teacher_binding_topk = int(cfg.get("teacher_binding_topk", 3))
-        self._teacher_binding_sim_floor = float(cfg.get("teacher_binding_sim_floor", 0.6))
-        self._teacher_bias_fires_count = 0
-        # ── RFP_cgn_loop_closure §7.B (Q1 Option-β) — grounded V drives per-step
-        # primitive SELECTION. When on, the blend
-        #   final[i] = conf[i]·softmax(composed_V)[i] + (1−conf[i])·softmax(policy)[i]
-        # replaces the compound-reward selection bias; repeat_bias +
-        # diversity_pressure (the §12.3/INV-EMERGENCE hardcoded mono crutches)
-        # are NOT applied and ε-greedy is capped to a minimal floor. Flag-gated
-        # so the arc is independently revertable (§5 rollback). _g_sel_fires
-        # counts how often the blend actually drove the pick (live G6 signal).
-        self._grounded_v_selection_enabled = bool(
-            cfg.get("grounded_v_selection_enabled", True))
-        self._grounded_v_epsilon_floor = float(
-            cfg.get("grounded_v_epsilon_floor", 0.05))
-        self._g_sel_fires = 0
-        # ── §3/§7.B redesign-escalation gains (2026-06-10) — strengthen the
-        # grounded-V blend so concept-carrying chains break the +3..+5 FORMULATE
-        # policy advantage (driven-soak: seeded chains stalled at 0.54-0.66, not
-        # <0.50). temp<1 sharpens the grounded-V preference; concept_authority is
-        # the grounded-V floor for concept-carrying chains (they walk the matrix,
-        # §1.3). Config GAINS — V still decides WHICH primitive (INV-EMERGENCE).
-        self._grounded_v_temp = float(cfg.get("grounded_v_temperature", 0.5))
-        self._grounded_v_concept_authority = float(
-            cfg.get("grounded_v_concept_authority", 0.7))
-        # ── AUDIT_cgn_trigger_wiring_design_20260610 M3 (SPEC §5.4 matrix-seed)
-        # — when a mechanical trigger fires with no pending consumer-grounding,
-        # seed the chain with a recent matured CGN-matrix concept so it walks a
-        # real concept (§1.3) instead of FORMULATE-collapsing (§5.3). Round-robin
-        # over _pending_concept_grounded for breadth. Flag-gated (§5 rollback);
-        # _matrix_seed_fires = live counter (surfaced in get_audit_stats).
-        self._matrix_seed_enabled = bool(cfg.get("matrix_seed_enabled", True))
-        self._matrix_seed_idx = 0
-        self._matrix_seed_fires = 0
-        if not hasattr(self, "_pending_concept_grounded"):
-            self._pending_concept_grounded = []
-        try:
-            from titan_hcl.logic.reasoning_binding import ReasoningBindingStore
-            _rb_dir = os.path.join(
-                os.environ.get("TITAN_DATA_DIR", "data"), "meta_teacher")
-            self._binding_store = ReasoningBindingStore(
-                db_path=os.path.join(_rb_dir, "reasoning_bindings.db"),
-                read_only=True)
-        except Exception as _rb_err:
-            logger.debug("[META] reasoning binding store unavailable: %s", _rb_err)
-            self._binding_store = None
         # ── TUNING-012 v2: DNA (per-primitive compound reward coefficients) ──
         # Sourced from [meta_reasoning_dna] in titan_params.toml, merged with
         # per-Titan overrides ([meta_reasoning_dna.T1/T2/T3]) by the engine's
@@ -1960,10 +851,6 @@ class MetaReasoningEngine(PrimitiveHandlersMixin):
         self.save_dir = cfg.get("save_dir", "./data/reasoning")
         self._delegate_bias_strength = cfg.get("delegate_bias_strength", 0.5)
         self._delegate_max_bias = cfg.get("delegate_max_bias", 3.0)
-        # Bounded DELEGATE wait (2026-06-10 fix): a normal delegate resolves in ~1
-        # tick; this is the watchdog for the pathological case (stale baseline /
-        # chronically-stuck reasoning) that wedged meta-reasoning for weeks.
-        self._delegate_max_wait_ticks = cfg.get("delegate_max_wait_ticks", 12)
         self._config = cfg
 
         # Maturity gates
@@ -2136,20 +1023,9 @@ class MetaReasoningEngine(PrimitiveHandlersMixin):
 
         # Stats
         self._total_meta_chains = 0
-        # Lower reasoning-layer lifetime commit telemetry, cached each tick (the
-        # counter lives on reasoning_engine, not here) so get_stats() can expose
-        # it for self_reasoning Layer A novelty-gap detection.
-        self._last_reasoning_commits = 0
-        self._last_reasoning_chains = 0
         self._total_meta_steps = 0
         self._total_wisdom_saved = 0
         self._total_eurekas = 0
-        # RFP_cgn_loop_closure §7.A — ARC-4 outcome-emit counter (G3/G4 live
-        # check) + last-chain audit fields (G5; surfaced in get_audit_stats →
-        # meta_reasoning_state.bin so the SHM readout carries real values).
-        self._meta_outcomes_emitted = 0
-        self._last_chain_reason = ""
-        self._last_chain_succeeded = False
         # META-CGN Producer #4 — pending eureka events queue.
         # _fire_eureka appends here (decoupled from bus/send_queue); spirit_worker
         # drains after each meta_engine.tick() and emits via emit_meta_cgn_signal.
@@ -2201,117 +1077,11 @@ class MetaReasoningEngine(PrimitiveHandlersMixin):
         os.makedirs(self.save_dir, exist_ok=True)
         self._load()
 
-    # ── Phase G (RFP_cgn_enhancements §9.3) — context signature ──────
-    def _current_context_signature(self):
-        """Numeric context signature for ReasoningBinding retrieval/mint.
-
-        Reads the SAME state fields at the bias site (partial chain, retrieval)
-        and at conclude (full chain, mint-emit) so both vectors live in one
-        cosine space — the consistency guarantee for cross-process binding
-        match. Domain = grounding_consumer (set at chain start for learning-event
-        chains; "" otherwise). Returns an L2-normalized float32 vector, or None
-        if the binding subsystem is unavailable.
-        """
-        try:
-            from titan_hcl.logic.reasoning_binding import build_context_signature
-            return build_context_signature(
-                trigger_reason=self.state.trigger_reason or "",
-                dominant_emotion=getattr(self, "_emot_dom_at_chain_start", "FLOW"),
-                chain_so_far=list(self.state.chain),
-                domain=self.state.grounding_consumer or "",
-                # Concept-aware (Maker 2026-05-31): the concept this chain is
-                # reasoning about (Phase A learning-event chains carry it) keys
-                # the binding so the teacher learns per-concept reasoning.
-                grounding_concept=self.state.grounding_concept or "",
-            )
-        except Exception as _sig_err:
-            swallow_warn('[META] context_signature build failed', _sig_err,
-                         key="logic.meta_reasoning.context_signature_failed", throttle=100)
-            return None
-
-    def _compute_teacher_bias(self):
-        """Phase G (§9.3): logit bias from the taught ReasoningBinding curriculum.
-
-        Returns ``(bias_vec[NUM_META_ACTIONS] float32, top_hit | None)`` where each
-        matched binding contributes ``bias[recommended_primitive] += min(max, sim×conf)``.
-        ``top_hit`` is the strongest ``(binding, sim)`` — used for the G.iv
-        recognized/produced outcome. Read-only store; refresh is internally
-        rate-limited. Never raises into the hot loop.
-        """
-        bias = np.zeros(NUM_META_ACTIONS, dtype=np.float32)
-        top = None
-        if self._binding_store is None:
-            return bias, top
-        try:
-            self._binding_store.refresh()
-            qsig = self._current_context_signature()
-            if qsig is None:
-                return bias, top
-            hits = self._binding_store.retrieve_topk(
-                qsig, k=self._teacher_binding_topk,
-                sim_floor=self._teacher_binding_sim_floor)
-            for b, sim in hits:
-                pi = b.primitive_index
-                if pi is not None:
-                    bias[pi] += min(self._teacher_bias_max,
-                                    float(sim) * float(b.confidence))
-            if hits:
-                top = hits[0]
-        except Exception as _tb_err:
-            swallow_warn('[META] teacher binding bias failed', _tb_err,
-                         key='logic.meta_reasoning.teacher_bias', throttle=100)
-        return bias, top
-
-    def _grounded_primitive_vectors(self):
-        """RFP_cgn_loop_closure §7.B (Q1 Option-β) — build (composed_V, conf)
-        9-vectors aligned to META_PRIMITIVES from meta_cgn's grounded
-        per-primitive Beta posteriors.
-
-        composed_V[i] = primitive.V  (grounded value [0,1], = beta_mean(α,β))
-        conf[i]       = primitive.confidence  (= _posterior_confidence(α,β),
-                        n_eff/(n_eff+500) → 1 as evidence accumulates)
-
-        conf[i] is the per-primitive λ: a well-grounded primitive competes at
-        full authority while an unproven one defers to the policy. Returns
-        (None, None) when meta_cgn is absent/empty (cold) so the caller falls
-        back to the raw policy — grounded V only takes over once it exists.
-        """
-        mcgn = self._meta_cgn
-        if mcgn is None:
-            return None, None
-        prims = getattr(mcgn, "_primitives", None)
-        if not prims:
-            return None, None
-        composed_V = np.full(NUM_META_ACTIONS, 0.5, dtype=np.float32)
-        conf = np.zeros(NUM_META_ACTIONS, dtype=np.float32)
-        for i, pname in enumerate(META_PRIMITIVES):
-            pc = prims.get(pname)
-            if pc is not None:
-                composed_V[i] = float(pc.V)
-                conf[i] = float(pc.confidence)
-        return composed_V, conf
-
     # ── Public API ────────────────────────────────────────────────
 
     def tick(self, state_132d, neuromods, reasoning_engine,
-             chain_archive, meta_wisdom, exp_orchestrator, meta_autoencoder,
-             episodic_mem=None) -> dict:
+             chain_archive, meta_wisdom, ex_mem, meta_autoencoder) -> dict:
         """One meta-reasoning step per epoch."""
-        # RFP_phase_c_actr_memory_rehoming §5.2 (Recall) — stash the ACT-R Episodic
-        # faculty + the current felt-state so _prim_recall's episodic_specific /
-        # autobiographical_relevant sub-modes dispatch to real episodes
-        # (recall_by_feeling over `state_132d`; get_autobiography by significance)
-        # instead of the session-1 exp_orchestrator stub.
-        self._episodic_mem = episodic_mem
-        self._cur_state_132d = state_132d
-        # Cache the lower reasoning layer's lifetime commit telemetry — the
-        # counter lives on reasoning_engine, and tick() is where we hold the
-        # reference. get_stats() exposes it (was always 0 via getattr(self,…)).
-        if reasoning_engine is not None:
-            self._last_reasoning_commits = int(
-                getattr(reasoning_engine, "_total_commits", 0) or 0)
-            self._last_reasoning_chains = int(
-                getattr(reasoning_engine, "_total_chains", 0) or 0)
 
         sv = list(state_132d) if state_132d else []
         if len(sv) < 132:
@@ -2327,75 +1097,10 @@ class MetaReasoningEngine(PrimitiveHandlersMixin):
         # stubs from _subsystem_cache. `nm` is the canonical per-tick reading.
         self._last_neuromods_dict = nm
 
-        # Phase B (RFP_cgn_enhancements §9.2) — Level-B cross-consumer abstraction
-        # trigger (one-shot synthesis, not a chain in v1; runs independent of the
-        # Level-A chain machinery so it never blocks a chain). Fires when enough
-        # multi-consumer concepts have matured AND a neuromod gate opens.
-        try:
-            if self.should_trigger_level_b(nm):
-                _lb_bid = self.synthesize_level_b()
-                if _lb_bid:
-                    logger.info(
-                        "[META] Level-B cross-consumer composition synthesized: %s "
-                        "(store=%d)", _lb_bid,
-                        self._composition_store.count() if self._composition_store else 0)
-        except Exception as _lb_err:
-            swallow_warn('[logic.meta_reasoning] level_b trigger', _lb_err,
-                         key='logic.meta_reasoning.level_b_trigger', throttle=100)
-
         # If no active chain, check trigger
         if not self.state.is_active:
-            # Phase A (RFP_cgn_enhancements §9.1) — Path #0: a consumer learning
-            # event (concept-grounding) takes priority over the 5 mechanical
-            # paths in should_trigger_meta. The popped payload is stashed on
-            # self._active_grounding for _start_chain to seed the concept.
-            if self._pending_groundings:
-                _g = self._pending_groundings.popleft()
-                self._active_grounding = _g
-                should = True
-                reason = (f"concept_grounding({_g.get('consumer', '?')}:"
-                          f"{_g.get('concept_id', '?')})")
-            else:
-                should, reason = should_trigger_meta(
-                    reasoning_engine, neuromods, chain_archive, self._config)
-                # ── AUDIT_cgn_trigger_wiring_design_20260610 M3 (SPEC §5.4
-                # matrix-seed / Path#0.5) — the dominant mechanical triggers
-                # (experience_pressure 89.7%) fire with NO concept → chains
-                # collapse to FORMULATE.define (§5.3) → the weeks-old monoculture.
-                # SEED them with a recent matured concept from the populated CGN
-                # matrix (_pending_concept_grounded = concepts grounded across ≥2
-                # consumers, live ~65/day) so EVERY chain walks a real concept
-                # (§1.3 "walk the populated matrix") — decoupled from the sparse
-                # external producer trigger. Round-robin for breadth. No
-                # request_id → no ARC-4 outcome emit (correct: no consumer
-                # request to attribute); NO hardcoded entry primitive — the walk
-                # (incl. step 1) EMERGES from grounded V per-Titan (a fixed entry
-                # would suppress sovereign divergence + reinforce a monoculture).
-                # Flag-gated (§5 rollback).
-                if (should and self._matrix_seed_enabled
-                        and not self.state.is_active
-                        and self._pending_concept_grounded):
-                    _seed = self._pending_concept_grounded[
-                        self._matrix_seed_idx % len(self._pending_concept_grounded)]
-                    self._matrix_seed_idx += 1
-                    _seed_cid = str((_seed or {}).get("concept_id", ""))[:128]
-                    if _seed_cid:
-                        self._active_grounding = {
-                            "consumer": "",          # self-driven matrix walk
-                            "concept_id": _seed_cid,
-                            # entry_primitive EMPTY (no hardcoded first-step) —
-                            # the grounded-V selection picks the first step from
-                            # the concept's matrix neighbourhood, so the walk
-                            # (incl. step 1) EMERGES per-Titan from its own V
-                            # (INV-EMERGENCE). A hardcoded entry (e.g. RECALL)
-                            # would (a) be a common cross-Titan nudge → suppress
-                            # the sovereign divergence we WANT, and (b) reinforce
-                            # T2's RECALL-monoculture. Let it emerge.
-                            "entry_primitive": "",
-                            # no request_id/question_type → ARC-4 emit stays gated
-                        }
-                        self._matrix_seed_fires += 1
-                        reason = f"{reason}+matrix_seed({_seed_cid[:40]})"
+            should, reason = should_trigger_meta(
+                reasoning_engine, neuromods, chain_archive, self._config)
             if not should:
                 return {"action": "IDLE"}
             self._start_chain(reason, sv)
@@ -2444,86 +1149,11 @@ class MetaReasoningEngine(PrimitiveHandlersMixin):
         # apply_diversity_pressure(), we re-roll the primitive selection with
         # the directed negative bias added to the policy logits. This is the
         # active escape pressure that turns Phase C into a closed control loop.
-        # ── Phase A (RFP_cgn_enhancements §9.1) — first-step entry-primitive bias ──
-        # When a chain was triggered by a learning event (Path #0), bias the
-        # FIRST primitive toward the SIGNAL_TO_PRIMITIVE entry primitive (a
-        # non-FORMULATE primitive by construction — SYNTHESIZE/BREAK/HYPOTHESIZE
-        # etc.). This is the monoculture-aware entry per §11.6: chains enter on
-        # the right primitive instead of defaulting to FORMULATE.
-        _entry_bias = np.zeros(NUM_META_ACTIONS, dtype=np.float32)
-        if self.state.entry_primitive and not self.state.chain:
-            try:
-                _entry_bias[META_PRIMITIVES.index(self.state.entry_primitive)] = \
-                    self._entry_bias_strength
-            except ValueError as _eb_err:
-                swallow_warn('[logic.meta_reasoning] entry_primitive bias lookup', _eb_err,
-                             key='logic.meta_reasoning.entry_bias', throttle=100)
-
-        # ── Phase G (RFP_cgn_enhancements §9.3 / §9.5c) — teacher binding logit bias ──
-        # Retrieve top-k taught bindings matching the current numeric context
-        # signature; each contributes bias[recommended_primitive] += sim×confidence
-        # (clamped). This is the strong cross-process teacher→policy channel that the
-        # pre-G scalar reward_bonus (≤0.05) never provided. Non-linguistic (§11.4):
-        # precomputed scalar vector, no LLM. Read-only store, refresh is internally
-        # rate-limited (~60s) so this is cheap per tick.
-        _teacher_bias, _g_binding = self._compute_teacher_bias()
-
-        _unbiased_argmax = -1
-        # ── RFP_cgn_loop_closure §7.B (Q1 Option-β) — grounded V drives the
-        # per-step primitive SELECTION (THE crux). When the grounded matrix has
-        # any confidence, blend per-primitive BEFORE the pick:
-        #   final[i] = conf[i]·softmax(composed_V)[i] + (1−conf[i])·softmax(policy)[i]
-        # entry_bias (Path#0 first-step, INV-LOOP-1) + teacher_bias (Phase G
-        # LEARNED) ride the policy logits; repeat_bias + diversity_pressure (the
-        # §12.3/INV-EMERGENCE hardcoded mono crutches) are NOT applied — diversity
-        # now EMERGES from the grounded distribution + its sampling. Sampling
-        # final (not argmax) is the organic exploration that replaces ε-as-primary
-        # (§12.4). Flag-gated for independent revertability (§5 rollback).
-        _g_composed_V, _g_conf = (
-            self._grounded_primitive_vectors()
-            if self._grounded_v_selection_enabled else (None, None))
-        _g_sel_active = (_g_composed_V is not None and _g_conf is not None
-                         and bool(np.any(_g_conf > 1e-6)))
-        _has_bias = ((self._diversity_pressure_remaining > 0 and np.any(self._primitive_bias))
-                     or np.any(_repeat_bias) or np.any(_entry_bias)
-                     or np.any(_teacher_bias))
-        if _g_sel_active:
+        _has_bias = (self._diversity_pressure_remaining > 0 and np.any(self._primitive_bias)) or np.any(_repeat_bias)
+        if _has_bias:
             try:
                 _scores = self.meta_policy.forward(np.array(meta_input, dtype=np.float32))
-                _unbiased_argmax = int(np.argmax(_scores))
-                _policy_logits = _scores + _entry_bias + _teacher_bias
-                # ── §3/§7.B redesign-escalation (2026-06-10, Maker-greenlit) ──
-                # Driven-soak proof: matrix-seeded chains DID drop FORMULATE
-                # (0.75→0.54-0.66) but not below G1's 0.50 — at current grounded-V
-                # CONFIDENCE the +3..+5 FORMULATE policy logit still leaks through
-                # the blend (RFP §6 Q1: "grounded V MUST enter at full authority
-                # when confident"). Two emergence-safe config GAINS (V still decides
-                # WHICH primitive — INV-EMERGENCE intact):
-                #  (1) SHARPEN the grounded-V distribution (temp<1) so the overused
-                #      FORMULATE's low V is decisively suppressed (softmax over the
-                #      [0,1] V range is otherwise near-flat → weak signal).
-                #  (2) For a concept-carrying chain (it SHOULD walk the populated
-                #      matrix, §1.3), RAISE the grounded-V authority floor so V leads
-                #      the walk rather than deferring to the FORMULATE attractor.
-                _sv = _softmax(_g_composed_V, self._grounded_v_temp)
-                _sp = _softmax(_policy_logits, temperature)
-                _conf_eff = _g_conf
-                if self.state.grounding_concept and self._grounded_v_concept_authority > 0:
-                    _conf_eff = np.maximum(_g_conf, self._grounded_v_concept_authority)
-                _final = _conf_eff * _sv + (1.0 - _conf_eff) * _sp
-                _final = _final / (_final.sum() + 1e-8)
-                prim_idx = int(np.random.choice(NUM_META_ACTIONS, p=_final))
-                self._g_sel_fires += 1
-            except Exception as _gv_err:
-                logger.warning("[META] grounded-V (Option-β) selection failed: "
-                               "%s — falling back to policy", _gv_err)
-                _g_sel_active = False
-                prim_idx = self.meta_policy.select_action(meta_input, temperature)
-        elif _has_bias:
-            try:
-                _scores = self.meta_policy.forward(np.array(meta_input, dtype=np.float32))
-                _unbiased_argmax = int(np.argmax(_scores))
-                _total_bias = _repeat_bias.copy() + _entry_bias + _teacher_bias
+                _total_bias = _repeat_bias.copy()
                 if self._diversity_pressure_remaining > 0 and np.any(self._primitive_bias):
                     _total_bias += self._primitive_bias
                 _biased = _scores + _total_bias
@@ -2532,7 +1162,7 @@ class MetaReasoningEngine(PrimitiveHandlersMixin):
                 _probs = _exp / (_exp.sum() + 1e-8)
                 prim_idx = int(np.random.choice(NUM_META_ACTIONS, p=_probs))
             except Exception as _dp_err:
-                logger.warning("[META] Diversity/repeat/teacher bias failed: %s", _dp_err)
+                logger.warning("[META] Diversity/repeat bias failed: %s", _dp_err)
                 prim_idx = self.meta_policy.select_action(meta_input, temperature)
         else:
             prim_idx = self.meta_policy.select_action(meta_input, temperature)
@@ -2540,19 +1170,9 @@ class MetaReasoningEngine(PrimitiveHandlersMixin):
         # Adaptive epsilon-greedy: force exploration when policy is collapsed.
         # Self-decays as diversity recovers (no manual disable needed).
         self._adaptive_epsilon = self._compute_adaptive_epsilon()
-        # RFP_cgn_loop_closure §7.B.4 — when grounded-V drives selection, the
-        # adaptive ε-ramp (up to 0.25 = 77.8% FORMULATE noise, §12.4) would
-        # actively DILUTE the grounded signal. Cap ε to a minimal floor: the
-        # blend's own sampling is now the organic exploration. A small floor
-        # stays as the §5 rollback backstop until B is soak-proven (then ε
-        # retires fully per INV-LOOP-4).
-        if _g_sel_active and self._adaptive_epsilon > self._grounded_v_epsilon_floor:
-            self._adaptive_epsilon = self._grounded_v_epsilon_floor
         _epsilon_picked_introspect = False
-        _epsilon_overrode = False
         if self._adaptive_epsilon > 0 and np.random.random() < self._adaptive_epsilon:
             prim_idx = int(np.random.randint(0, NUM_META_ACTIONS))
-            _epsilon_overrode = True
             logger.info("[META] ε-greedy override: ε=%.2f, action=%s",
                         self._adaptive_epsilon, META_PRIMITIVES[prim_idx])
             # Audit telemetry: track INTROSPECT picks for crash diagnosis.
@@ -2564,25 +1184,6 @@ class MetaReasoningEngine(PrimitiveHandlersMixin):
 
         prim_name = META_PRIMITIVES[prim_idx]
 
-        # ── Phase G (RFP_cgn_enhancements §9.3 G.iv) — record binding outcome ──
-        # Track the strongest binding that matched this chain (highest sim) and
-        # whether the chain CHOSE its recommended primitive (recognized) and
-        # whether the UNBIASED policy already ranked it top (produced — the
-        # curriculum-graduation signal). ε-greedy random picks don't count (the
-        # choice wasn't policy/teacher driven). Emitted in META_CHAIN_COMPLETE so
-        # the teacher (sole writer) applies the counters — the policy never writes.
-        if _g_binding is not None and not _epsilon_overrode:
-            _gb, _gsim = _g_binding
-            if float(_gsim) > self.state.binding_match_sim:
-                _rec_idx = _gb.primitive_index
-                self.state.binding_match_id = int(_gb.binding_id)
-                self.state.binding_match_sim = float(_gsim)
-                self.state.binding_recognized = bool(_rec_idx == prim_idx)
-                self.state.binding_produced = bool(
-                    _unbiased_argmax >= 0 and _rec_idx == _unbiased_argmax)
-                if self.state.binding_recognized:
-                    self._teacher_bias_fires_count += 1
-
         # ── TUNING-012 v2 Sub-phase B: chain template soft bias ──
         # If we have a high-Q suggested template AND we're at a step where
         # the template specifies a different primitive, override with
@@ -2593,15 +1194,7 @@ class MetaReasoningEngine(PrimitiveHandlersMixin):
         # _suggested_template ever becomes a numpy array (same class
         # of bug as BUG-META-STATS-PERSISTENCE; see
         # memory/feedback_numpy_truthy_persistence.md).
-        # RFP_cgn_loop_closure §7.B — the β-rerank "re-adds FORMULATE" (§5.6:
-        # 74%→81%) HERE: a FORMULATE-biased template (chain_iql Q trained on the
-        # FORMULATE-biased compound) overrides the per-step pick. When grounded-V
-        # drives selection, SUPPRESS this override so the template path can't
-        # re-add FORMULATE over the grounded-V choice (the β-rerank itself stays
-        # composed_V-ranked + Phase A keeps primitive_V fresh, fixing the §5.6
-        # stale-V root cause). Skipped entirely under the grounded-V regime.
-        if (not _g_sel_active
-                and self._chain_iql is not None
+        if (self._chain_iql is not None
                 and self._suggested_template is not None
                 and float(self._suggested_template_q or 0.0) > 0.5):
             try:
@@ -2706,7 +1299,7 @@ class MetaReasoningEngine(PrimitiveHandlersMixin):
         # Execute primitive
         result = self._execute(prim_name, sub_name, sv, nm,
                                reasoning_engine, chain_archive, meta_wisdom,
-                               exp_orchestrator, meta_autoencoder)
+                               ex_mem, meta_autoencoder)
 
         # Audit telemetry: count INTROSPECT successful executions. Divergence
         # vs _introspect_picks_lifetime indicates a re-emergent crash.
@@ -2868,17 +1461,6 @@ class MetaReasoningEngine(PrimitiveHandlersMixin):
             except Exception as _mcgn_save_err:
                 logger.warning("[META] META-CGN save failed: %s",
                                _mcgn_save_err)
-        # Phase B (RFP_cgn_enhancements §9.2): persist the cross-consumer
-        # composition store (the Level-B abstraction output) so accumulated
-        # compositions survive restart (SPEC §line277 — statefulness mandates
-        # periodic + graceful-shutdown persistence). The store loads on boot in
-        # its __init__; this is the periodic save half of the contract.
-        if self._composition_store is not None:
-            try:
-                self._composition_store.save()
-            except Exception as _ccc_err:
-                logger.warning("[META] CrossConsumerComposition save failed: %s",
-                               _ccc_err)
         # Save stats — bulletproof pre-flight write.
         # 2026-04-19 CRITICAL FIX: prior atomic-write pattern (open(w) +
         # os.replace) was fundamentally fragile — open("w") truncates
@@ -3000,15 +1582,6 @@ class MetaReasoningEngine(PrimitiveHandlersMixin):
                     "_suggested_template_q"),
                 "subsystem_cache_pending": bool(
                     getattr(self, "_subsystem_cache_pending", False)),
-                # Phase B (§9.2) — persist the Level-B accumulator so matured
-                # concepts already counted toward the trigger aren't lost on
-                # restart (matured_emitted dedups emission, so they would never
-                # re-arrive — they MUST persist here or the Level-B progress
-                # "starts over" every restart).
-                "concept_grounded_since_levelb": _safe_int(
-                    "_concept_grounded_since_levelb"),
-                "pending_concept_grounded": list(
-                    getattr(self, "_pending_concept_grounded", []))[:50],
                 # Cognitive-contract handler counters. Before 2026-04-21 these
                 # were in-memory only, so every restart reset them to 0 —
                 # dashboard showed fires=0 even when the CONTRACTS fired
@@ -3114,15 +1687,18 @@ class MetaReasoningEngine(PrimitiveHandlersMixin):
             "total_eurekas": self._total_eurekas,
             # commit telemetry — additively exposed for self_reasoning Layer A
             # novelty-gap detection (rFP_coding_explorer_activation.md §4.1)
-            # Lower reasoning-layer commit telemetry (the counter lives on
-            # reasoning_engine, the layer meta delegates to), cached each tick
-            # — see tick(). self_reasoning Layer A reads this for novelty-gap
-            # detection (rFP coding_explorer §4.1). The 2026-04-21 hotfix read
-            # getattr(self, …) → always 0; properly wired 2026-06-11.
-            "total_commits": self._last_reasoning_commits,
-            "commit_rate": round(
-                self._last_reasoning_commits
-                / max(1, self._last_reasoning_chains), 4),
+            # 2026-04-21 hotfix: `_total_conclusions` lives on reasoning_engine
+            # (see L457), not on MetaReasoningEngine. Use getattr fallback so
+            # get_stats() doesn't AttributeError out — was breaking the entire
+            # meta-reasoning dashboard (META CHAINS/WISDOM/AVG REWARD all
+            # showed 0/empty because every tick raised AttributeError and the
+            # except handler returned {}). 1310 errors on T1 before this fix.
+            # Proper fix: wire reasoning_engine._total_conclusions through to
+            # here, or rename this metric — follow-up, not urgent.
+            "total_commits": getattr(self, "_total_conclusions", 0),
+            "commit_rate": (
+                getattr(self, "_total_conclusions", 0) / self._total_meta_chains
+                if self._total_meta_chains > 0 else 0.0),
             "baseline_confidence": round(self._baseline_confidence, 4),
             "buffer_size": self.buffer.size(),
             "policy_updates": self.meta_policy.total_updates,
@@ -3254,34 +1830,6 @@ class MetaReasoningEngine(PrimitiveHandlersMixin):
         }
 
         return {
-            # ── RFP_cgn_loop_closure §7.A telemetry fix (G5) ──
-            # The publisher (meta_reasoning_state_publisher.py:167) reads these
-            # straight from get_audit_stats() but they were NEVER provided here
-            # (the lifetime counter lives only in get_stats() as "total_chains")
-            # → the SHM slot, hence /v6/cognition/meta-reasoning, has reported 0
-            # since the slot was created (cd755d197), the exact stale-0 the RFP
-            # §0.1 flags. Surface them from the live engine counters so the
-            # readout stops lying. (Schema field total_meta_chains already
-            # reserved in meta_reasoning_state.bin v2 / D-SPEC-91 — no SPEC bump.)
-            "total_meta_chains": int(self._total_meta_chains),
-            "last_chain_id": int(self.get_last_chain_id()),
-            "last_chain_reason": str(getattr(self, "_last_chain_reason", "") or ""),
-            "last_chain_succeeded": bool(
-                getattr(self, "_last_chain_succeeded", False)),
-            "meta_outcomes_emitted": int(
-                getattr(self, "_meta_outcomes_emitted", 0)),
-            # RFP_cgn_loop_closure §7.B (G6) — grounded-V Option-β selection:
-            # whether it's enabled + how many times it actually drove the pick.
-            "grounded_v_selection_enabled": bool(
-                getattr(self, "_grounded_v_selection_enabled", False)),
-            "grounded_v_selection_fires": int(getattr(self, "_g_sel_fires", 0)),
-            # M3 (§5.4 matrix-seed) — how many chains were seeded with a matured
-            # matrix concept (vs starting contentless); the live G1/G11 driver.
-            "matrix_seed_enabled": bool(
-                getattr(self, "_matrix_seed_enabled", False)),
-            "matrix_seed_fires": int(getattr(self, "_matrix_seed_fires", 0)),
-            "concept_grounded_buffer": len(
-                getattr(self, "_pending_concept_grounded", []) or []),
             "diversity": {
                 "unique_prims_ema_50chains": round(float(unique_ema), 3),
                 "unique_prims_per_chain_recent": recent_uniques[-20:],
@@ -3399,101 +1947,12 @@ class MetaReasoningEngine(PrimitiveHandlersMixin):
 
     # ── Private: Chain Lifecycle ──────────────────────────────────
 
-    def enqueue_grounding(self, payload: dict) -> None:
-        """Phase A (RFP_cgn_enhancements §9.1) — append a learning-event
-        concept-grounding payload. Called by MetaService._grounding_sink on the
-        bus-recv thread; drained by Path #0 in tick() on the cognitive loop.
-        deque.append is atomic in CPython, so no extra lock is needed."""
-        try:
-            if isinstance(payload, dict) and payload.get("concept_id"):
-                self._pending_groundings.append(payload)
-        except Exception as _eg_err:
-            swallow_warn('[logic.meta_reasoning] enqueue_grounding', _eg_err,
-                         key='logic.meta_reasoning.enqueue_grounding', throttle=100)
-
-    # ── Phase B (RFP_cgn_enhancements §9.2) — Level-B abstraction ───────────
-    def note_concept_grounded(self, payload: dict) -> None:
-        """Record a CGN_CONCEPT_GROUNDED (a concept matured across ≥2 consumers,
-        emitted by cgn_worker). Accumulates toward the Level-B abstraction trigger.
-        Called from cognitive_worker's bus handler."""
-        try:
-            cid = (payload or {}).get("concept_id")
-            if not cid:
-                return
-            self._pending_concept_grounded.append({
-                "concept_id": cid,
-                "consumers": list(payload.get("consumers", [])),
-            })
-            self._pending_concept_grounded = self._pending_concept_grounded[-50:]
-            self._concept_grounded_since_levelb += 1
-        except Exception as _ncg_err:
-            swallow_warn('[logic.meta_reasoning] note_concept_grounded', _ncg_err,
-                         key='logic.meta_reasoning.note_concept_grounded', throttle=100)
-
-    def should_trigger_level_b(self, neuromods: dict) -> bool:
-        """Level-B fires when ≥ threshold multi-consumer concepts have matured
-        AND a neuromod gate opens (CURIOSITY high OR REFLECTION high) — §5.2/§10.3."""
-        if self._concept_grounded_since_levelb < self._levelb_count_threshold:
-            return False
-        cur = _nm_level(neuromods, "CURIOSITY")
-        refl = _nm_level(neuromods, "REFLECTION")
-        return cur > self._levelb_curiosity_gate or refl > self._levelb_reflection_gate
-
-    def synthesize_level_b(self, k: int = 5) -> Optional[str]:
-        """The Level-B abstraction step: take the K most-recent matured multi-
-        consumer concepts, synthesize a cross-consumer composition, and store it
-        ABOVE CGN (CrossConsumerCompositionStore — NOT a CGN row, §11.3/§12.2).
-        Resets the trigger counter. Returns the binding_id (or None).
-
-        v1 = structural grouping (concepts co-grounded across consumers). The full
-        primitive-walk abstraction (RECALL.wisdom → HYPOTHESIZE.analogize →
-        SYNTHESIZE.abstract → FORMULATE.generalize, which NAMES the pattern) is B-4,
-        enriched once Phase A is producing multi-consumer concepts live."""
-        self._concept_grounded_since_levelb = 0
-        if self._composition_store is None or not self._pending_concept_grounded:
-            return None
-        sample = self._pending_concept_grounded[-int(k):]
-        concepts = [s["concept_id"] for s in sample]
-        consumers = sorted({c for s in sample for c in s.get("consumers", [])})
-        if len(set(concepts)) < 2:
-            return None
-        bid = self._composition_store.add(
-            member_concepts=concepts,
-            member_consumers=consumers,
-            abstraction_label="",   # B-4 names it via SYNTHESIZE.abstract
-            confidence=0.3,
-            lineage=[f"level_b@chain{self._total_meta_chains}"],
-        )
-        self._pending_concept_grounded = []
-        return bid
-
     def _start_chain(self, reason, state_132d):
         self.state = MetaChainState()
         self.state.is_active = True
         self.state.trigger_reason = reason
         self.state.start_time = time.time()
         self.state.pre_state_132d = list(state_132d[:132])
-        # Phase A (RFP_cgn_enhancements §9.1) — seed the concept payload when
-        # this chain was triggered by a learning event (Path #0). Setting
-        # entity_refs["current_topic"] makes the existing RECALL.topic /
-        # DELEGATE / HYPOTHESIZE primitives walk the ACTUAL concept instead of
-        # collapsing to FORMULATE.define (proto-SPEC §5.3). entry_primitive
-        # biases the first step toward the SIGNAL_TO_PRIMITIVE primitive (§11.6).
-        _g = self._active_grounding
-        if _g is not None:
-            self.state.grounding_concept = str(_g.get("concept_id", ""))
-            self.state.grounding_consumer = str(_g.get("consumer", ""))
-            self.state.entry_primitive = str(_g.get("entry_primitive", ""))
-            # RFP_cgn_loop_closure §7.A (ARC-4) — keep the request id +
-            # question_type so _conclude_chain can emit the outcome that
-            # feeds the emergent-reward accumulator (the half that was missing
-            # → α-ramp starved). The grounding payload carries both
-            # (meta_service.handle_request:949).
-            self.state.grounding_request_id = str(_g.get("request_id", ""))
-            self.state.grounding_question_type = str(_g.get("question_type", ""))
-            if self.state.grounding_concept:
-                self.state.entity_refs["current_topic"] = self.state.grounding_concept
-            self._active_grounding = None  # consume once
         # Phase D.1 — assign monotonic chain_id for external reward correlation.
         self.state.chain_id = self._next_chain_id
         self._next_chain_id += 1
@@ -4228,43 +2687,6 @@ class MetaReasoningEngine(PrimitiveHandlersMixin):
         self.buffer.record(
             [0.0] * META_POLICY_INPUT_DIM, 0, 0, terminal_reward, done=True)
 
-        # ── RFP_cgn_loop_closure §7.A telemetry (G5) — last-chain audit ──
-        # Surfaced via get_audit_stats → meta_reasoning_state.bin so the SHM
-        # readout stops lying (the endpoint reported last_chain_*=empty).
-        self._last_chain_reason = str(self.state.trigger_reason or "")
-        self._last_chain_succeeded = True
-
-        # ── RFP_cgn_loop_closure §7.A (ARC-4) — emit META_REASON_OUTCOME ──
-        # THE root-cause fix: concept-seeded Level-A chains concluded but emitted
-        # NO outcome (grep-confirmed 0 emissions), so the emergent-reward
-        # accumulator was never fed by the loop → α-ramp starved forever. Emit
-        # the chain's terminal_reward (the §1.3 worked-example value, signed
-        # [-1,+1]) tagged with the full primitive_sequence for multi-step credit
-        # (record_outcome). ONLY concept-seeded chains carry a request_id (the
-        # mechanical experience_pressure/periodic chains don't, and handle_outcome
-        # requires one) — so this fires exactly for the Level-A loop, by design.
-        if self.state.grounding_request_id and self.state.grounding_consumer:
-            try:
-                from titan_hcl.logic.meta_service_client import send_meta_outcome
-                send_meta_outcome(
-                    request_id=self.state.grounding_request_id,
-                    consumer_id=self.state.grounding_consumer,
-                    outcome_reward=max(-1.0, min(1.0, float(terminal_reward))),
-                    actual_primitive_used=(
-                        prims_in_chain[0] if prims_in_chain else None),
-                    primitive_sequence=list(prims_in_chain),
-                    context=(f"chain{self.state.chain_id}:"
-                             f"{self.state.grounding_concept}")[:256],
-                    send_queue=self._send_queue,
-                    src="cognitive_worker",
-                )
-                self._meta_outcomes_emitted += 1
-            except Exception as _oc_err:
-                swallow_warn(
-                    '[logic.meta_reasoning] _conclude_chain: META_REASON_OUTCOME emit',
-                    _oc_err,
-                    key='logic.meta_reasoning.conclude.outcome_emit', throttle=100)
-
         # ── TUNING-012 v2 Sub-phase B: record chain outcome for IQL training ──
         # Refine the task embedding with the actual final domain (was "pending"
         # at chain start since FORMULATE.define hadn't run yet).
@@ -4355,13 +2777,6 @@ class MetaReasoningEngine(PrimitiveHandlersMixin):
                             "domain": final_domain_mcgn,
                             "epoch": self.state.start_epoch,
                             "chain_length": len(prims_in_chain),
-                            # Fix 2 (BUG-CGN-CAUSAL-EFFECT-METADATA-DROPPED): the
-                            # real domain-effect the meta extractor reads
-                            # (_extract_meta → chain_success/chain_failure), so the
-                            # causal generator forms on chain-outcome rather than
-                            # the degenerate reward-bucket. Criterion mirrors the
-                            # established terminal-success gate (:4536, reward>0.3).
-                            "chain_success": bool(task_success_mcgn > 0.3),
                         },
                     )
                     # Upgrade III peer publishing (audit 2026-04-23 Q2) —
@@ -4418,9 +2833,6 @@ class MetaReasoningEngine(PrimitiveHandlersMixin):
                     dominant=dominant_primitive,
                     terminal_reward=task_success_mcgn,
                     domain=final_domain_mcgn,
-                    # RFP_cgn_loop_closure §7.A — make G5/G11 checkable from jsonl
-                    trigger_reason=self.state.trigger_reason,
-                    grounding_concept=self.state.grounding_concept,
                 )
                 self._meta_cgn.evaluate_graduation()
                 self._meta_cgn.check_impasse()
@@ -4736,18 +3148,6 @@ class MetaReasoningEngine(PrimitiveHandlersMixin):
                     },
                     outer_summary=outer_summary,
                     step_arguments=step_arguments,
-                    # Phase G (RFP §9.3): emit the FULL-chain context signature
-                    # (same _current_context_signature helper the bias site uses
-                    # → one cosine space) + the per-chain binding outcome so the
-                    # teacher mints/refines + applies G.iv counters.
-                    context_signature=(
-                        _g_sig.tolist() if (_g_sig := self._current_context_signature())
-                        is not None else None),
-                    binding_outcome=(
-                        {"binding_id": int(self.state.binding_match_id),
-                         "recognized": bool(self.state.binding_recognized),
-                         "produced": bool(self.state.binding_produced)}
-                        if self.state.binding_match_id >= 0 else None),
                 )
         except Exception as _mtc_err:
             swallow_warn('[META] META_CHAIN_COMPLETE emit failed', _mtc_err,
@@ -5076,7 +3476,7 @@ class MetaReasoningEngine(PrimitiveHandlersMixin):
     # ── Private: Primitive Execution ──────────────────────────────
 
     def _execute(self, prim, sub, sv, nm, reasoning_engine,
-                 chain_archive, meta_wisdom, exp_orchestrator, autoencoder):
+                 chain_archive, meta_wisdom, ex_mem, autoencoder):
         if prim == "FORMULATE":
             result = self._prim_formulate(sub, sv, nm, meta_wisdom, autoencoder)
             # rFP_titan_meta_outer_layer Bridge 2 — detect entity/topic refs
@@ -5085,7 +3485,7 @@ class MetaReasoningEngine(PrimitiveHandlersMixin):
             self._post_formulate_detect_entities()
             return result
         elif prim == "RECALL":
-            return self._prim_recall(sub, chain_archive, meta_wisdom, exp_orchestrator)
+            return self._prim_recall(sub, chain_archive, meta_wisdom, ex_mem)
         elif prim == "HYPOTHESIZE":
             return self._prim_hypothesize(sub, nm)
         elif prim == "DELEGATE":
@@ -5101,6 +3501,857 @@ class MetaReasoningEngine(PrimitiveHandlersMixin):
         elif prim == "INTROSPECT":
             return self._prim_introspect(sub, sv, nm)
         return {"primitive": prim, "error": "unknown"}
+
+    def _prim_formulate(self, sub, sv, nm, meta_wisdom, autoencoder):
+        """Define or refine the problem being investigated."""
+        sv_arr = np.array(sv[:132], dtype=np.float32)
+
+        if sub == "define":
+            # Find top anomalous dimensions (deviation from EMA)
+            deviation = np.abs(sv_arr - self._ema_state)
+            top_dims = np.argsort(deviation)[-5:][::-1].tolist()
+            # Classify domain from anomalous dimension ranges
+            domain = "general"
+            avg_dim = np.mean(top_dims)
+            if avg_dim < 20:
+                domain = "body_mind"
+            elif avg_dim < 65:
+                domain = "inner_spirit"
+            elif avg_dim < 85:
+                domain = "outer_perception"
+            else:
+                domain = "outer_spirit"
+
+            difficulty = float(np.mean(deviation[top_dims]))
+            template = f"{domain} anomaly: dims {top_dims}, deviation={difficulty:.3f}"
+
+            self.state.formulate_output = {
+                "problem_template": template,
+                "domain": domain,
+                "anomalous_dims": top_dims,
+                "difficulty": difficulty,
+                "trigger": self.state.trigger_reason,
+            }
+            return {"primitive": "FORMULATE", "sub_mode": "define",
+                    "domain": domain, "difficulty": round(difficulty, 4),
+                    "anomalous_dims": top_dims, "confidence": 0.5}
+
+        elif sub == "refine":
+            # Narrow problem based on recall data
+            if self.state.recalled_data:
+                best = self.state.recalled_data.get("best_match")
+                if best:
+                    self.state.formulate_output["prior_strategy"] = best
+                    self.state.formulate_output["refined"] = True
+            return {"primitive": "FORMULATE", "sub_mode": "refine",
+                    "refined": bool(self.state.recalled_data),
+                    "confidence": min(0.6, self.state.confidence + 0.05)}
+
+        elif sub == "load_wisdom":
+            wisdom_found = False
+            if meta_wisdom and self.state.formulate_output:
+                template = self.state.formulate_output.get("problem_template", "")
+                results = meta_wisdom.query_by_pattern(template, min_confidence=0.4)
+                if not results and autoencoder and autoencoder.is_trained:
+                    emb = autoencoder.encode(sv[:132])
+                    results = meta_wisdom.query_by_embedding(emb, min_confidence=0.4)
+                if results:
+                    self.state.formulate_output["prior_strategy"] = results[0]
+                    wisdom_found = True
+            return {"primitive": "FORMULATE", "sub_mode": "load_wisdom",
+                    "wisdom_found": wisdom_found, "confidence": 0.6 if wisdom_found else 0.4}
+
+        # ── F-phase compositional sub-modes (rFP §6) ────────────────────
+        # Session 1: each new sub-mode extends `define` (anomaly-based problem
+        # formulation) with a compositional operator tag. Session 2 dispatches
+        # these through the Recruitment Layer to reasoning primitives
+        # (DECOMPOSE / CONTRAST / GENERALIZE) + pattern_primitives.merge/abstract.
+        elif sub in ("compose_intersection", "compose_union",
+                     "compose_difference", "narrow_to_subset",
+                     "generalize_from_instance"):
+            deviation = np.abs(sv_arr - self._ema_state)
+            top_k = 3 if sub == "narrow_to_subset" else 5
+            top_dims = np.argsort(deviation)[-top_k:][::-1].tolist()
+            avg_dim = np.mean(top_dims)
+            if avg_dim < 20:
+                domain = "body_mind"
+            elif avg_dim < 65:
+                domain = "inner_spirit"
+            elif avg_dim < 85:
+                domain = "outer_perception"
+            else:
+                domain = "outer_spirit"
+            difficulty = float(np.mean(deviation[top_dims]))
+            compose_op = {
+                "compose_intersection": "intersection",
+                "compose_union": "union",
+                "compose_difference": "difference",
+                "narrow_to_subset": "narrow",
+                "generalize_from_instance": "generalize",
+            }[sub]
+            template = (f"{domain} anomaly [{compose_op}]: dims {top_dims}, "
+                        f"deviation={difficulty:.3f}")
+            self.state.formulate_output = {
+                "problem_template": template,
+                "domain": domain,
+                "anomalous_dims": top_dims,
+                "difficulty": difficulty,
+                "compose_op": compose_op,
+                "trigger": self.state.trigger_reason,
+            }
+            return {"primitive": "FORMULATE", "sub_mode": sub,
+                    "domain": domain, "difficulty": round(difficulty, 4),
+                    "anomalous_dims": top_dims, "compose_op": compose_op,
+                    "confidence": 0.5, "session_1_stub": True,
+                    "recruitment_resolved": False}
+
+    def _prim_recall(self, sub, chain_archive, meta_wisdom, ex_mem):
+        """Query memory sources."""
+        results = []
+        best_match = None
+
+        if sub == "chain_archive" and chain_archive:
+            domain = self.state.formulate_output.get("domain", "general")
+            results = chain_archive.query_by_domain(domain, min_outcome=0.3, limit=10)
+            if not results:
+                results = chain_archive.query_high_scoring(min_outcome=0.5, limit=10)
+            if results:
+                best_match = results[0]
+
+        elif sub == "experience" and ex_mem:
+            try:
+                domain = self.state.formulate_output.get("domain", "general")
+                results = ex_mem.recall_similar(domain, top_k=5)
+                if results:
+                    best_match = results[0] if isinstance(results[0], dict) else {"score": results[0]}
+            except Exception as _swallow_exc:
+                swallow_warn("[logic.meta_reasoning] MetaReasoningEngine._prim_recall: domain = self.state.formulate_output.get('domain', 'gener...", _swallow_exc,
+                             key='logic.meta_reasoning.MetaReasoningEngine._prim_recall.line3589', throttle=100)
+
+        elif sub == "wisdom" and meta_wisdom:
+            template = self.state.formulate_output.get("problem_template", "")
+            results = meta_wisdom.query_by_pattern(template, min_confidence=0.3)
+            if results:
+                best_match = results[0]
+
+        elif sub == "entity":
+            # rFP_titan_meta_outer_layer Bridge 1+2 — composed RECALL across
+            # heterogeneous stores keyed by entity_refs["primary_person"].
+            # Blocks up to 200ms on the async composed-recall future that
+            # FORMULATE dispatched. Falls back to inner-only gracefully if
+            # outer_reader not wired or is_active() is False.
+            outer = self._await_outer_context(timeout_s=0.2)
+            if outer:
+                person = (outer.get("person") or {})
+                felt = outer.get("felt_history") or []
+                events = outer.get("recent_events") or []
+                if person or felt or events:
+                    results = []
+                    if person:
+                        results.append({"kind": "person", "data": person})
+                    for f in felt[:5]:
+                        results.append({"kind": "felt", "data": f})
+                    for e in events[:3]:
+                        results.append({"kind": "event", "data": e})
+                    if results:
+                        best_match = results[0]
+                        self.state.outer_context_used = True
+
+        elif sub == "topic":
+            # rFP_titan_meta_outer_layer Bridge 1 — topic-scoped composed recall.
+            # Pulls concept (via knowledge_worker bus-RPC) + felt_experiences
+            # mentioning the topic + inner narrative snippets.
+            outer = self._await_outer_context(timeout_s=0.2)
+            if outer:
+                concept = outer.get("topic")
+                felt = outer.get("felt_history") or []
+                inner = outer.get("inner_narrative") or []
+                if concept or felt or inner:
+                    results = []
+                    if concept:
+                        results.append({"kind": "concept", "data": concept})
+                    for f in felt[:5]:
+                        results.append({"kind": "felt", "data": f})
+                    for n in inner[:5]:
+                        results.append({"kind": "inner", "data": n})
+                    if results:
+                        best_match = results[0]
+                        self.state.outer_context_used = True
+
+        # ── F-phase compositional sub-modes (rFP §6) ────────────────────
+        # Session 1: each new sub-mode falls back to the closest existing
+        # retrieval path. Session 2 dispatches through Recruitment Layer
+        # to episodic_memory / semantic_graph / chain_archive / timechain.
+        elif sub == "episodic_specific" and ex_mem:
+            try:
+                domain = self.state.formulate_output.get("domain", "general")
+                results = ex_mem.recall_similar(domain, top_k=5)
+                if results:
+                    best_match = (results[0] if isinstance(results[0], dict)
+                                  else {"score": results[0]})
+            except Exception as _swallow_exc:
+                swallow_warn("[logic.meta_reasoning] MetaReasoningEngine._prim_recall: domain = self.state.formulate_output.get('domain', 'gener...", _swallow_exc,
+                             key='logic.meta_reasoning.MetaReasoningEngine._prim_recall.line3653', throttle=100)
+
+        elif sub == "semantic_neighbors":
+            pass  # Session 2: semantic_graph.neighbors resolver
+
+        elif sub == "procedural_matching" and chain_archive:
+            domain = self.state.formulate_output.get("domain", "general")
+            results = chain_archive.query_by_domain(domain, min_outcome=0.3,
+                                                     limit=10)
+            if results:
+                best_match = results[0]
+
+        elif sub == "autobiographical_relevant" and ex_mem:
+            try:
+                domain = self.state.formulate_output.get("domain", "general")
+                results = ex_mem.recall_similar(domain, top_k=10)
+                if results:
+                    best_match = (results[0] if isinstance(results[0], dict)
+                                  else {"score": results[0]})
+            except Exception as _swallow_exc:
+                swallow_warn("[logic.meta_reasoning] MetaReasoningEngine._prim_recall: domain = self.state.formulate_output.get('domain', 'gener...", _swallow_exc,
+                             key='logic.meta_reasoning.MetaReasoningEngine._prim_recall.line3673', throttle=100)
+
+        is_new_mode = sub in ("episodic_specific", "semantic_neighbors",
+                               "procedural_matching",
+                               "autobiographical_relevant")
+        self.state.recalled_data = {
+            "source": sub, "results": results,
+            "count": len(results), "best_match": best_match,
+        }
+        out = {"primitive": "RECALL", "sub_mode": sub,
+               "count": len(results), "best_match": best_match is not None,
+               "confidence": min(0.7, 0.4 + len(results) * 0.03)}
+        if is_new_mode:
+            out["session_1_stub"] = True
+            out["recruitment_resolved"] = False
+        return out
+
+    def _prim_hypothesize(self, sub, nm):
+        """Generate or refine strategy hypotheses."""
+        if sub == "generate":
+            # Build hypothesis from formulation + recall
+            strategy = []
+            # Default strategy template based on domain
+            domain = self.state.formulate_output.get("domain", "general")
+            if domain in ("body_mind", "outer_perception"):
+                strategy = ["DECOMPOSE", "COMPARE", "IF_THEN"]
+            elif domain in ("inner_spirit", "outer_spirit"):
+                strategy = ["ASSOCIATE", "SEQUENCE", "COMPARE"]
+            else:
+                strategy = ["COMPARE", "DECOMPOSE", "IF_THEN"]
+
+            # Enhance from recalled best match
+            if self.state.recalled_data.get("best_match"):
+                recalled = self.state.recalled_data["best_match"]
+                if isinstance(recalled, dict) and recalled.get("chain_sequence"):
+                    strategy = recalled["chain_sequence"][:5]
+
+            predicted = 0.5 + random.random() * 0.3
+            hypothesis = {
+                "strategy": strategy,
+                "predicted_confidence": predicted,
+                "domain": domain,
+                "reasoning": f"Based on {self.state.recalled_data.get('count', 0)} recalled chains",
+            }
+            self.state.hypotheses.append(hypothesis)
+            return {"primitive": "HYPOTHESIZE", "sub_mode": "generate",
+                    "hypothesis": hypothesis, "confidence": predicted}
+
+        elif sub == "refine":
+            if self.state.hypotheses and self.state.delegate_results:
+                last_result = self.state.delegate_results[-1]
+                best_hyp = self.state.hypotheses[-1]
+                actual = last_result.get("confidence", 0.5)
+                if actual < best_hyp["predicted_confidence"] * 0.7:
+                    # Strategy underperformed — try different primitives
+                    alt_prims = ["ASSOCIATE", "NEGATE", "LOOP", "SEQUENCE"]
+                    best_hyp["strategy"] = random.sample(alt_prims, min(3, len(alt_prims)))
+                    best_hyp["predicted_confidence"] *= 0.8
+                    best_hyp["refined"] = True
+            return {"primitive": "HYPOTHESIZE", "sub_mode": "refine",
+                    "refined": bool(self.state.delegate_results),
+                    "confidence": self.state.confidence}
+
+        elif sub == "compare":
+            if len(self.state.hypotheses) >= 2:
+                ranked = sorted(self.state.hypotheses,
+                                key=lambda h: h.get("predicted_confidence", 0), reverse=True)
+                spread = ranked[0]["predicted_confidence"] - ranked[-1]["predicted_confidence"]
+                return {"primitive": "HYPOTHESIZE", "sub_mode": "compare",
+                        "best": ranked[0], "spread": round(spread, 3),
+                        "count": len(ranked), "confidence": ranked[0]["predicted_confidence"]}
+            return {"primitive": "HYPOTHESIZE", "sub_mode": "compare",
+                    "count": len(self.state.hypotheses), "confidence": self.state.confidence}
+
+        # ── F-phase compositional sub-modes (rFP §6) ────────────────────
+        # Session 1: fall back to closest existing mode + tag the hypothesis
+        # with the compositional operator. Session 2 routes via Recruitment
+        # Layer to reasoning.ANALOGIZE / CONTRAST / IF_THEN + CREATIVITY
+        # for richer downstream strategies.
+        elif sub in ("analogize_from", "contrast_with",
+                     "propose_by_inversion", "extend_pattern"):
+            domain = self.state.formulate_output.get("domain", "general")
+            # Strategy template biased by compositional intent
+            if sub == "analogize_from":
+                strategy = ["ASSOCIATE", "COMPARE", "SEQUENCE"]
+            elif sub == "contrast_with":
+                strategy = ["COMPARE", "NEGATE", "IF_THEN"]
+            elif sub == "propose_by_inversion":
+                strategy = ["NEGATE", "IF_THEN", "COMPARE"]
+            else:  # extend_pattern
+                strategy = ["SEQUENCE", "ASSOCIATE", "IF_THEN"]
+            if self.state.recalled_data.get("best_match"):
+                recalled = self.state.recalled_data["best_match"]
+                if isinstance(recalled, dict) and recalled.get("chain_sequence"):
+                    strategy = recalled["chain_sequence"][:5]
+            predicted = 0.5 + random.random() * 0.3
+            hypothesis = {
+                "strategy": strategy,
+                "predicted_confidence": predicted,
+                "domain": domain,
+                "compose_op": sub,
+                "reasoning": (f"[{sub}] "
+                              f"Based on {self.state.recalled_data.get('count', 0)} "
+                              f"recalled chains"),
+            }
+            self.state.hypotheses.append(hypothesis)
+            return {"primitive": "HYPOTHESIZE", "sub_mode": sub,
+                    "hypothesis": hypothesis, "confidence": predicted,
+                    "session_1_stub": True, "recruitment_resolved": False}
+
+    def _prim_delegate(self, sub, reasoning_engine):
+        """Inject strategy bias into main reasoning."""
+        # rFP_titan_meta_outer_layer Bridge 3 — active search / gap-fill.
+        # When chain hit impasse OR composed recall returned thin, DELEGATE
+        # can invoke external fetchers: knowledge_search, X timeline,
+        # events_window_poll. Result flows into outer_context.gap_fill.
+        if sub == "gap_fill":
+            return self._prim_delegate_gap_fill()
+
+        if not reasoning_engine or not self.state.hypotheses:
+            return {"primitive": "DELEGATE", "sub_mode": sub,
+                    "delegated": False, "reason": "no_hypothesis"}
+
+        best_hyp = max(self.state.hypotheses,
+                       key=lambda h: h.get("predicted_confidence", 0))
+        strategy = best_hyp.get("strategy", [])
+
+        # Build 8D bias vector for main reasoning primitives
+        MAIN_PRIMITIVES = ["COMPARE", "IF_THEN", "SEQUENCE", "ASSOCIATE",
+                           "DECOMPOSE", "LOOP", "NEGATE", "CONCLUDE"]
+        bias = np.zeros(8, dtype=np.float32)
+        for prim in strategy:
+            if prim in MAIN_PRIMITIVES:
+                idx = MAIN_PRIMITIVES.index(prim)
+                bias[idx] += self._delegate_bias_strength
+        bias = np.clip(bias, -self._delegate_max_bias, self._delegate_max_bias)
+
+        # Set bias on reasoning engine
+        if hasattr(reasoning_engine, 'set_strategy_bias'):
+            reasoning_engine.set_strategy_bias(bias)
+
+        # Track delegation
+        self.state.awaiting_delegate = True
+        self.state.delegate_start_chains = reasoning_engine._total_chains
+
+        return {"primitive": "DELEGATE", "sub_mode": sub,
+                "delegated": True, "bias": bias.tolist(),
+                "strategy": strategy, "confidence": self.state.confidence}
+
+    def _prim_delegate_gap_fill(self):
+        """DELEGATE.gap_fill — pull fresh external data when chain is thin.
+
+        Invokes knowledge_search, X timeline search, or events window poll
+        based on what the chain seems to need. Config-gated per source:
+          - active_search_knowledge (default True)
+          - active_search_x (default False)
+          - active_search_events (default False)
+
+        Result stored in outer_context["gap_fill"] for subsequent primitives.
+        """
+        if not self._outer_enabled():
+            return {"primitive": "DELEGATE", "sub_mode": "gap_fill",
+                    "gap_filled": False, "reason": "outer_inactive"}
+        reader = self._outer_reader
+        topic = self.state.entity_refs.get("current_topic") or ""
+        person = self.state.entity_refs.get("primary_person") or ""
+        if not topic and not person and not self.state.impasse_topic:
+            return {"primitive": "DELEGATE", "sub_mode": "gap_fill",
+                    "gap_filled": False, "reason": "no_handle"}
+        gap: dict = {"sources": []}
+        try:
+            if topic or self.state.impasse_topic:
+                t = topic or self.state.impasse_topic
+                kn = reader.knowledge_search(t, max_results=5)
+                if kn:
+                    gap["knowledge"] = kn
+                    gap["sources"].append("knowledge")
+                if reader.config.active_search_x:
+                    x_q = (f"@{person[1:]} {t}".strip()
+                           if person.startswith("@") else t)
+                    x_hits = reader.x_timeline_search(x_q, count=10)
+                    if x_hits:
+                        gap["x_timeline"] = x_hits
+                        gap["sources"].append("x_timeline")
+            if reader.config.active_search_events:
+                ev = reader.events_window_poll()
+                if ev:
+                    gap["events_window"] = ev
+                    gap["sources"].append("events_window")
+        except Exception as e:
+            swallow_warn('[MetaOuter] gap_fill err', e,
+                         key="logic.meta_reasoning.gap_fill_err", throttle=100)
+        if not gap["sources"]:
+            return {"primitive": "DELEGATE", "sub_mode": "gap_fill",
+                    "gap_filled": False, "reason": "all_sources_empty"}
+        # Stash onto outer_context so downstream primitives can read
+        self.state.outer_context.setdefault("gap_fill", {})
+        self.state.outer_context["gap_fill"] = gap
+        self.state.outer_context_used = True
+        return {"primitive": "DELEGATE", "sub_mode": "gap_fill",
+                "gap_filled": True, "sources": gap["sources"],
+                "confidence": self.state.confidence}
+
+    def _check_delegate(self, reasoning_engine):
+        """Check if delegated main reasoning has completed."""
+        if not reasoning_engine:
+            self.state.awaiting_delegate = False
+            return {"action": "CONTINUE", "primitive": "DELEGATE", "waiting": False}
+
+        chains_since = reasoning_engine._total_chains - self.state.delegate_start_chains
+        if chains_since < 1:
+            return {"action": "WAITING", "primitive": "DELEGATE",
+                    "chains_since": chains_since}
+
+        # Collect result
+        conf = reasoning_engine.confidence
+        gut = reasoning_engine.gut_agreement
+        self.state.delegate_results.append({
+            "confidence": conf, "gut_agreement": gut,
+            "chains_completed": chains_since,
+        })
+        self.state.awaiting_delegate = False
+
+        # Clear bias
+        if hasattr(reasoning_engine, 'clear_strategy_bias'):
+            reasoning_engine.clear_strategy_bias()
+
+        # Update meta confidence
+        self.state.confidence = 0.4 * self.state.confidence + 0.6 * conf
+
+        return {"action": "CONTINUE", "primitive": "DELEGATE",
+                "delegate_done": True, "result_confidence": conf,
+                "confidence": self.state.confidence}
+
+    def _prim_synthesize(self, sub, meta_wisdom, autoencoder, sv):
+        """Integrate insights from the meta-chain."""
+        if sub == "combine":
+            combined = {
+                "formulation": self.state.formulate_output.get("problem_template", ""),
+                "recalled_count": self.state.recalled_data.get("count", 0),
+                "hypotheses_count": len(self.state.hypotheses),
+                "delegate_count": len(self.state.delegate_results),
+            }
+            if self.state.delegate_results:
+                avg_conf = np.mean([r["confidence"] for r in self.state.delegate_results])
+                combined["avg_delegate_confidence"] = round(float(avg_conf), 4)
+            self.state.synthesized = combined
+            return {"primitive": "SYNTHESIZE", "sub_mode": "combine",
+                    "combined": combined, "confidence": self.state.confidence}
+
+        elif sub == "abstract":
+            insight = f"Domain {self.state.formulate_output.get('domain', '?')}: "
+            if self.state.delegate_results:
+                best_del = max(self.state.delegate_results, key=lambda r: r["confidence"])
+                insight += f"best strategy achieved {best_del['confidence']:.2f} confidence"
+            else:
+                insight += "no delegation results to abstract from"
+            self.state.synthesized["insight"] = insight
+            return {"primitive": "SYNTHESIZE", "sub_mode": "abstract",
+                    "insight": insight, "confidence": self.state.confidence}
+
+        elif sub == "rank":
+            if self.state.hypotheses:
+                ranked = sorted(self.state.hypotheses,
+                                key=lambda h: h.get("predicted_confidence", 0), reverse=True)
+                self.state.synthesized["ranked_strategies"] = [
+                    {"strategy": h["strategy"], "predicted": h["predicted_confidence"]}
+                    for h in ranked[:3]
+                ]
+            return {"primitive": "SYNTHESIZE", "sub_mode": "rank",
+                    "count": len(self.state.hypotheses), "confidence": self.state.confidence}
+
+        elif sub == "distill_save":
+            saved = False
+            if meta_wisdom and self.state.confidence > 0.4 and self.state.formulate_output:
+                prob_emb = None
+                if autoencoder and autoencoder.is_trained:
+                    prob_emb = autoencoder.encode(sv[:132])
+                meta_wisdom.store_wisdom(
+                    problem_pattern=self.state.formulate_output.get("problem_template",
+                                                                    self.state.trigger_reason),
+                    strategy_sequence=self.state.chain,
+                    outcome_score=self.state.confidence,
+                    problem_embedding=prob_emb,
+                )
+                saved = True
+                self._total_wisdom_saved += 1
+            return {"primitive": "SYNTHESIZE", "sub_mode": "distill_save",
+                    "saved": saved, "confidence": self.state.confidence}
+
+    def _prim_evaluate(self, sub, nm):
+        """Assess meta-chain quality."""
+        n = len(self.state.chain)
+
+        if sub == "check_progress":
+            conf_trend = 0.0
+            if len(self.state.chain_results) >= 3:
+                recent = [r.get("confidence", 0.5) for r in self.state.chain_results[-5:]]
+                conf_trend = (recent[-1] - recent[0]) / max(len(recent), 1)
+
+            should_continue = n < self.state.max_steps and (conf_trend >= -0.1 or n < 5)
+            rec = "continue" if should_continue else "conclude"
+
+            return {"primitive": "EVALUATE", "sub_mode": "check_progress",
+                    "should_continue": should_continue,
+                    "confidence_trend": round(conf_trend, 4),
+                    "steps_remaining": self.state.max_steps - n,
+                    "recommendation": rec,
+                    "confidence": self.state.confidence}
+
+        elif sub == "check_strategy":
+            improvement = 0.0
+            if self.state.delegate_results:
+                avg = np.mean([r["confidence"] for r in self.state.delegate_results])
+                improvement = float(avg - self._baseline_confidence)
+            return {"primitive": "EVALUATE", "sub_mode": "check_strategy",
+                    "improvement": round(improvement, 4),
+                    "baseline": round(self._baseline_confidence, 4),
+                    "confidence": self.state.confidence}
+
+        elif sub == "check_resources":
+            fatigue_signal = nm.get("GABA", 0.5)
+            has_energy = fatigue_signal < 0.7
+            return {"primitive": "EVALUATE", "sub_mode": "check_resources",
+                    "has_energy": has_energy, "gaba": round(fatigue_signal, 3),
+                    "recommendation": "continue" if has_energy else "conclude",
+                    "confidence": self.state.confidence}
+
+        elif sub == "peer_cgn":
+            # rFP_titan_meta_outer_layer Bridge 4 — weight meta confidence
+            # by peer CGN consumers' β-posterior on current topic. When
+            # peers are well-grounded on the topic, meta should be more
+            # confident; when peers are uncertain, meta tempers down.
+            if not self._outer_enabled():
+                return {"primitive": "EVALUATE", "sub_mode": "peer_cgn",
+                        "grounded": False, "reason": "outer_inactive",
+                        "confidence": self.state.confidence}
+            reader = self._outer_reader
+            topic = (self.state.entity_refs.get("current_topic")
+                     or self.state.impasse_topic or "")
+            if not topic:
+                return {"primitive": "EVALUATE", "sub_mode": "peer_cgn",
+                        "grounded": False, "reason": "no_topic",
+                        "confidence": self.state.confidence}
+            betas = []
+            for consumer in ("knowledge", "language", "social", "reasoning"):
+                b = reader.peer_cgn_beta(consumer, topic)
+                if b is not None:
+                    betas.append((consumer, b))
+            if not betas:
+                return {"primitive": "EVALUATE", "sub_mode": "peer_cgn",
+                        "grounded": False, "reason": "no_peer_data",
+                        "peers_queried": ["knowledge", "language", "social",
+                                           "reasoning"],
+                        "confidence": self.state.confidence}
+            avg_beta = sum(b for _, b in betas) / len(betas)
+            # Soft-modulate confidence (±10% max) — peer β is informative
+            # but cannot override meta's own estimate.
+            weight_nudge = (avg_beta - 0.5) * 0.2
+            new_conf = float(np.clip(self.state.confidence + weight_nudge,
+                                      0.0, 1.0))
+            self.state.confidence = new_conf
+            self.state.outer_context_used = True
+            return {"primitive": "EVALUATE", "sub_mode": "peer_cgn",
+                    "grounded": True, "peers": dict(betas),
+                    "avg_beta": round(avg_beta, 4),
+                    "confidence_nudge": round(weight_nudge, 4),
+                    "confidence": round(new_conf, 4)}
+
+    # ── M7: BREAK Primitive ────────────────────────────────────────
+
+    def _save_checkpoint(self):
+        """Auto-save checkpoint at FORMULATE/SYNTHESIZE steps."""
+        import copy
+        self.state.checkpoints.append({
+            "step_index": len(self.state.chain),
+            "chain_snapshot": list(self.state.chain),
+            "results_snapshot": list(self.state.chain_results),
+            "confidence": self.state.confidence,
+            "formulate_output": copy.deepcopy(self.state.formulate_output),
+            "recalled_data": copy.deepcopy(self.state.recalled_data),
+            "hypotheses": copy.deepcopy(self.state.hypotheses),
+            "delegate_results": copy.deepcopy(self.state.delegate_results),
+        })
+
+    def _prim_break(self, sub, sv, reasoning_engine):
+        """Backtrack the meta-chain."""
+        self.state.break_count += 1
+
+        if sub == "rewind_last":
+            if self.state.chain:
+                removed = self.state.chain.pop()
+                if self.state.chain_results:
+                    self.state.chain_results.pop()
+                # Recalculate confidence from remaining results
+                if self.state.chain_results:
+                    self.state.confidence = self.state.chain_results[-1].get(
+                        "confidence", self.state.confidence)
+                else:
+                    self.state.confidence = 0.5
+                # Clear bias if we had DELEGATE
+                if reasoning_engine and hasattr(reasoning_engine, 'clear_strategy_bias'):
+                    reasoning_engine.clear_strategy_bias()
+                return {"primitive": "BREAK", "sub_mode": "rewind_last",
+                        "removed": removed, "confidence": self.state.confidence}
+            return {"primitive": "BREAK", "sub_mode": "rewind_last",
+                    "removed": None, "confidence": self.state.confidence}
+
+        elif sub == "rewind_to_checkpoint":
+            if self.state.checkpoints:
+                cp = self.state.checkpoints.pop()
+                self.state.chain = cp["chain_snapshot"]
+                self.state.chain_results = cp["results_snapshot"]
+                self.state.confidence = cp["confidence"]
+                self.state.formulate_output = cp["formulate_output"]
+                self.state.recalled_data = cp["recalled_data"]
+                self.state.hypotheses = cp["hypotheses"]
+                self.state.delegate_results = cp["delegate_results"]
+                if reasoning_engine and hasattr(reasoning_engine, 'clear_strategy_bias'):
+                    reasoning_engine.clear_strategy_bias()
+                logger.info("[META] BREAK rewind to checkpoint (step %d)", cp["step_index"])
+                return {"primitive": "BREAK", "sub_mode": "rewind_to_checkpoint",
+                        "rewound_to": cp["step_index"], "confidence": cp["confidence"]}
+            return {"primitive": "BREAK", "sub_mode": "rewind_to_checkpoint",
+                    "rewound_to": None, "confidence": self.state.confidence}
+
+        elif sub == "restart_fresh":
+            # Remember what failed for negative bias
+            failed_strategy = list(self.state.chain[-5:]) if self.state.chain else []
+            self.state.chain.clear()
+            self.state.chain_results.clear()
+            self.state.checkpoints.clear()
+            self.state.hypotheses.clear()
+            self.state.delegate_results.clear()
+            self.state.synthesized.clear()
+            self.state.confidence = 0.5
+            self.state.awaiting_delegate = False
+            if reasoning_engine and hasattr(reasoning_engine, 'clear_strategy_bias'):
+                reasoning_engine.clear_strategy_bias()
+            logger.info("[META] BREAK restart_fresh (failed: %s)", failed_strategy[:3])
+            return {"primitive": "BREAK", "sub_mode": "restart_fresh",
+                    "failed_strategy": failed_strategy, "confidence": 0.5}
+
+        return {"primitive": "BREAK", "sub_mode": sub, "confidence": self.state.confidence}
+
+    # ── M8: SPIRIT_SELF Primitive ────────────────────────────────
+
+    def _prim_spirit_self(self, sub, nm):
+        """Nudge own neuromodulators to shift emotional context."""
+        nudges = SPIRIT_SELF_NUDGE_MAP.get(sub, {})
+        self.state.pre_nudge_confidence = self.state.confidence
+        self.state.last_spirit_self_step = len(self.state.chain)
+        self.state.spirit_self_cooldown = self._spirit_self_cooldown_max
+        logger.info("[META] SPIRIT_SELF.%s — nudges=%s", sub, nudges)
+        return {"primitive": "SPIRIT_SELF", "sub_mode": sub,
+                "nudge_request": {"sub_mode": sub, "nudges": nudges},
+                "confidence": self.state.confidence}
+
+    # ── INTROSPECT Primitive ───────────────────────────────────
+
+    def _prim_introspect(self, sub, sv, nm):
+        """Self-reasoning: observe and model own cognitive state.
+
+        Delegates to SelfReasoningEngine for actual introspection.
+        If no engine attached, returns a minimal self-observation from
+        the 132D state vector and neuromod levels.
+        """
+        self.state.introspect_used = True  # Max 1 per chain
+
+        # Tier 3: maker_alignment queries the Maker-Titan bond state
+        if sub == "maker_alignment":
+            try:
+                from titan_hcl.maker import get_titan_maker
+                _tm = get_titan_maker()
+                if _tm:
+                    alignment = _tm.get_maker_alignment_score()
+                    bond_health = _tm.get_bond_health()
+                    dialogue_summary = _tm.get_dialogue_for_introspect(n=5)
+                    result = {
+                        "primitive": "INTROSPECT", "sub_mode": "maker_alignment",
+                        "alignment_score": round(alignment, 4),
+                        "bond_health": bond_health,
+                        "dialogue_summary": dialogue_summary,
+                        "confidence": min(0.9, 0.3 + alignment * 0.6),
+                        "note": "Maker-Titan bond state via TitanMaker Tier 3",
+                    }
+                    logger.info(
+                        "[META] INTROSPECT.maker_alignment — score=%.3f "
+                        "interactions=%d trajectory=%.3f",
+                        alignment, bond_health.get("interaction_count", 0),
+                        bond_health.get("agreement_trajectory", 0))
+                    return result
+            except Exception as _ma_err:
+                swallow_warn('[META] maker_alignment error', _ma_err,
+                             key="logic.meta_reasoning.maker_alignment_error", throttle=100)
+            return {
+                "primitive": "INTROSPECT", "sub_mode": "maker_alignment",
+                "alignment_score": 0.5, "confidence": 0.2,
+                "note": "TitanMaker not available",
+            }
+
+        # ── D-SPEC-70 v1.15.0 (2026-05-17) SHM-bridge pattern ──
+        # Pre-Phase-C: in-process `sr = self._self_reasoning` → sr.introspect.
+        # Post-D8-3 spirit_worker retirement: SelfReasoningEngine lives in
+        # self_reflection_worker (separate process). _prim_introspect:
+        #   1. Reads pre-warmed inner_self_insight.bin SHM slot for the
+        #      latest insight (cognitive_worker's last-tick request).
+        #   2. Fires a fire-and-forget META_INTROSPECT_REQUEST bus event
+        #      for next tick's result (send_queue.put_nowait per §8.0.ter
+        #      D-SPEC-48; no awaiting Future — preserves G20 hot-path).
+        #   3. Populates META-CGN Producer #13/#14 queues from the cached
+        #      insight (deduped per epoch to avoid drain-side double-emit).
+        #   4. Returns the cached result (or synthetic placeholder on
+        #      cold-start — matches the legacy "fallback" shape; zero
+        #      regression vs broken state).
+        # Closes F-8 fleet-wide.
+
+        ctx = getattr(self, '_introspect_context', {})
+        epoch = int(ctx.get("epoch", 0))
+
+        # Step 1: SHM read (pre-warmed cache).
+        cached = None
+        reader_bank = getattr(self, '_inner_self_insight_reader', None)
+        if reader_bank is not None:
+            try:
+                cached = reader_bank.read_inner_self_insight()
+            except Exception as _read_err:
+                logger.debug(
+                    "[META] inner_self_insight SHM read failed: %s "
+                    "(falling back to cold-start placeholder)", _read_err)
+
+        # Step 2: fire-and-forget next-tick request.
+        # The handler in self_reflection_worker calls sr.introspect with
+        # this payload + writes the result to SHM for cognitive_worker's
+        # next tick. No correlation_id, no Future — pure fire-and-forget
+        # per Maker Q1 greenlight (NEW META_INTROSPECT_REQUEST event).
+        if self._send_queue is not None:
+            try:
+                # Local import to avoid module-import cycle at MetaReasoning
+                # boot (bus.py is heavy; this lazy-load matches the
+                # _send_queue.put pattern at L2567 / L3104).
+                from titan_hcl import bus as _bus
+                _req_payload = {
+                    "sub_mode": sub,
+                    "epoch": epoch,
+                    "neuromods": dict(nm) if nm else {},
+                    "msl_data": ctx.get("msl_data"),
+                    "reasoning_stats": ctx.get("reasoning_stats"),
+                    "language_stats": ctx.get("language_stats"),
+                    "coordinator_data": ctx.get("coordinator_data"),
+                    "state_132d": list(sv[:132]) if sv else [],
+                    "ts": time.time(),
+                }
+                self._send_queue.put_nowait({
+                    "type": _bus.META_INTROSPECT_REQUEST,
+                    "src": "cognitive_worker",
+                    "dst": "self_reflection_worker",
+                    "payload": _req_payload,
+                    "ts": time.time(),
+                })
+            except Exception as _pub_err:
+                # Send queue saturated or worker shutting down — skip
+                # this tick; next tick will retry. Bounded log per
+                # directive_error_visibility.
+                _err_count = getattr(self, '_meta_introspect_pub_err_count', 0) + 1
+                self._meta_introspect_pub_err_count = _err_count
+                if _err_count <= 3 or _err_count % 100 == 0:
+                    logger.warning(
+                        "[META] META_INTROSPECT_REQUEST publish failed "
+                        "(#%d): %s", _err_count, _pub_err)
+
+        # Step 3: handle cold-start (SHM empty) — return synthetic placeholder
+        # matching the legacy fallback shape. The placeholder's confidence=0.3
+        # is preserved to maintain numerical compatibility with downstream
+        # consumers that previously saw the same value when sr was None.
+        if not isinstance(cached, dict) or not cached:
+            sv_arr = np.array(sv[:132], dtype=np.float32) if sv else np.zeros(132, dtype=np.float32)
+            inner_avg = float(np.mean(sv_arr[:65]))
+            outer_avg = float(np.mean(sv_arr[65:])) if len(sv_arr) > 65 else 0.5
+            placeholder = {
+                "primitive": "INTROSPECT", "sub_mode": sub,
+                "inner_avg": round(inner_avg, 4),
+                "outer_avg": round(outer_avg, 4),
+                "neuromods": {k: round(v, 3) for k, v in nm.items()},
+                "confidence": 0.3,
+                "note": "cold_start — awaiting first inner_self_insight write",
+                "cold_start": True,
+            }
+            logger.info(
+                "[META] INTROSPECT.%s (cold_start) — inner=%.3f outer=%.3f "
+                "(awaiting self_reflection_worker SHM publish)",
+                sub, inner_avg, outer_avg)
+            return placeholder
+
+        # Step 4: cache hit — return result + populate META-CGN queues.
+        cached_epoch = int(cached.get("epoch", -1))
+        effective_sub = str(cached.get("effective_sub_mode") or
+                              cached.get("sub_mode") or sub)
+        logger.info(
+            "[META] INTROSPECT.%s (cached effective=%s epoch=%d) — "
+            "conf=%.3f trigger=%s",
+            sub, effective_sub, cached_epoch,
+            float(cached.get("confidence", 0.0)),
+            str(cached.get("mode_trigger", "default")))
+
+        # Producer #13/#14 dedup: enqueue only when SHM epoch advances
+        # past the last consumed epoch. Without this, every _prim_introspect
+        # call between SR worker publishes would re-enqueue the same result
+        # → drainage emits duplicate META-CGN signals → EdgeDetector still
+        # dedupes downstream but the queue churn is wasted.
+        if cached_epoch > self._last_shm_insight_epoch:
+            self._last_shm_insight_epoch = cached_epoch
+            # META-CGN Producer #13: self_reasoning.reflection_depth
+            try:
+                _rd_conf = cached.get("confidence")
+                if _rd_conf is not None:
+                    self._pending_cgn_reflection_events.append({
+                        "sub_mode": effective_sub,
+                        "confidence": float(_rd_conf),
+                    })
+            except Exception as _rd_q_err:
+                logger.warning(
+                    "[META-CGN] Failed to queue reflection_depth event "
+                    "for producer #13 drain: %s (sub_mode=%s) — emission missed",
+                    _rd_q_err, effective_sub)
+            # META-CGN Producer #14: self_reasoning.coherence_gain
+            # Fires only on coherence_check sub-mode (matches pre-fix behavior).
+            try:
+                if effective_sub == "coherence_check":
+                    _cg_chi = cached.get("chi_coh")
+                    if _cg_chi is not None:
+                        self._pending_cgn_coherence_events.append({
+                            "chi_coh": float(_cg_chi),
+                        })
+            except Exception as _cg_q_err:
+                logger.warning(
+                    "[META-CGN] Failed to queue coherence_gain event "
+                    "for producer #14 drain: %s — emission missed", _cg_q_err)
+
+        return cached
 
     # ── M9: EUREKA Detection ────────────────────────────────────
 
@@ -5830,13 +5081,6 @@ class MetaReasoningEngine(PrimitiveHandlersMixin):
                 self._total_wisdom_saved = s.get("total_wisdom_saved", 0)
                 self._total_eurekas = s.get("total_eurekas", 0)
                 self._baseline_confidence = s.get("baseline_confidence", 0.5)
-                # Phase B (§9.2) — restore the Level-B accumulator (don't start over).
-                self._concept_grounded_since_levelb = int(
-                    s.get("concept_grounded_since_levelb", 0) or 0)
-                _pcg = s.get("pending_concept_grounded", [])
-                if isinstance(_pcg, list):
-                    self._pending_concept_grounded = [
-                        p for p in _pcg if isinstance(p, dict) and p.get("concept_id")][-50:]
                 if s.get("strategy_history"):
                     self._strategy_history = np.array(s["strategy_history"], dtype=np.float32)
                 if s.get("ema_state"):

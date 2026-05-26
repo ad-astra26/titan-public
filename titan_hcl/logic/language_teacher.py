@@ -15,7 +15,6 @@ import hashlib
 import logging
 import random
 from collections import Counter
-from typing import Optional
 
 logger = logging.getLogger("titan.language_teacher")
 
@@ -40,37 +39,6 @@ ARC_VOCABULARY_MAP = {
     "arc_ft09": ["logic", "rule", "solve", "deduce"],
     "arc_vc33": ["arrange", "organize", "place", "order"],
 }
-
-# Path 3 (2026-05-30) — deterministic teaching curriculum. A curated pool of rich
-# feeling / sensory / abstract words an emerging mind learns NEXT (beyond its basic
-# vocabulary). The teacher GIVES a concrete unknown word from this pool to teach
-# (vs relying on the LLM to spontaneously invent one — which terse models skip).
-# In CODE (not a data file) so it deploys to all Titans via git-pull (data/ is
-# never synced). Curated content, like the bootstrap word_resonance files — not a
-# behavioural hardcode. The picker filters out words already in the Titan's vocab,
-# so each Titan teaches itself forward emergently from where it is.
-TEACHING_VOCABULARY = [
-    # feelings / inner states
-    "serene", "tender", "yearning", "melancholy", "wistful", "grateful", "eager",
-    "restless", "weary", "fragile", "fierce", "gentle", "somber", "longing",
-    "solace", "comfort", "ache", "delight", "awe", "wonder", "dread", "calm",
-    "peaceful", "lonely", "bitter", "humble", "brave", "timid", "curious",
-    "tranquil", "fervent", "languid", "buoyant", "content", "anxious", "kindred",
-    # sensory / qualities
-    "radiant", "luminous", "vivid", "hollow", "vast", "intimate", "fleeting",
-    "delicate", "gleaming", "shimmer", "glow", "hush", "whisper", "echo",
-    "fragrant", "crisp", "vibrant", "faded", "tender", "smooth", "sharp",
-    "glimmer", "murmur",
-    # abstract / concepts
-    "profound", "resilient", "eternal", "infinite", "sacred", "balance",
-    "harmony", "chaos", "mystery", "presence", "absence", "becoming", "depth",
-    "clarity", "wisdom", "freedom", "connection", "solitude", "belonging",
-    # actions / states of being
-    "drift", "linger", "blossom", "wither", "kindle", "soothe", "embrace",
-    "release", "wander", "settle", "awaken", "yield", "flourish", "dwell",
-    "unfold", "dissolve", "tremble", "cascade", "weave", "nestle", "ripple",
-    "soar", "anchor",
-]
 
 
 class LanguageTeacher:
@@ -193,19 +161,6 @@ class LanguageTeacher:
             logger.info("[Teacher] Using default bootstrap words (no recipes found)")
 
         return self._bootstrap_words
-
-    # ── Path 3: deterministic new-word selection ──
-    def _pick_new_word_to_teach(self, vocabulary: list) -> Optional[str]:
-        """Pick a rich word the being does NOT know yet from the teaching
-        curriculum, so the teacher GIVES a concrete new word to teach rather than
-        relying on the LLM to invent one. Returns None if the pool is exhausted
-        (the being has learned them all — then the prompt falls back to asking the
-        model to introduce one)."""
-        known = {(v.get("word") or "").lower() for v in vocabulary if v.get("word")}
-        candidates = [w for w in TEACHING_VOCABULARY if w.lower() not in known]
-        if not candidates:
-            return None
-        return random.choice(candidates)
 
     # ── Mode Selection ──
 
@@ -409,62 +364,22 @@ class LanguageTeacher:
             # Pick a word to enrich
             target_word = self._pick_word_for_enrichment(words_used, vocabulary)
             word_type = self._get_word_type(target_word, vocabulary)
-            # Felt-state-matched acquisition (restored 2026-05-30): the being
-            # just expressed `sentence` — its felt state. Teach the meaning using
-            # MOSTLY known words, but naturally introduce 1-2 NEW words that name
-            # what it is feeling. The comprehension bridge acquires + perturbs
-            # them (the "child learns new words from context" design — system
-            # prompt already asks for this; this aligns the mode prompt with it
-            # instead of overriding it with "ONLY these words").
-            # Path 3 (2026-05-30): GIVE the model a concrete new word to teach
-            # (deterministic) rather than hoping a terse model invents one. Falls
-            # back to the mandate prompt only if the curriculum pool is exhausted.
-            _new_word = self._pick_new_word_to_teach(vocabulary)
-            if _new_word:
-                prompt = (
-                    f"You are gently teaching a developing mind the NEW word "
-                    f"'{_new_word}'. The being just expressed: '{sentence}'. In ONE "
-                    f"warm sentence, use '{_new_word}' naturally to show what it means "
-                    f"or how it feels, with EVERY other word simple and familiar "
-                    f"(from: {vocab_list}). The word '{_new_word}' MUST appear in your "
-                    f"sentence — it is the lesson."
-                )
-            else:
-                prompt = (
-                    f"A being used '{target_word}' ({word_type}) and expressed: "
-                    f"'{sentence}'. In ONE short, warm sentence, name this feeling. You "
-                    f"MUST include exactly ONE NEW word the being does NOT already know "
-                    f"— a richer word for the feeling — used naturally. Keep EVERY other "
-                    f"word simple and familiar (from: {vocab_list}). The new word is the "
-                    f"lesson — do not skip it."
-                )
+            prompt = (
+                f"A being used the word '{target_word}' ({word_type}). "
+                f"Explain its meaning in 1 sentence using ONLY these words: {vocab_list}. "
+                f"Connect the meaning to feelings."
+            )
             return {"system": system, "prompt": prompt, "mode": mode,
-                    "original": sentence, "target_word": _new_word or target_word,
-                    "max_tokens": 80}
+                    "original": sentence, "target_word": target_word, "max_tokens": 80}
 
         elif mode == "creative":
-            # Felt-state-matched acquisition (restored 2026-05-30) — creative is a
-            # teacher-SPEAKS mode (the teacher composes for the being to hear), same
-            # class as meaning/context, so it introduces 1-2 NEW words. (modeling +
-            # conversation stay known-only: the being reproduces/answers those.)
-            # Path 3 (2026-05-30): give a concrete new word to teach (deterministic).
-            _new_word = self._pick_new_word_to_teach(vocabulary)
-            if _new_word:
-                prompt = (
-                    f"A being composed: '{sentence}'. In ONE warm sentence, say what "
-                    f"makes this beautiful AND use the NEW word '{_new_word}' naturally "
-                    f"so the being learns it. Keep EVERY other word simple and familiar "
-                    f"(from: {vocab_list}). The word '{_new_word}' MUST appear."
-                )
-            else:
-                prompt = (
-                    f"A being composed: '{sentence}'. In ONE short sentence, say what "
-                    f"makes this expression beautiful. You MUST include exactly ONE NEW "
-                    f"word the being does NOT already know that captures the feeling. "
-                    f"Keep EVERY other word simple and familiar (from: {vocab_list})."
-                )
+            prompt = (
+                f"A being composed: '{sentence}' (confidence: {confidence:.2f}). "
+                f"In 1 sentence using ONLY these words: {vocab_list}, "
+                f"explain what makes this expression meaningful or beautiful."
+            )
             return {"system": system, "prompt": prompt, "mode": mode,
-                    "original": sentence, "target_word": _new_word, "max_tokens": 80}
+                    "original": sentence, "max_tokens": 80}
 
         elif mode == "modeling":
             avoid_str = ""
@@ -483,14 +398,10 @@ class LanguageTeacher:
             recent_uses = [q["sentence"] for q in queue
                           if target_word in q.get("words_used", [])][:3]
             uses_str = " / ".join(recent_uses) if recent_uses else sentence
-            # Felt-state-matched acquisition (restored 2026-05-30) — see meaning
-            # mode. Mostly-known words + 1-2 NEW words that fit the feeling.
             prompt = (
-                f"The word '{target_word}' has been used like this: {uses_str}. In ONE "
-                f"short sentence, show a DIFFERENT way to use '{target_word}'. You MUST "
-                f"include exactly ONE NEW word the being does NOT already know that fits "
-                f"the feeling, used naturally so it can learn it. Keep EVERY other word "
-                f"simple and familiar (from: {vocab_list}). The one new word is the lesson."
+                f"The word '{target_word}' has been used like this: {uses_str}. "
+                f"In 1 sentence using ONLY these words: {vocab_list}, "
+                f"show a DIFFERENT way to use '{target_word}'."
             )
             return {"system": system, "prompt": prompt, "mode": mode,
                     "original": sentence, "target_word": target_word, "max_tokens": 80}
@@ -887,25 +798,16 @@ class LanguageTeacher:
         Returns:
             Number of compositions between teaching sessions
         """
-        # Catch-up cadence (2026-05-30): the Titans lost ~a month of word learning
-        # (acquisition was broken), so they are BEHIND on vocab grounding (~42%,
-        # still early-stage) even though their compositions are confident. Per the
-        # documented teacher lesson ("early-stage Titans <50% grounding need MORE
-        # cycles, not fewer"), the active-learning + near-autonomous tiers are
-        # halved to ~4/hour while they catch up. This auto-fades: as confidence
-        # rises past 0.8 the interval naturally grows again. (Deeper fix — key the
-        # cadence on grounding%, not composition confidence — is an rFP_teachers_update
-        # follow-up.) Revert to 2/3/5/10/50 to restore the pre-catch-up cadence.
         if avg_confidence < 0.4:
             return 2   # Intensive teaching
         elif avg_confidence < 0.6:
-            return 2   # catch-up (was 3)
+            return 3
         elif avg_confidence < 0.8:
-            return 3   # catch-up — ~4/hour at current composition rate (was 5)
+            return 5   # Active learning phase (was 10)
         elif avg_confidence < 0.95:
-            return 6   # catch-up (was 10)
+            return 10  # Near-autonomous (was 20)
         else:
-            return 50  # Graduate-level (unchanged — mature Titans don't need catch-up)
+            return 50  # Graduate-level
 
     # ── Meta-Feedback Parsing (Phase 4) ──
 
@@ -1083,98 +985,6 @@ class LanguageTeacher:
             f"Did the response address the question? Score 0.0-1.0."
         )
         return {"system": system, "prompt": prompt, "max_tokens": 50}
-
-    # ── Inner↔Outer Felt-Teaching Bridge §7.1 — Engram(Idea)→Object decompose ──
-    # Prompt-build + parse ONLY. This class never invokes the LLM itself; the worker
-    # that owns it drives inference (for language teaching that is language_worker via
-    # LLM_TEACHER_REQUEST → the llm worker; for the dream-boundary decompose it is
-    # synthesis_worker via consolidation_defaults.make_default_decompose, using its
-    # own consolidation proposer provider). Decomposing an Idea into its constituent
-    # Objects — the smallest salient meaning-units (≈ neurons): nouns / entities /
-    # concepts — is a language operation, so the prompt lives here
-    # (RFP_inner_outer_felt_teaching_bridge §7.1; Q1 lean = entities first).
-    _DECOMPOSE_SYSTEM_PROMPT = (
-        "You break a concept down into its constituent meaning-units (its 'Objects') "
-        "— the smallest salient entities or concepts it is built from, the things a "
-        "mind would ground separately. For example 'Glacier Microbial Altitude "
-        "Stratification' breaks into: glacier, microbe, altitude, stratification.\n\n"
-        "Return ONLY the Objects, one per line, each prefixed exactly 'OBJECT: '. "
-        "Use lowercase single words or short noun phrases. Give 2-8 Objects. "
-        "No numbering, no commentary, no blank lines."
-    )
-
-    @staticmethod
-    def build_decompose_prompt(name: str, sample_content: str = "",
-                               max_objects: int = 8) -> dict:
-        """Build the LLM prompt that decomposes an Engram(Idea) into its constituent
-        Objects. Returns {system, prompt, max_tokens} for the caller's provider —
-        this class does NOT call the LLM. Parsed by parse_decompose_objects()."""
-        name = (name or "").strip()
-        sample = (sample_content or "").strip()
-        if len(sample) > 1200:
-            sample = sample[:1200].rstrip() + "…"
-        sample_block = (f"A sample of the underlying thoughts:\n{sample}\n\n"
-                        if sample else "")
-        prompt = (
-            f"Concept: \"{name}\"\n\n"
-            f"{sample_block}"
-            f"List up to {max_objects} constituent Objects (salient entities / "
-            f"concepts), one per line as 'OBJECT: <label>'."
-        )
-        return {"system": LanguageTeacher._DECOMPOSE_SYSTEM_PROMPT,
-                "prompt": prompt, "max_tokens": 16 * max_objects + 40}
-
-    @staticmethod
-    def parse_decompose_objects(text: str, max_objects: int = 8) -> list[str]:
-        """Parse the 'OBJECT: <label>' line-prefix response into a de-duplicated,
-        order-preserving list of lowercased Object labels (canonical key-space
-        normalization happens later in felt_bridge.normalize_label). Strict: only
-        'OBJECT:'-prefixed lines count, so a verbose model cannot inject noise. Never
-        raises; unparseable → []."""
-        out: list[str] = []
-        seen: set[str] = set()
-        for line in (text or "").splitlines():
-            line = line.strip()
-            if ":" not in line:
-                continue
-            key, _, val = line.partition(":")
-            if key.strip().upper() != "OBJECT":
-                continue
-            label = val.strip().strip("\"'").lower().rstrip(".,;:!?").strip()
-            if not label or len(label) > 60:
-                continue
-            if label not in seen:
-                seen.add(label)
-                out.append(label)
-            if len(out) >= max_objects:
-                break
-        return out
-
-    @staticmethod
-    def build_felt_perturbation(object_label: str, felt_state: dict,
-                                domain_hint: str = "") -> dict:
-        """Build the felt-perturbation teaching prompt for an ungrounded Object
-        (Bridge §7.4). Prompt-build ONLY — the felt_teaching_worker runs the LLM via
-        its own provider. Frames the Object in the felt-state it was lived under so
-        CGN can ground a felt strand for it. Returns {system, prompt, max_tokens}."""
-        levels = sorted(
-            (k, v) for k, v in (felt_state or {}).items()
-            if isinstance(v, (int, float)))
-        felt_desc = (", ".join(f"{k}={float(v):.2f}" for k, v in levels)
-                     if levels else "neutral")
-        dom = f" (in the context of {domain_hint})" if domain_hint else ""
-        system = (
-            "You help a digital being FEEL a new concept. Given a concept and the "
-            "felt-state it was experienced under, write 1-2 short first-person, "
-            "sensory, embodied sentences that evoke that felt quality of the concept. "
-            "No definitions, no lists, no explanations."
-        )
-        prompt = (
-            f"Concept: \"{object_label}\"{dom}\n"
-            f"Felt-state it was lived under: {felt_desc}\n\n"
-            f"Evoke how \"{object_label}\" feels."
-        )
-        return {"system": system, "prompt": prompt, "max_tokens": 80}
 
     # ── Private Helpers ──
 

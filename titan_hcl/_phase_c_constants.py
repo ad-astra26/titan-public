@@ -4,8 +4,8 @@ _phase_c_constants.py — AUTO-GENERATED from titan-docs/specs/SPEC_titan_archit
 DO NOT EDIT BY HAND. Edit the TOML, then run:
     python scripts/generate_phase_c_constants.py
 
-SPEC version: 1.11.5
-Source SHA-256: a2cbbaf951e53a5f13683e6038fb616e1fd88346ec793d57c060ba18b744c0d3
+SPEC version: 1.11.4
+Source SHA-256: 9840e48bbd9b42d92a334b5bd620c7e734db569f22244228918794ecad163dbc
 
 Per SPEC §19 + §2.6: hand-editing this file is a SPEC violation flagged by
 `arch_map phase-c verify`.
@@ -14,8 +14,8 @@ from __future__ import annotations
 from typing import Final
 
 # ── SPEC version metadata ──────────────────────────────────────────────
-SPEC_VERSION: Final[str] = "1.11.5"
-SPEC_SOURCE_SHA256: Final[str] = "a2cbbaf951e53a5f13683e6038fb616e1fd88346ec793d57c060ba18b744c0d3"
+SPEC_VERSION: Final[str] = "1.11.4"
+SPEC_SOURCE_SHA256: Final[str] = "9840e48bbd9b42d92a334b5bd620c7e734db569f22244228918794ecad163dbc"
 
 
 # ── KERNEL ────────────────────────────────────────────────────────────────
@@ -25,8 +25,6 @@ SPEC_SOURCE_SHA256: Final[str] = "a2cbbaf951e53a5f13683e6038fb616e1fd88346ec793d
 KERNEL_BOOT_TIMEOUT_S: Final[float] = 30.0
 # Kernel SIGTERM→SIGKILL grace window
 KERNEL_SHUTDOWN_GRACE_S: Final[float] = 10.0
-# Window the kernel keeps the bus broker ALIVE while the Python L2/L3 peers (titan_hcl orchestrator + titan_hcl_api) drain their 40-module save sequence on shutdown. Longer than KERNEL_SHUTDOWN_GRACE_S (which bounds the fast L0/L1 children) because the orchestrated drain is sequential; bounded BELOW the systemd TimeoutStopSec SIGKILL backstop. Ordering: TimeoutStopSec > KERNEL_PYTHON_DRAIN_GRACE_S > KERNEL_SHUTDOWN_GRACE_S.
-KERNEL_PYTHON_DRAIN_GRACE_S: Final[float] = 60.0
 # L0 persistence atomic-snapshot cadence
 KERNEL_SNAPSHOT_INTERVAL_S: Final[float] = 1.0
 # Circadian clock tick cadence (1 Hz logical) per SPEC §10.H
@@ -141,10 +139,6 @@ SUPERVISION_RESTART_JITTER_PCT: Final[int] = 25
 SUPERVISION_SUSTAINED_UPTIME_RESET_S: Final[float] = 300.0
 # Max wait for kernel ESCALATION_RESPONSE before defaulting to terminate
 SUPERVISION_ESCALATION_TIMEOUT_S: Final[float] = 10.0
-# Max wait for the NEW api to reach state=RUNNING (SHM §11.I.2) before rollback during a kernel zero-downtime api reload
-API_RELOAD_HEALTH_TIMEOUT_S: Final[float] = 30.0
-# Max graceful-drain for the OLD api uvicorn after SIGTERM before SIGKILL during a kernel zero-downtime api reload
-API_RELOAD_DRAIN_TIMEOUT_S: Final[float] = 10.0
 # How often to recheck blocked dependencies in respawn_blocked state
 SUPERVISION_DEPENDENCY_RECHECK_INTERVAL_S: Final[float] = 10.0
 # Time blocked-respawn waits before escalating to kernel for halt decision
@@ -479,8 +473,8 @@ CGN_ENGINE_STATE_MAX_BYTES: Final[int] = 8192
 REASONING_STATE_SCHEMA_VERSION: Final[int] = 1
 # Max bytes for reasoning_state.bin payload. Typical ≈ 800-1500 bytes. Bounded 4KB cap.
 REASONING_STATE_MAX_BYTES: Final[int] = 4096
-# Schema version for meta_reasoning_state.bin slot. v2 (D-SPEC-91, v1.30.0) — additive extension: {total_meta_chains: int, total_introspect_picks: int, total_introspect_executions: int, monoculture_score: float, primitive_distribution: dict[str→float], last_chain_id: int, last_chain_reason: str, last_chain_succeeded: bool, subsystem_signals_status: dict, meta_cgn: dict, schema_version: int, ts: float}. meta_cgn = {status, graduation: {progress, rolled_back_count}, primitives_well_sampled, haov: {by_status: {confirmed}}, updates_applied, ready_to_graduate, primitive_v_summary: dict[str→float], failsafe: {status, last_check_ts, recent_failures}}. failsafe nested under meta_cgn matching MetaCGNConsumer.get_stats() native shape + /v4/meta-cgn/failsafe-status drill path. v1 readers tolerate missing meta_cgn key (defaults to empty dict). Owned by cognitive_worker (MetaReasoningEngine lives there). Reader: api_subprocess StateAccessor.spirit.get_coordinator overlay (meta_reasoning key) feeding /v4/meta-cgn + /v4/meta-cgn/failsafe-status + /v4/meta-cgn/graduation-readiness dashboard endpoints. v3 (RFP_cgn_loop_closure G6, 2026-06-19) — additive: grounded_v_selection_enabled: bool, grounded_v_selection_fires: int, matrix_seed_enabled: bool, matrix_seed_fires: int, diversity: {unique_prims_ema_50chains: float, current_epsilon: float}. Surfaces the §7.B grounded-V Option-β + §5.4 M3 matrix-seed live counters + chain diversity SHM-direct (G18) so /v6/cognition/meta-reasoning carries them (previously only in get_audit_stats(), never copied to the slot → _g_sel_fires unobservable). v2 readers tolerate the missing keys (defaults).
-META_REASONING_STATE_SCHEMA_VERSION: Final[int] = 3
+# Schema version for meta_reasoning_state.bin slot. v2 (D-SPEC-91, v1.30.0) — additive extension: {total_meta_chains: int, total_introspect_picks: int, total_introspect_executions: int, monoculture_score: float, primitive_distribution: dict[str→float], last_chain_id: int, last_chain_reason: str, last_chain_succeeded: bool, subsystem_signals_status: dict, meta_cgn: dict, schema_version: int, ts: float}. meta_cgn = {status, graduation: {progress, rolled_back_count}, primitives_well_sampled, haov: {by_status: {confirmed}}, updates_applied, ready_to_graduate, primitive_v_summary: dict[str→float], failsafe: {status, last_check_ts, recent_failures}}. failsafe nested under meta_cgn matching MetaCGNConsumer.get_stats() native shape + /v4/meta-cgn/failsafe-status drill path. v1 readers tolerate missing meta_cgn key (defaults to empty dict). Owned by cognitive_worker (MetaReasoningEngine lives there). Reader: api_subprocess StateAccessor.spirit.get_coordinator overlay (meta_reasoning key) feeding /v4/meta-cgn + /v4/meta-cgn/failsafe-status + /v4/meta-cgn/graduation-readiness dashboard endpoints.
+META_REASONING_STATE_SCHEMA_VERSION: Final[int] = 2
 # Max bytes for meta_reasoning_state.bin payload. Typical ≈ 1-2KB (subsystem signals + primitive distribution). Bounded 4KB cap.
 META_REASONING_STATE_MAX_BYTES: Final[int] = 4096
 # Schema version for consciousness_age.bin slot — variable msgpack {age_epochs: int, schema_version: int, ts: float}. Owned by cognitive_worker (Consciousness lives in spirit_loop under cognitive_worker per SPEC §1 glossary). G21 single-writer. Reader: api_subprocess + post_dispatch footer (canonical source for Titan's 'main age' — the fast cognitive self-observation tick counter, distinct from unified_spirit_metadata.epoch_count GreatEpoch counter). Per D-SPEC-85 v1.25.0.
@@ -491,12 +485,8 @@ CONSCIOUSNESS_AGE_MAX_BYTES: Final[int] = 256
 META_TEACHER_STATE_SCHEMA_VERSION: Final[int] = 1
 # Max bytes for meta_teacher_state.bin payload. Typical ≈ 600-1500 bytes. Bounded 4KB cap.
 META_TEACHER_STATE_MAX_BYTES: Final[int] = 4096
-# Schema version for experience_stats.bin slot — variable msgpack {total_records: int, undistilled: int, total_wisdom: int, by_domain: dict[str→{count: int, avg_score: float, success_rate: float}], schema_version: int, ts: float}. Owned by cognitive_worker (ExperienceOrchestrator instance; G21 single-writer). Aggregated from the INCREMENTAL action_stats table (running avg/success maintained O(1) in _update_action_stats) + experience_records counts — NEVER a per-read GROUP BY. Reader: api_subprocess StateAccessor.experience + in-proc coord-snapshot build + neuromod_inputs_builder. §3L Phase 15 chunk 15.1 / D-SPEC-PHASE15: retires the frozen ExperienceMemory recompute-on-read path (spirit_worker write loop dropped in D8-3/72f95a6b).
-EXPERIENCE_STATS_SCHEMA_VERSION: Final[int] = 1
-# Max bytes for experience_stats.bin payload. by_domain has ~7-12 domains × ~80 bytes → typically 600-1000 bytes. Bounded 4KB cap.
-EXPERIENCE_STATS_MAX_BYTES: Final[int] = 4096
-# Schema version for guardian_state.bin slot — variable msgpack {modules: dict[str→{state: str, pid: int, rss_mb: float, cpu_delta_s: float, uptime: float, restart_count: int, restarts_in_window: int, last_heartbeat_age: float, layer: str, start_method: str, adopted: bool, adopt_ts: float}], total_modules: int, modules_by_layer: dict[str→list[str]], escalation_count: int, schema_version: int, ts: float}. Owned by guardian_hcl (Python L1 supervisor). Reader: api_subprocess StateAccessor.guardian.get_status + get_modules_by_layer. v2 (D-SPEC-146): + cpu_delta_s per SPEC §1339 (heartbeat-sourced); pid populated from MODULE_HEARTBEAT self-report.
-GUARDIAN_STATE_SCHEMA_VERSION: Final[int] = 2
+# Schema version for guardian_state.bin slot — variable msgpack {modules: dict[str→{state: str, pid: int, rss_mb: float, uptime: float, restart_count: int, restarts_in_window: int, last_heartbeat_age: float, layer: str, start_method: str, adopted: bool, adopt_ts: float}], total_modules: int, modules_by_layer: dict[str→list[str]], escalation_count: int, schema_version: int, ts: float}. Owned by guardian (Python L1 supervisor — `titan_hcl/guardian.py`). Reader: api_subprocess StateAccessor.guardian.get_status + get_modules_by_layer.
+GUARDIAN_STATE_SCHEMA_VERSION: Final[int] = 1
 # Max bytes for guardian_state.bin payload. ~30-40 modules × ~200 bytes each → typically 8-10KB. Bounded 16KB cap accommodates fleet growth.
 GUARDIAN_STATE_MAX_BYTES: Final[int] = 16384
 # Schema version for llm_state.bin slot — variable msgpack {provider: str, model: str, total_completions: int, completions_this_hour: int, avg_latency_ms: float, p99_latency_ms: float, total_input_tokens: int, total_output_tokens: int, last_completion_ts: float, last_error: str, error_rate: float, schema_version: int, ts: float}. Owned by llm_worker (G21 single-writer). Reader: api_subprocess StateAccessor.llm.

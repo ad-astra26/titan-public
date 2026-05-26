@@ -177,7 +177,6 @@ def pack_event_tarball(
     # in-memory path. Owned temp paths (encoder-created vcdiff / tail files)
     # are unlinked AFTER tarball is finalized.
     owned_paths_to_cleanup: list[str] = []
-    size_race_skips = 0   # files skipped by the encode→pack size-race guard
 
     # Helper: stream sha256 from a file-handle WHILE reading exactly N bytes,
     # so we don't read the file twice (once for sha256, once for tar.addfile).
@@ -201,7 +200,7 @@ def pack_event_tarball(
         cctx = zstandard.ZstdCompressor(level=EVENT_TARBALL_ZSTD_LEVEL)
         with open(tmp_path, "wb") as f_out, \
                 cctx.stream_writer(f_out, closefd=False) as zst_writer, \
-                tarfile.open(fileobj=zst_writer, mode="w|") as tar:  # noqa: async-block — backup cascade runs via loop.run_until_complete on a dedicated sequential worker loop — no concurrent coroutines to starve, not the FastAPI loop
+                tarfile.open(fileobj=zst_writer, mode="w|") as tar:
             for spec in file_specs:
                 patch_path = spec.diff_dict.get("patch_path")
                 if patch_path is not None:
@@ -228,30 +227,6 @@ def pack_event_tarball(
                     patch_size = spec.diff_dict.get(
                         "patch_size_bytes", os.path.getsize(patch_path)
                     )
-                    # INSTRUMENT (RFP_backup_redesign_spine, 2026-06-10): guard the
-                    # encode→pack SIZE RACE. `info.size` is the size recorded at
-                    # ENCODE; tar.addfile then reads exactly that many bytes. If the
-                    # artifact shrank since (a hardlinked LIVE binary that mutated in
-                    # place, the owned=False direct-source fallback, or a torn/
-                    # disk-pressured write), copyfileobj hits EOF → OSError
-                    # "unexpected end of data", aborting the WHOLE event (observed on
-                    # T3, every drip tick). Re-stat now; on ANY mismatch NAME the
-                    # culprit (arc_name + recorded vs actual + owned) and SKIP it (the
-                    # next event re-captures it) rather than crash. This stops the
-                    # abort AND captures which source isn't a stable snapshot so the
-                    # structural fix can target it (a stable copy/sqlite-snap is
-                    # immutable → actual == recorded → never skipped here).
-                    actual_size = os.path.getsize(patch_path)
-                    if actual_size != patch_size:
-                        logger.warning(
-                            "[pack_event_tarball] SIZE-RACE %s — patch_path=%s "
-                            "recorded=%d actual=%d delta=%d owned=%s — SKIPPING "
-                            "(re-captured next event)",
-                            spec.arc_name, patch_path, patch_size, actual_size,
-                            actual_size - patch_size,
-                            spec.diff_dict.get("patch_owned"))
-                        size_race_skips += 1
-                        continue
                     member_name = FILES_PREFIX + spec.arc_name
                     info = tarfile.TarInfo(name=member_name)
                     info.size = patch_size
@@ -352,9 +327,8 @@ def pack_event_tarball(
         "file_count": len(files_meta),                # actually packed
         "files_requested": len(file_specs),           # what caller asked for
         "files_skipped_vanished": (
-            len(file_specs) - len(files_meta) - size_race_skips
+            len(file_specs) - len(files_meta)
         ),    # SKIP'd by the patch_path-vanished guard (D-SPEC-123 follow-up)
-        "files_skipped_size_race": size_race_skips,  # SKIP'd by the encode→pack size-race guard
         "packed_arc_names": [m["arc_name"] for m in files_meta],
     }
 
@@ -399,26 +373,13 @@ class UnpackedEvent:
                 pass
             self._temp_decompressed_path = None
 
-    def get_patch_bytes(self, arc_name: str, verify_hash: bool = True) -> bytes:
+    def get_patch_bytes(self, arc_name: str) -> bytes:
         """Return the raw patch_bytes for one file in this event tarball.
 
         Verifies the bytes' sha256 matches `patch_bytes_sha256` recorded
         at pack time. Mismatch raises ValueError — tarball corruption
         between pack and unpack (rare on Arweave but possible with
         gateway-rewriting proxies).
-
-        `verify_hash=False` downgrades a per-file mismatch to a logged WARNING
-        and returns the bytes anyway. This is ONLY safe when the WHOLE tarball
-        has already been authenticated against its on-chain arc
-        (`sha256(tarball)[:32]==arc`, the v=3 memo, INV-MBR-4/12): once the arc
-        matches, every member byte is provably what was committed on-chain, so
-        the per-file `patch_bytes_sha256` is strictly redundant — and for
-        tarballs packed before the 2026-05-31 copy-snapshot fix (commit
-        ed5f4d0c) it can be STALE (a live append-only log grew between the
-        addfile write and the separate verify-hash re-read). The sovereign
-        restore passes verify_hash=False because it verifies the on-chain arc
-        per component before apply; every other (arc-unverified) caller keeps
-        the default strict behaviour.
         """
         meta = next(
             (f for f in self.files if f.get("arc_name") == arc_name), None
@@ -446,100 +407,17 @@ class UnpackedEvent:
         if expected_hash:
             actual = hashlib.sha256(data).hexdigest()
             if actual != expected_hash:
-                msg = (
+                raise ValueError(
                     f"patch_bytes sha256 mismatch for {arc_name!r}: "
                     f"expected {expected_hash}, got {actual} (tarball corruption)"
                 )
-                if verify_hash:
-                    raise ValueError(msg)
-                # arc-verified caller (sovereign restore): the on-chain arc has
-                # already authenticated every byte of this tarball, so the bytes
-                # are genuine; the per-file hash is stale (pre-ed5f4d0c pack race).
-                logger.warning(
-                    "[event_tarball] %s — proceeding: tarball already "
-                    "on-chain-arc-verified; per-file hash is advisory.", msg)
         return data
 
-    def stream_member_to(self, arc_name: str, output_path: str,
-                         verify_hash: bool = True,
-                         chunk_size: int = 1 << 20) -> int:
-        """Stream a tarball member's bytes directly to `output_path` in chunks,
-        hashing on the fly — NEVER materializing the (possibly multi-GB) member
-        in a Python `bytes` object. Returns bytes written.
-
-        This is the memory-bounded sibling of `get_patch_bytes` for FULL-ship
-        files (where the member IS the raw file content — e.g. a 2.2 GB
-        `consciousness.db` baseline). `get_patch_bytes` does `f.read()` on the
-        whole member, which is fine for a rare out-of-band resurrection on a
-        dedicated box but blows the RSS budget when the chained flip-bridge runs
-        `restore_full` INSIDE the live BackupWorker (the 2026-06-09 2.8 GB
-        RSS-kill loop). Peak here is `chunk_size`, independent of file size.
-
-        sha256 is verified against the recorded `patch_bytes_sha256` exactly like
-        `get_patch_bytes` — `verify_hash=False` downgrades a mismatch to a WARNING
-        (only safe when the whole tarball was already on-chain-arc-authenticated;
-        see `get_patch_bytes` docstring)."""
-        meta = next(
-            (f for f in self.files if f.get("arc_name") == arc_name), None
-        )
-        if meta is None:
-            raise KeyError(
-                f"arc_name {arc_name!r} not in event {self.event_id} files index"
-            )
-        member_name = meta["member"]
-        try:
-            member = self._tar.getmember(member_name)
-        except KeyError:
-            raise KeyError(
-                f"tarball member {member_name!r} missing for arc_name "
-                f"{arc_name!r} in event {self.event_id}"
-            )
-        f = self._tar.extractfile(member)
-        if f is None:
-            raise ValueError(
-                f"tarball member {member_name!r} is not a regular file "
-                f"(corrupt tarball?)"
-            )
-        h = hashlib.sha256()
-        written = 0
-        parent = os.path.dirname(output_path) or "."
-        os.makedirs(parent, exist_ok=True)
-        with open(output_path, "wb") as dst:
-            while True:
-                buf = f.read(chunk_size)
-                if not buf:
-                    break
-                dst.write(buf)
-                h.update(buf)
-                written += len(buf)
-        expected_hash = meta.get("patch_bytes_sha256")
-        if expected_hash:
-            actual = h.hexdigest()
-            if actual != expected_hash:
-                msg = (
-                    f"patch_bytes sha256 mismatch for {arc_name!r}: "
-                    f"expected {expected_hash}, got {actual} (tarball corruption)"
-                )
-                if verify_hash:
-                    try:
-                        os.unlink(output_path)
-                    except OSError:
-                        pass
-                    raise ValueError(msg)
-                logger.warning(
-                    "[event_tarball] %s — proceeding: tarball already "
-                    "on-chain-arc-verified; per-file hash is advisory.", msg)
-        return written
-
-    def diff_dict_for(self, arc_name: str, verify_hash: bool = True) -> dict:
+    def diff_dict_for(self, arc_name: str) -> dict:
         """Reconstruct the diff_dict for `arc_name` (metadata + patch_bytes).
 
         Returned dict is suitable for `diff_encoders.apply_diff(baseline, dict,
         output)`. patch_bytes is loaded lazily via get_patch_bytes().
-
-        `verify_hash` is forwarded to get_patch_bytes — see its docstring; pass
-        False ONLY from a caller that has already authenticated the tarball
-        against its on-chain arc.
         """
         meta = next(
             (f for f in self.files if f.get("arc_name") == arc_name), None
@@ -550,7 +428,7 @@ class UnpackedEvent:
             )
         d = {k: v for k, v in meta.items()
              if k not in ("arc_name", "member", "patch_bytes_sha256")}
-        d["patch_bytes"] = self.get_patch_bytes(arc_name, verify_hash=verify_hash)
+        d["patch_bytes"] = self.get_patch_bytes(arc_name)
         return d
 
 

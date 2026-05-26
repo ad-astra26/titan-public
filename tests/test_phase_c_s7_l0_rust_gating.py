@@ -201,15 +201,10 @@ class TestBusClientAttach:
 class TestInProcessSubscriberNames:
     """Phase C C-S7 — the constant must include all names workers target."""
 
-    def test_includes_guardian_for_admin_query(self):
+    def test_includes_guardian_for_module_heartbeat(self):
         from titan_hcl.core.kernel import IN_PROCESS_SUBSCRIBER_NAMES
-        # D-SPEC-151 (2026-06-08): "guardian" KEPT — the plugin's
-        # _guardian_handler_loop consumes the ADMIN QUERY (restart/start/stop/
-        # reload_module, dst="guardian") via this alias (titan_hcl owns
-        # spawn+restart per D-SPEC-146). The MODULE_HEARTBEAT flood was the
-        # Orchestrator separately subscribing "guardian" and never draining
-        # (post-peer-spawn its monitor_tick drain moved to guardian_hcl) — fixed
-        # by Orchestrator(subscribe_guardian=False), NOT by retiring this alias.
+        # MODULE_HEARTBEAT and MODULE_READY are dst="guardian" — the constant
+        # MUST register a client under this name or worker liveness breaks.
         assert "guardian" in IN_PROCESS_SUBSCRIBER_NAMES
 
     def test_includes_titan_HCL_as_canonical_outbound(self):
@@ -427,43 +422,40 @@ class TestKernelSupervisorWiring:
     production AND wire kernel→substrate + kernel→python_main +
     substrate→unified-spirit through the titan-core Supervisor framework."""
 
-    def test_main_rs_peer_spawns_python_plugin(self):
-        """main.rs constructs KernelRunOptions so production boot peer-spawns
-        the Python plugin (Gap A — updated for Phase 11 §11.I.1 peer-spawn).
+    def test_main_rs_flips_spawn_python_to_true(self):
+        """main.rs constructs KernelRunOptions so production boot spawns
+        titan_HCL (Gap A).
 
-        Phase 11 (D-SPEC-141, commit cf3dc86e) replaced the single
-        `spawn_python` flag with the peer-spawn trio: the kernel spawns
-        `titan_hcl` (Orchestrator + start_all + L2/L3 modules), `guardian_hcl`
-        (Supervisor) and `titan_hcl_api` (L3) as siblings. Production must
-        spawn them by default; cross-language integration tests opt out via
-        `TITAN_KERNEL_SKIP_PYTHON=1`, so the flags derive from `!skip_python`.
-        Without this the kernel boots the Rust tree but never spawns the Python
-        orchestrator → Titan brain-dead under l0_rust=true.
+        Production must spawn Python by default. The implementation derives
+        the flag from `!std::env::var("TITAN_KERNEL_SKIP_PYTHON")` so
+        cross-language integration tests can opt out by setting that env
+        var — production never sets it, so production gets spawn_python=true.
 
-        Accepts the literal `true` or the `!skip_python` opt-out form.
+        This test accepts either form:
+          - Literal `spawn_python: true` (simple production-only main.rs)
+          - `spawn_python: !skip_python` (current production main.rs with
+            opt-out env var for integration tests)
         """
         src = _read_source("titan-rust/crates/titan-kernel-rs/src/main.rs")
-        # The orchestrator (titan_hcl) IS the Python plugin that runs Guardian
-        # /L2/L3 + start_all. Accept literal `true` OR the `!skip_python`
-        # opt-out (defaults to true when TITAN_KERNEL_SKIP_PYTHON is unset).
+        # Accept literal `true` OR the `!skip_python` opt-out pattern (which
+        # defaults to true when TITAN_KERNEL_SKIP_PYTHON is unset).
         m_literal = re.search(
-            r'KernelRunOptions\s*\{[^}]*spawn_titan_hcl:\s*true',
+            r'KernelRunOptions\s*\{[^}]*spawn_python:\s*true',
             src,
             re.DOTALL,
         )
         m_optout = re.search(
-            r'KernelRunOptions\s*\{[^}]*spawn_titan_hcl:\s*!\s*skip_python',
+            r'KernelRunOptions\s*\{[^}]*spawn_python:\s*!\s*skip_python',
             src,
             re.DOTALL,
         )
         assert m_literal is not None or m_optout is not None, (
-            "main.rs must peer-spawn the Python plugin in production "
-            "(Phase 11 §11.I.1 / D-SPEC-141 — `spawn_titan_hcl: !skip_python` "
-            "on the production KernelRunOptions). Without it the kernel boots "
-            "the Rust tree but never spawns the Python orchestrator, leaving "
-            "Titan brain-dead under l0_rust=true. Accepted: `spawn_titan_hcl: "
-            "true` OR `spawn_titan_hcl: !skip_python` with "
-            "TITAN_KERNEL_SKIP_PYTHON opt-out."
+            "main.rs must set spawn_python=true on the production "
+            "KernelRunOptions (Phase C C-S7 Gap A — without this the "
+            "kernel boots Rust tree but never spawns the Python plugin, "
+            "leaving Titan brain-dead under l0_rust=true). Accepted "
+            "patterns: `spawn_python: true` OR `spawn_python: !skip_python` "
+            "with TITAN_KERNEL_SKIP_PYTHON env var opt-out."
         )
 
     def test_kernel_supervisor_module_exists(self):
@@ -649,7 +641,7 @@ class TestPythonGuardianSupervisionEmit:
     on restart events + runs escalation handshake on max_restarts."""
 
     def test_module_spec_has_dependencies_field(self):
-        from titan_hcl.guardian_hcl import ModuleSpec
+        from titan_hcl.guardian import ModuleSpec
         from titan_hcl.supervision import Dependency
         # Default empty list (existing modules unaffected — byte-identical).
         spec = ModuleSpec(name="x", entry_fn=lambda *a, **k: None)
@@ -663,7 +655,7 @@ class TestPythonGuardianSupervisionEmit:
         assert isinstance(spec_with_deps.dependencies, list)
 
     def test_module_info_has_reason_buffer(self):
-        from titan_hcl.guardian_hcl import ModuleInfo, ModuleSpec
+        from titan_hcl.guardian import ModuleInfo, ModuleSpec
         spec = ModuleSpec(name="x", entry_fn=lambda *a, **k: None)
         info = ModuleInfo(spec=spec)
         # reason_buffer is a deque with maxlen 16 (SPEC §11.B step 3).
@@ -673,8 +665,7 @@ class TestPythonGuardianSupervisionEmit:
         assert info.last_escalation_id is None
 
     def test_guardian_imports_supervision_messages(self):
-        # Phase 11 split (§11.I): guardian.py → orchestrator/core.py.
-        src = _read_source("titan_hcl/orchestrator/core.py")
+        src = _read_source("titan_hcl/guardian.py")
         # All 6 SUPERVISION_* constants imported from .bus
         for const_name in (
             "SUPERVISION_CHILD_DOWN",
@@ -685,13 +676,12 @@ class TestPythonGuardianSupervisionEmit:
             "SUPERVISION_ESCALATION",
         ):
             assert const_name in src, (
-                f"orchestrator/core.py must import {const_name} for "
-                "cross-language SUPERVISION emit (SPEC §11.G.4 + §11.G.6)"
+                f"guardian.py must import {const_name} for cross-language "
+                "SUPERVISION emit (SPEC §11.G.4 + §11.G.6)"
             )
 
     def test_guardian_restart_emits_child_down_and_restarted(self):
-        # Phase 11 split (§11.I): guardian.py → orchestrator/core.py.
-        src = _read_source("titan_hcl/orchestrator/core.py")
+        src = _read_source("titan_hcl/guardian.py")
         # restart() must publish SUPERVISION_CHILD_DOWN before stop + start
         # AND SUPERVISION_CHILD_RESTARTED after successful start.
         # Pattern: both message types appear inside restart() body.
@@ -712,10 +702,7 @@ class TestPythonGuardianSupervisionEmit:
         )
 
     def test_guardian_handles_escalation_per_spec(self):
-        # Post Phase 11 split (§11.I): escalation handling lives in the
-        # titan_hcl orchestrator (guardian.py was split into orchestrator/ +
-        # supervisor/).
-        src = _read_source("titan_hcl/orchestrator/core.py")
+        src = _read_source("titan_hcl/guardian.py")
         # _handle_escalation must use kernel_default_decision (in-process)
         # + emit SUPERVISION_ESCALATION + handle all 3 EscalationDecision
         # variants per SPEC §11.B.1.
@@ -730,19 +717,10 @@ class TestPythonGuardianSupervisionEmit:
         assert "kernel_default_decision" in body
         assert "EscalationDecision.CONTINUE" in body
         assert "EscalationDecision.TERMINATE" in body
-        # Phase 11 (§11.I): the orchestrator must NOT self-terminate on a
-        # module escalation — only the kernel (L0) may recycle the orchestrator
-        # peer. A TERMINATE decision disables the offending module locally and
-        # relies on the emitted SUPERVISION_ESCALATION to signal the kernel.
-        assert "os._exit(64)" not in body, (
-            "Orchestrator must NOT os._exit(64) on a module escalation — that "
-            "would kill all sibling modules. Only the kernel may recycle the "
-            "orchestrator (SPEC §11.I role split supersedes §11.B.1 step 6b "
-            "self-terminate for the Python orchestrator)."
-        )
-        assert "ModuleState.DISABLED" in body, (
-            "TERMINATE decision must disable the offending module locally "
-            "instead of terminating the orchestrator process."
+        # Must call os._exit(64) on Terminate per SPEC §11.B.1 step 6b.
+        assert "os._exit(64)" in body, (
+            "Terminate decision must exit Python plugin with code 64 "
+            "(SPEC §11.B.1 step 6b + §15 escalation range)"
         )
 
 

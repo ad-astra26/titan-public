@@ -28,23 +28,14 @@ from __future__ import annotations
 import logging
 import os
 import time
-from collections import OrderedDict, deque
+from collections import OrderedDict
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional
 
 import numpy as np
-import msgpack
 from titan_hcl.utils.silent_swallow import swallow_warn
 
 logger = logging.getLogger(__name__)
-
-# INV-LOOP-7 (RFP_cgn_loop_closure §7.D): the verified-causal prior. A confirmed
-# HAOV action-rule nudges the learned policy's action choice by at most
-# _HAOV_PRIOR_CAP·confidence (never an override — the policy always dominates),
-# and an applied nudge emits CGN_HAOV_RULE_APPLIED → used_for_action. The emit is
-# throttled per consumer to bound bus + cgn-side SHM-write load.
-_HAOV_PRIOR_CAP = 0.2
-_HAOV_EMIT_MIN_INTERVAL_S = 1.0
 
 
 @dataclass
@@ -157,18 +148,6 @@ def _np_multinomial(probs: np.ndarray) -> int:
 # 5s rate window.
 _PEER_CROSS_INSIGHT_RATE_STATE: Dict[str, float] = {}
 
-# Per-consumer running reward window for the emergent surprise gate (see
-# emit_chain_outcome_insight). Replaces the old fixed |reward-0.5|>0.3 gate,
-# which was mismatched to Titan's reward regime (rewards cluster well inside
-# [0.2, 0.8]) and muted the peer cross-insight channel fleet-wide. The bar is
-# RELATIVE to each consumer's own experience (k running std-devs) — no fixed
-# reward constant (RFP emergence-over-determinism rule).
-_PEER_REWARD_HIST: Dict[str, "deque"] = {}
-_PEER_REWARD_WINDOW = 64      # rolling outcomes per consumer
-_PEER_REWARD_MIN_N = 8        # warm-up: build a baseline before gating
-_PEER_REWARD_SIGMA_K = 1.0    # emit when |reward - mean| >= k·std (1σ surprise)
-_PEER_REWARD_STD_FLOOR = 0.05  # guards a degenerate (~0) std early on
-
 
 def emit_chain_outcome_insight(send_queue, src_module: str,
                                 consumer_name: str,
@@ -183,34 +162,18 @@ def emit_chain_outcome_insight(send_queue, src_module: str,
     CGNConsumerClient.emit_cross_insight method.
 
       - 5-second rate gate per `consumer_name`
-      - Informative-only: reward surprises THIS consumer's own running baseline
-        (|reward - running_mean| >= k·running_std) — emergent/relative, no fixed
-        reward constant (replaces the old |reward-0.5|>0.3, which the agent's
-        reward regime rarely crossed → channel muted fleet-wide).
+      - Informative-only: |reward - 0.5| > 0.3
 
     Returns True if emitted.
     """
     if send_queue is None:
         return False
     now = time.time()
-    # Emergent reward-surprise gate. Accumulate EVERY outcome (independent of the
-    # rate gate, so the baseline reflects true experience), then emit only when
-    # this outcome deviates from the consumer's running mean by >= k running σ.
-    # Warm-up (< _PEER_REWARD_MIN_N) builds the baseline without emitting.
-    _r = float(terminal_reward)
-    _hist = _PEER_REWARD_HIST.setdefault(
-        consumer_name, deque(maxlen=_PEER_REWARD_WINDOW))
-    _informative = False
-    if len(_hist) >= _PEER_REWARD_MIN_N:
-        _mean = sum(_hist) / len(_hist)
-        _std = float(np.std(_hist)) or _PEER_REWARD_STD_FLOOR
-        _informative = abs(_r - _mean) >= _PEER_REWARD_SIGMA_K * _std
-    _hist.append(_r)   # update baseline AFTER the decision
     last = _PEER_CROSS_INSIGHT_RATE_STATE.get(consumer_name, 0.0)
     if now - last < 5.0:
         return False
     try:
-        if not _informative:
+        if abs(float(terminal_reward) - 0.5) <= 0.3:
             return False
         send_queue.put_nowait({
             "type": "CGN_CROSS_INSIGHT",
@@ -273,12 +236,6 @@ class CGNConsumerClient:
         self._action_net = NumpyActionNet()
         self._action_names: List[str] = []
         self._config_loaded = False
-
-        # INV-LOOP-7 — this consumer's own verified action-rules, delivered in
-        # the SHM weights `extra` blob by cgn_worker and refreshed on reload.
-        # Each entry: (action_idx, confidence, predicted_magnitude, rule_name).
-        self._verified_action_rules: List[tuple] = []
-        self._last_haov_emit_ts: float = 0.0
 
         # SHM reader — torch-free (just mmap'd bytes + numpy).
         # Microkernel v2 §A.2 part 2 (S4): pass titan_id + config so the
@@ -374,87 +331,11 @@ class CGNConsumerClient:
                         n = self._action_net.action_dims
                         self._action_names = [f"action_{i}" for i in range(n)]
                     self._config_loaded = True
-                # INV-LOOP-7 — refresh this consumer's verified action-rules
-                # from the same SHM read (the `extra` blob).
-                self._parse_verified_action_rules(result.get("extra"))
                 return True
         except Exception as e:
             swallow_warn(f'[CGNClient:{self._name}] SHM load failed', e,
                          key="logic.cgn_consumer_client.shm_load_failed", throttle=100)
         return False
-
-    def _parse_verified_action_rules(self, extra: Optional[bytes]) -> None:
-        """INV-LOOP-7 — decode this consumer's verified action-rules from the
-        SHM `extra` blob (msgpack {consumer: [[action_idx, conf, mag, rule]]}).
-        cgn_worker only includes action-bearing rules with confidence > 0.5;
-        we keep our own slice. Failures degrade to no prior (never raises)."""
-        if not extra:
-            self._verified_action_rules = []
-            return
-        try:
-            allrules = msgpack.unpackb(extra, raw=False)
-            mine = (allrules.get(self._name) or []) if isinstance(allrules, dict) else []
-            self._verified_action_rules = [
-                (int(r[0]), float(r[1]), float(r[2]), str(r[3]))
-                for r in mine
-                if isinstance(r, (list, tuple)) and len(r) >= 4
-            ]
-        except Exception as e:
-            self._verified_action_rules = []
-            swallow_warn(f'[CGNClient:{self._name}] verified-rule parse failed', e,
-                         key="logic.cgn_consumer_client.verified_rule_parse_failed",
-                         throttle=100)
-
-    def _apply_verified_prior(self, probs: "np.ndarray") -> tuple:
-        """INV-LOOP-7 — bounded verified-causal prior on the learned policy.
-
-        Adds at most _HAOV_PRIOR_CAP·confidence to each rule-endorsed action's
-        softmax probability, then re-argmaxes. The boost is bounded so the
-        learned policy always dominates (anti-collapse). Returns
-        (chosen_index, endorsing_rule_or_None) where the rule is
-        (rule_name, confidence) iff the FINAL chosen action is rule-endorsed.
-        """
-        if not self._verified_action_rules:
-            return int(np.argmax(probs)), None
-        boosted = probs.astype(np.float64, copy=True)
-        n = boosted.shape[0]
-        best_for_action: Dict[int, tuple] = {}
-        for (a_idx, conf, mag, rname) in self._verified_action_rules:
-            if 0 <= a_idx < n:
-                boosted[a_idx] += min(_HAOV_PRIOR_CAP, _HAOV_PRIOR_CAP * conf)
-                # keep the highest-confidence rule per action for attribution
-                prev = best_for_action.get(a_idx)
-                if prev is None or conf > prev[1]:
-                    best_for_action[a_idx] = (rname, conf)
-        chosen = int(np.argmax(boosted))
-        return chosen, best_for_action.get(chosen)
-
-    def _emit_haov_applied(self, rule_name: str) -> None:
-        """INV-LOOP-7 — credit the verified rule's source consumer (self) so
-        cgn_worker bumps used_for_action. Throttled per consumer."""
-        if self._send_queue is None:
-            return
-        now = time.time()
-        if now - self._last_haov_emit_ts < _HAOV_EMIT_MIN_INTERVAL_S:
-            return
-        try:
-            self._send_queue.put_nowait({
-                "type": "CGN_HAOV_RULE_APPLIED",
-                "src": self._module_name,
-                "dst": "cgn",
-                "ts": now,
-                "payload": {
-                    "source_consumer": self._name,
-                    "applying_consumer": self._name,
-                    "rule": rule_name,
-                    "count": 1,
-                },
-            })
-            self._last_haov_emit_ts = now
-        except Exception as e:
-            swallow_warn(f'[CGNClient:{self._name}] HAOV-applied emit failed', e,
-                         key="logic.cgn_consumer_client.haov_applied_emit_failed",
-                         throttle=100)
 
     def _check_and_reload(self):
         """Check /dev/shm version, reload if new. Very cheap (<0.1ms)."""
@@ -561,9 +442,20 @@ class CGNConsumerClient:
         self._check_and_reload()
 
         try:
-            # Build concept features from user-provided features (shared with
-            # record_experience so inference state == training state, §7.D-A2)
-            concept_f = self._concept_features_from(features)
+            # Build concept features from user-provided features
+            cf = features or {}
+            concept_f = {
+                "concept_id": cf.get("user_id", "inference"),
+                "confidence": cf.get("familiarity", 0.0),
+                "encounter_count": cf.get("interaction_count", 0),
+                "production_count": cf.get("mention_count", 0),
+                "age_epochs": cf.get("relationship_age_epochs", 0),
+                "cross_modal_conf": max(0.0, min(1.0,
+                    (cf.get("social_valence", 0.0) + 1.0) / 2.0)),
+                "embedding": np.array(
+                    cf.get("social_felt_tensor", [0.5] * 130),
+                    dtype=np.float32),
+            }
 
             state_vec = self._build_state_vector(concept_f, sensory_ctx)
             state_input = state_vec.reshape(1, -1)  # (1, 30)
@@ -572,10 +464,7 @@ class CGNConsumerClient:
 
             temperature = 0.5
             probs = _np_softmax(action_logits, temperature).squeeze(0)
-            # INV-LOOP-7 — apply the bounded verified-causal prior; the learned
-            # policy (probs) stays the q_values/confidence source of truth, the
-            # prior only (bounded) nudges which action is chosen.
-            best_idx, endorsing = self._apply_verified_prior(probs)
+            best_idx = int(np.argmax(probs))
             best_name = (self._action_names[best_idx]
                          if best_idx < len(self._action_names)
                          else f"action_{best_idx}")
@@ -586,15 +475,11 @@ class CGNConsumerClient:
                 for i in range(min(len(self._action_names), probs.shape[0]))
             }
 
-            if endorsing is not None:
-                self._emit_haov_applied(endorsing[0])
-
             return {
                 "action_name": best_name,
                 "action_index": best_idx,
                 "confidence": round(confidence, 4),
                 "q_values": q_values,
-                "haov_applied": (endorsing[0] if endorsing is not None else None),
             }
         except Exception as e:
             swallow_warn(f'[CGNClient:{self._name}] infer_action() failed', e,
@@ -657,99 +542,6 @@ class CGNConsumerClient:
         except Exception as e:
             swallow_warn(f'[CGNClient:{self._name}] record_outcome failed', e,
                          key="logic.cgn_consumer_client.record_outcome_failed", throttle=100)
-
-    def _concept_features_from(self, features: dict) -> dict:
-        """Single source of truth for the concept-feature dict that feeds
-        _build_state_vector — shared by infer_action (inference) and
-        record_experience (training) so the IQL state is IDENTICAL on both
-        sides (§7.D-A2; divergence would mistrain the learner)."""
-        cf = features or {}
-        return {
-            "concept_id": cf.get("user_id", "inference"),
-            "confidence": cf.get("familiarity", 0.0),
-            "encounter_count": cf.get("interaction_count", 0),
-            "production_count": cf.get("mention_count", 0),
-            "age_epochs": cf.get("relationship_age_epochs", 0),
-            "cross_modal_conf": max(0.0, min(1.0,
-                (cf.get("social_valence", 0.0) + 1.0) / 2.0)),
-            "embedding": np.array(
-                cf.get("social_felt_tensor", [0.5] * 130),
-                dtype=np.float32),
-        }
-
-    def record_experience(self, sensory_ctx: dict, features: dict,
-                          action: int, reward: float,
-                          concept_id: str = None) -> None:
-        """§7.D-A2: record a COMPLETE (state, action, reward) IQL transition,
-        with the state built from the SAME (sensory_ctx, features) that
-        infer_action used — so the learner's training state matches the
-        inference state exactly. Emits type="experience" → cgn_worker
-        record_experience self-matches single-shot (no two-phase never-match).
-        For consumers that infer_action a decision then learn its outcome
-        (e.g. social: perception → engage action → post-success reward)."""
-        if self._send_queue is None:
-            return
-        try:
-            concept_f = self._concept_features_from(features)
-            state_vec = self._build_state_vector(concept_f, sensory_ctx)
-            _cid = concept_id or (features or {}).get("user_id", "experience")
-            self.send_transition({
-                "type": "experience",
-                "consumer": self._name,
-                "concept_id": _cid,
-                "state": state_vec.tolist(),
-                "action": int(action),
-                "action_params": [0.0, 0.0, 0.0, 0.0],
-                "reward": float(reward),
-            })
-        except Exception as e:
-            swallow_warn(f'[CGNClient:{self._name}] record_experience failed', e,
-                         key="logic.cgn_consumer_client.record_experience_failed",
-                         throttle=100)
-
-    def record_felt_experience(self, *, concept_id: str, neuromods: dict,
-                               reward: float, action: int = 0,
-                               encounter_type: str = "teaching",
-                               outcome_context: dict = None,
-                               metadata: dict = None) -> None:
-        """Propose-only value-net contribution from a felt/affective consumer
-        (INV-Syn-ENG-4). For consumers whose signal IS the felt state (e.g.
-        felt_teaching): builds the 30D state from `neuromods` (the [0:5] slots) +
-        `reward` as concept confidence ([20]) + `encounter_type` ([29]), then
-        sends ONE complete "experience" transition that CARRIES `outcome_context`.
-
-        Unlike record_experience (which builds the state from social/relationship
-        `features`), the felt signal itself is the state — and crucially the
-        transition carries outcome_context, so cgn.record_experience →
-        record_outcome runs the FULL path AND the central per-concept felt-centroid
-        materialization (cgn.py reads outcome_context["felt_state"]); a bare
-        record_outcome is a no-op for a consumer that never ground()s.
-
-        Still propose-only: it never writes a grounding / emits CGN_CONCEPT_GROUNDED
-        — CGN's value_net + cross-consumer maturity own the grounding decision."""
-        if self._send_queue is None:
-            return
-        try:
-            state = self._build_state_vector(
-                {"confidence": float(reward)},
-                {"neuromods": neuromods or {}, "encounter_type": encounter_type})
-            self.send_transition({
-                "type": "experience",
-                "consumer": self._name,
-                "concept_id": concept_id,
-                "state": state.tolist(),
-                "action": int(action),
-                "action_params": [0.0, 0.0, 0.0, 0.0],
-                "reward": float(reward),
-                "timestamp": time.time(),
-                "metadata": metadata or {},
-                "outcome_context": outcome_context or {},
-            })
-        except Exception as e:
-            swallow_warn(
-                f'[CGNClient:{self._name}] record_felt_experience failed', e,
-                key="logic.cgn_consumer_client.record_felt_experience_failed",
-                throttle=100)
 
     # ── State vector building (copied from cgn.py _build_state_vector) ──
 

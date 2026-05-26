@@ -16,44 +16,11 @@ import json
 import logging
 import math
 import sqlite3
-import struct
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 from titan_hcl.utils.silent_swallow import swallow_warn
-from titan_hcl.params import get_params
-
-
-# ── SPEC §11.H.1.bis — consciousness.db row-vector BLOB f32-LE encoding ──
-# epochs.{state_vector,drift_vector,trajectory_vector} are stored as
-# little-endian IEEE-754 single-precision (f32), N×4 bytes, no header — an
-# ~84% size reduction vs the legacy TEXT-JSON encoding (T1 4.75G→0.74G).
-# Canonical column NAMES are unchanged (no `_f32` suffix) so the writer never
-# hits "no such column" (the bug that rolled back the 2026-05-26 attempt).
-# `unpack_vector` is a PERMANENT dual-read (BLOB new / TEXT-JSON legacy) so a
-# DB with mixed rows — or a pre-migration rollback — reads cleanly with no
-# lockstep requirement. Canonical refs: SPEC §11.H.1.bis, §G3 (130D layout).
-def pack_vector(vec) -> bytes:
-    """Pack a float vector → little-endian f32 BLOB (SPEC §11.H.1.bis)."""
-    vals = [float(x) for x in vec]
-    return struct.pack(f"<{len(vals)}f", *vals)
-
-
-def unpack_vector(raw) -> List[float]:
-    """Vector column → List[float]. Dual-read: BLOB f32-LE (new) OR TEXT-JSON
-    (legacy / rollback). Tolerant of None/empty + already-decoded lists."""
-    if raw is None:
-        return []
-    if isinstance(raw, (bytes, bytearray)):
-        if len(raw) % 4 != 0:
-            raise ValueError(
-                f"consciousness vector BLOB len {len(raw)} not a multiple of 4 "
-                "(corrupt f32 pack — SPEC §11.H.1.bis)")
-        return list(struct.unpack(f"<{len(raw) // 4}f", raw))
-    if isinstance(raw, str):
-        return json.loads(raw)
-    return list(raw)  # already a list/tuple (defensive)
 
 logger = logging.getLogger("consciousness")
 
@@ -65,7 +32,7 @@ STATE_DIMS = [
     "energy",            # 1: life force from SOL balance (0-1, log-scaled)
     "memory_pressure",   # 2: mempool_size / (mempool_size + persistent) (0-1)
     "social_entropy",    # 3: unique_users / max(total_interactions, 1) (0-1)
-    "sovereignty",       # 4: the ONE sovereignty score S = 0.7E+0.3V (0-1)
+    "sovereignty",       # 4: gatekeeper sovereignty score (0-1)
     "learning_velocity", # 5: metabolism learning velocity (0-1)
     "social_density",    # 6: metabolism social density (0-1)
     "curvature",         # 7: self-referential — journey curvature from previous epoch
@@ -240,7 +207,7 @@ class ConsciousnessDB:
                 from titan_hcl.persistence.writer_client import (
                     get_client,
                 )
-                cfg = IMWConfig.from_titan_config_section("persistence.consciousness")
+                cfg = IMWConfig.from_titan_config_section("persistence_consciousness")
                 if cfg.enabled and cfg.mode != "disabled":
                     if cfg.db_path:
                         try:
@@ -267,28 +234,10 @@ class ConsciousnessDB:
                 self._writer = None
 
     def _route_write(self, sql: str, params, *, table: str) -> None:
-        """Route a write through the writer daemon if available, else direct.
-
-        §11.H — a critical-data write MUST be durable or LOUDLY surfaced, never
-        silently dropped. `writer_client.write()` returns a WriteResult and does
-        NOT raise on failure (ok=False means the write was not even journaled —
-        truly lost). The prior code discarded that result → silent data loss on
-        any writer-daemon outage (AUDIT §C: corrective_events_persistence +
-        journey_persistence both NOT_READY via this single discard). Fix: check
-        `.ok`; on failure log ERROR (directive_error_visibility) and fall back
-        to a direct durable write so the Trinity corrective/journey event
-        survives a transient daemon outage. No double-write risk: an ok=False
-        result means nothing was journaled, so there is no later replay.
-        """
+        """Route a write through the writer daemon if available, else direct."""
         if self._writer is not None:
-            result = self._writer.write(sql, params, table=table)
-            if result is None or result.ok:
-                return
-            logger.error(
-                "[ConsciousnessDB] writer.write FAILED (table=%s via=%s): %s — "
-                "falling back to a direct durable write to avoid data loss",
-                table, getattr(result, "via", "?"), result.error)
-            # fall through to the direct durable write below
+            self._writer.write(sql, params, table=table)
+            return
         self._conn.execute(sql, params)
         self._conn.commit()
 
@@ -298,9 +247,9 @@ class ConsciousnessDB:
                 epoch_id      INTEGER PRIMARY KEY,
                 timestamp     REAL NOT NULL,
                 block_hash    TEXT NOT NULL DEFAULT '',
-                state_vector  BLOB NOT NULL,
-                drift_vector  BLOB NOT NULL,
-                trajectory_vector BLOB NOT NULL,
+                state_vector  TEXT NOT NULL,
+                drift_vector  TEXT NOT NULL,
+                trajectory_vector TEXT NOT NULL,
                 journey_x     REAL NOT NULL,
                 journey_y     REAL NOT NULL,
                 journey_z     REAL NOT NULL,
@@ -593,8 +542,8 @@ class ConsciousnessDB:
                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (
                 rec.epoch_id, rec.timestamp, rec.block_hash,
-                pack_vector(rec.state_vector), pack_vector(rec.drift_vector),
-                pack_vector(rec.trajectory_vector),
+                json.dumps(rec.state_vector), json.dumps(rec.drift_vector),
+                json.dumps(rec.trajectory_vector),
                 rec.journey_point[0], rec.journey_point[1], rec.journey_point[2],
                 rec.curvature, rec.density, rec.distillation, rec.anchored_tx,
             ),
@@ -613,8 +562,8 @@ class ConsciousnessDB:
         for r in reversed(rows):  # chronological order
             results.append(EpochRecord(
                 epoch_id=r[0], timestamp=r[1], block_hash=r[2],
-                state_vector=unpack_vector(r[3]), drift_vector=unpack_vector(r[4]),
-                trajectory_vector=unpack_vector(r[5]),
+                state_vector=json.loads(r[3]), drift_vector=json.loads(r[4]),
+                trajectory_vector=json.loads(r[5]),
                 journey_point=(r[6], r[7], r[8]),
                 curvature=r[9], density=r[10],
                 distillation=r[11], anchored_tx=r[12],
@@ -635,34 +584,6 @@ class ConsciousnessDB:
             (n,),
         ).fetchall()
         return [(r[0], r[1], r[2]) for r in rows]
-
-    def prune_epochs(self, keep_rows: int = 50_000) -> None:
-        """Retention (2026-06-18): bound the `epochs` log — the epoch tick fires
-        ~every 10s, accumulating 1.23M rows (the bulk of a 2.7GB consciousness.db on
-        T1). KEEP the meaningful ones forever — anchored epochs (`anchored_tx != ''`,
-        Solana-committed) and high-curvature epochs (`curvature > 3.0`, the dashboard's
-        significant set) — plus the most-recent `keep_rows` (covers get_recent_epochs /
-        get_recent_journey_points, both windowed; the full-history get_all_journey_points
-        is dead — only get_recent_journey_points is called). DELETE only the routine
-        bulk, writer-routed, NO VACUUM (T3 2026-04-21 lesson)."""
-        self._route_write(
-            "DELETE FROM epochs "
-            "WHERE epoch_id <= (SELECT MAX(epoch_id) FROM epochs) - ? "
-            "AND (anchored_tx IS NULL OR anchored_tx = '') AND curvature <= 3.0",
-            (int(keep_rows),),
-            table="epochs",
-        )
-
-    def prune_journey_gifts(self, keep_rows: int = 50_000) -> None:
-        """Retention (2026-06-18): bound `trinity_journey_gifts` (676k rows on T1).
-        Read only via get_journey_gifts (ORDER BY gift_id DESC LIMIT) — a recent window
-        — so keeping the most-recent `keep_rows` is safe. Writer-routed, NO VACUUM."""
-        self._route_write(
-            "DELETE FROM trinity_journey_gifts "
-            "WHERE gift_id <= (SELECT MAX(gift_id) FROM trinity_journey_gifts) - ?",
-            (int(keep_rows),),
-            table="trinity_journey_gifts",
-        )
 
     def close(self):
         try:
@@ -690,6 +611,7 @@ class ConsciousnessLoop:
         metabolism,
         mood_engine,
         social_graph,
+        gatekeeper,
         network,
         ollama_cloud=None,
         db_path: str = "./data/consciousness.db",
@@ -700,6 +622,7 @@ class ConsciousnessLoop:
         self.metabolism = metabolism
         self.mood_engine = mood_engine
         self.social_graph = social_graph
+        self.gatekeeper = gatekeeper
         self.network = network
         self._ollama_cloud = ollama_cloud
         self._bus = bus  # rFP #2 Phase 3: for TITAN_SELF_STATE emission
@@ -720,7 +643,7 @@ class ConsciousnessLoop:
         # element-wise mean is the "distilled qualitative topology" component
         # of TITAN_SELF. Buffer cleared after each epoch emission.
         from collections import deque
-        _ts_cfg = get_params("titan_self") if isinstance(cfg, dict) else {}
+        _ts_cfg = cfg.get("titan_self", {}) if isinstance(cfg, dict) else {}
         _topo_buf_max = int(_ts_cfg.get("topology_buffer_max", 500))
         self._topology_buffer: "deque[list[float]]" = deque(maxlen=_topo_buf_max)
         self._titan_self_weights = {
@@ -775,15 +698,10 @@ class ConsciousnessLoop:
         except Exception:
             sv[3] = 0.0
 
-        # [4] Sovereignty — the ONE S = 0.7E+0.3V (already in [0,1]), rolling,
-        # read from the synthesis metrics snapshot (G18 file read, no recompute /
-        # no RPC). Re-pointed off the retired gatekeeper sovereignty_score
-        # (RFP_synthesis_decision_authority P1; the gatekeeper/offline-RL is gone).
+        # [4] Sovereignty (0-100 from gatekeeper, normalize to 0-1)
         try:
-            from titan_hcl.synthesis.sovereignty_readout import (
-                read_rolling_sovereignty,
-            )
-            sv[4] = float(read_rolling_sovereignty().get("s", 0.0))
+            sov = getattr(self.gatekeeper, "sovereignty_score", 0.0) if self.gatekeeper else 0.0
+            sv[4] = sov / 100.0
         except Exception:
             sv[4] = 0.0
 
@@ -997,10 +915,9 @@ class ConsciousnessLoop:
             if self._bus is not None:
                 try:
                     from titan_hcl.bus import make_msg, TITAN_SELF_STATE
-                    # INTENTIONAL_BROADCAST: the 162D filter_down V5 training is
-                    # owned by the Rust trinity daemons (trinity_value_net.rs) under
-                    # l0_rust_enabled; broadcast retained for future kin-protocol
-                    # "I AM" emission + external dashboards
+                    # INTENTIONAL_BROADCAST: rFP #2 Phase 4 consumes the 162D inline
+                    # (spirit_loop._post_epoch_v5_filter_down); broadcast retained for
+                    # future kin-protocol "I AM" emission + external dashboards
                     # (DEFERRED: TITAN_SELF_STATE-CONSUMER-DECISION — Option C).
                     self._bus.publish(make_msg(
                         TITAN_SELF_STATE, "consciousness", "broadcast",

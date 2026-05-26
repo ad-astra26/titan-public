@@ -75,10 +75,6 @@ PING_INTERVAL_S = 5.0
 PING_TIMEOUT_S = 15.0           # 3 missed pings → escalate to PID check (NOT instant purge anymore)
 ACCEPT_RATE_LIMIT_PER_S = 50
 
-# SPEC §1339 MODULE_HEARTBEAT self-metrics — clock ticks/sec for converting
-# /proc/self/stat utime+stime jiffies → seconds when computing cpu_delta_s.
-_HB_CLK_TCK = float(os.sysconf("SC_CLK_TCK")) if hasattr(os, "sysconf") else 100.0
-
 # Microkernel v2 Phase B.2 §D9 (2026-05-02) — smart-liveness tunables.
 # See `BUG-BUS-PING-PONG-TIGHT-TIMEOUT-VS-HEAVY-WORKER-INIT-20260502`
 # for full context. Replaces the tight 15s purge that killed heavy-init
@@ -536,29 +532,14 @@ class BusSocketClient:
         # on every reconnect (same pattern as _initial_topics).
         self._reply_only = bool(reply_only)
         self._inbound: deque = deque()
-        # SPEC §8.0.quat parity (D-SPEC-131-Py, RFP_Phase_C_python_fix) — single
-        # wake primitive on a predicate (data arrived OR stop requested), so
-        # callers re-check authoritative state on every wakeup instead of
-        # interpreting a dual-purpose Event. The Condition uses _inbound_lock
-        # as its underlying lock — zero new lock contention.
+        self._inbound_event = threading.Event()
         self._inbound_lock = threading.Lock()
-        self._wake_cond = threading.Condition(self._inbound_lock)
         self._inbound_capacity = inbound_capacity
         self._sock: Optional[socket.socket] = None
         self._sock_lock = threading.Lock()
         self._stop_event = threading.Event()
         self._connected_event = threading.Event()
         self._conn_thread: Optional[threading.Thread] = None
-        # SPEC §1339 MODULE_HEARTBEAT self-metrics — this client runs in the
-        # worker's own process, so /proc/self + os.getpid() report THIS
-        # worker. We stamp {pid, rss_mb, cpu_delta_s} onto every outbound
-        # MODULE_HEARTBEAT at the producer (single chokepoint — every send
-        # funnels through publish(), so the contract can't drift across the
-        # ~30 per-worker heartbeat emit sites). guardian_hcl (supervisor)
-        # ingests these into guardian_state.bin per §7.1. cpu_delta_s needs
-        # the prior (utime+stime, wall_ts) sample to form a per-interval rate.
-        self._hb_last_cpu_s: float = 0.0
-        self._hb_last_cpu_ts: float = 0.0
         # Subscription state owned locally — re-published on every reconnect
         self._topics: set[str] = set(self._initial_topics)
         self._topics_lock = threading.Lock()
@@ -575,14 +556,6 @@ class BusSocketClient:
         # locally + re-fire on every reconnect alongside topics.
         self._aliases: set[str] = set()
         self._aliases_lock = threading.Lock()
-        # Set right after the primary BUS_SUBSCRIBE (with topics) is sent on
-        # the current connection; cleared on disconnect. subscribe_alias()
-        # gates its immediate send on this so an alias frame can never be the
-        # FIRST BUS_SUBSCRIBE the broker sees on a connection — otherwise the
-        # broker promotes the alias name to primary with empty topics and
-        # WARN-spams every dst="all" broadcast until the primary subscribe
-        # lands (BUG-BROKER-ORPHAN-SUB-WARN-FROM-ALIAS-REGISTRATION-20260526).
-        self._primary_subscribed = threading.Event()
         self._reconnect_count = 0
         # SPEC §8.0.ter outbound buffer — canonical write path
         # (rFP_bus_socket_outbound_writer_thread.md, 2026-05-14, v1.6.0).
@@ -701,10 +674,8 @@ class BusSocketClient:
                 except OSError:
                     pass
                 self._sock = None
-        # Wake any pending get() callers — they re-check the predicate and
-        # observe _stop_event.is_set() = True, raising QueueEmpty.
-        with self._inbound_lock:
-            self._wake_cond.notify_all()
+        # Wake any pending get() callers
+        self._inbound_event.set()
         if self._conn_thread is not None and self._conn_thread.is_alive():
             self._conn_thread.join(timeout=timeout)
         if self._writer_thread is not None and self._writer_thread.is_alive():
@@ -747,21 +718,7 @@ class BusSocketClient:
             return
         with self._aliases_lock:
             self._aliases.add(alias_name)
-        # Only send the alias frame NOW if the primary BUS_SUBSCRIBE (with
-        # topics) has already gone out on the current connection. At boot the
-        # connection is still establishing (client.start() connects async) and
-        # callers invoke this synchronously right after — sending now would
-        # buffer the alias frame into the FIFO _outbound_buffer AHEAD of the
-        # connect sequence's primary subscribe (connection_loop), so the broker
-        # would promote this alias to primary with empty topics + reply_only=
-        # false and WARN-drop every broadcast until the primary lands. Instead
-        # we register in self._aliases above; the connect sequence fires the
-        # primary subscribe FIRST then one alias frame per self._aliases entry,
-        # guaranteeing alias-after-primary ordering. Runtime alias adds (post
-        # primary subscribe) still send immediately.
-        # (BUG-BROKER-ORPHAN-SUB-WARN-FROM-ALIAS-REGISTRATION-20260526.)
-        if self._primary_subscribed.is_set():
-            self._send_alias_subscribe_frame(alias_name)
+        self._send_alias_subscribe_frame(alias_name)
 
     def _send_alias_subscribe_frame(self, alias_name: str) -> None:
         """Send a BUS_SUBSCRIBE frame with payload.name=<alias_name>. Empty
@@ -815,95 +772,7 @@ class BusSocketClient:
         """Send a message to the broker. Returns True on success, False if
         the connection is currently broken (worker should accept that publish
         attempts during a kernel swap may briefly fail)."""
-        if isinstance(msg, dict) and msg.get("type") == bus.MODULE_HEARTBEAT:
-            self._enrich_heartbeat(msg)
         return self._raw_send(msg)
-
-    def _enrich_heartbeat(self, msg: dict) -> None:
-        """SPEC §1339 — stamp self-measured {pid, rss_mb, cpu_delta_s} onto
-        every MODULE_HEARTBEAT at the producer.
-
-        This client lives in the worker's process, so os.getpid() + /proc/self
-        report THIS worker. Doing it here (the single send chokepoint —
-        SocketQueue.put/put_nowait both route through publish()) guarantees the
-        §1339 payload contract is satisfied uniformly across every L2/L3 module
-        regardless of which per-worker emit site produced the frame, and can
-        never drift. guardian_hcl (the supervisor) ingests these into
-        guardian_state.bin per §7.1 (G21 sole writer). pid is also required by
-        the supervisor for restart targeting.
-
-        Self-metrics only (cheap: two small /proc reads every
-        MODULE_HEARTBEAT_INTERVAL_S=10s). Never raises — a transient /proc read
-        failure leaves the field absent and the heartbeat still publishes.
-        """
-        payload = msg.get("payload")
-        if not isinstance(payload, dict):
-            payload = {}
-            msg["payload"] = payload
-        # pid — authoritative for this process; always overwrite.
-        payload["pid"] = os.getpid()
-        # cpu_delta_s — utime+stime seconds consumed since the previous
-        # heartbeat (per-interval CPU burn; the supervisor's CPU-aware
-        # liveness + the profiler both read it).
-        try:
-            with open("/proc/self/stat") as f:
-                fields = f.read().rsplit(") ", 1)[1].split()
-            # post-comm fields (0-indexed): state(0) ppid(1) ... utime(11) stime(12)
-            cpu_s = (int(fields[11]) + int(fields[12])) / _HB_CLK_TCK
-            now = time.monotonic()
-            if self._hb_last_cpu_ts > 0.0:
-                payload["cpu_delta_s"] = round(max(0.0, cpu_s - self._hb_last_cpu_s), 3)
-            else:
-                payload["cpu_delta_s"] = 0.0
-            self._hb_last_cpu_s = cpu_s
-            self._hb_last_cpu_ts = now
-        except Exception:  # noqa: BLE001 — never break the heartbeat
-            payload.setdefault("cpu_delta_s", 0.0)
-        # rss_mb — report real PRIVATE memory (RssAnon), NOT VmRSS. VmRSS counts
-        # file-backed mmap'd pages too (the FAISS/Kuzu/DuckDB page-cache for the
-        # DB-heavy workers), which are RECLAIMABLE and inflate the reading — a
-        # 2026-06-15 false-positive that rss-flapped `synthesis` to death (VmRSS
-        # 741MB tripped its 700MB limit while real RssAnon was ~427MB, the mmap
-        # delta). The supervisor's rss-limit guard must measure the memory that
-        # actually counts toward OOM pressure = private anonymous pages. Fall back
-        # to VmRSS only if RssAnon is absent (pre-4.5 kernels). Fill only if the
-        # emit site didn't already provide it (several workers self-report).
-        if "rss_mb" not in payload:
-            try:
-                _anon_kb = None
-                _vmrss_kb = None
-                with open("/proc/self/status") as f:
-                    for line in f:
-                        if line.startswith("RssAnon:"):
-                            _anon_kb = int(line.split()[1])
-                            if _vmrss_kb is not None:
-                                break
-                        elif line.startswith("VmRSS:"):
-                            _vmrss_kb = int(line.split()[1])
-                            if _anon_kb is not None:
-                                break
-                _kb = _anon_kb if _anon_kb is not None else _vmrss_kb
-                if _kb is not None:
-                    payload["rss_mb"] = round(_kb / 1024.0, 1)
-            except Exception:  # noqa: BLE001
-                pass
-        # RFP_worker_telemetry §7.C/C2 — heartbeat-gap. This is the ONE heartbeat
-        # chokepoint in EVERY process; for the heavy workers (synthesis/agno) an
-        # abnormal inter-heartbeat gap is the post-hoc stall signal the heartbeat
-        # itself can't emit during a freeze. get_active_telemetry() returns this
-        # process's worker Telemetry (or None in every other process) WITHOUT
-        # creating one — no spurious 2nd writer (INV-TEL-4). Never raises.
-        try:
-            from titan_hcl.logic.worker_telemetry import get_active_telemetry
-            _wtel = get_active_telemetry()
-            if _wtel is not None:
-                _hb_now = time.monotonic()
-                _hb_prev = getattr(self, "_hb_last_gap_mono", 0.0)
-                if _hb_prev > 0.0:
-                    _wtel.record_heartbeat_gap((_hb_now - _hb_prev) * 1000.0)
-                self._hb_last_gap_mono = _hb_now
-        except Exception:  # noqa: BLE001 — never break the heartbeat
-            pass
 
     def _raw_send(self, msg: dict) -> bool:
         """SPEC §8.0.ter publish path — non-blocking by construction.
@@ -1126,10 +995,6 @@ class BusSocketClient:
                 with self._topics_lock:
                     topics = list(self._topics)
                 self._send_subscribe_frame(topics)
-                # Primary subscribe is now on the wire for this connection —
-                # alias frames sent from here on (the loop below + any runtime
-                # subscribe_alias) correctly land AFTER it on the broker.
-                self._primary_subscribed.set()
                 # SPEC §8.2 v1.3.0 — re-publish alias subscriptions too.
                 # Without this, the post-reconnect broker subscriber loses
                 # the multi-name alias entries while the zombie subscriber
@@ -1187,9 +1052,6 @@ class BusSocketClient:
                 logger.debug("[bus_client] connection attempt failed: %s", e)
             finally:
                 self._connected_event.clear()
-                # Next connection must re-send the primary subscribe before any
-                # alias frame — re-arm the gate so subscribe_alias defers again.
-                self._primary_subscribed.clear()
                 with self._sock_lock:
                     if self._sock is sock:
                         self._sock = None
@@ -1269,7 +1131,7 @@ class BusSocketClient:
                 # doesn't accumulate stale state when it can't keep up
                 self._inbound.popleft()
             self._inbound.append(msg)
-            self._wake_cond.notify_all()
+        self._inbound_event.set()
 
 
 class SocketQueue:
@@ -1292,32 +1154,36 @@ class SocketQueue:
     def get(self, timeout: Optional[float] = None) -> dict:
         """Block until a message is available; raise queue.Empty on timeout.
 
-        Uses Condition.wait_for with a multi-predicate (data arrived OR client
-        stopping). Predicate is re-evaluated on every wakeup, so a stop signal
-        cannot be mistaken for data and a spurious wake cannot return stale
-        state. SPEC §8.0.quat parity (D-SPEC-131-Py)."""
-        client = self._client
+        Mirrors Queue.get(timeout=N) semantics — including the partial-wait
+        loop pattern (event may be falsely set after a drain elsewhere)."""
         deadline = time.time() + timeout if timeout is not None else None
-        predicate = lambda: bool(client._inbound) or client._stop_event.is_set()
-        with client._inbound_lock:
+        while True:
+            with self._client._inbound_lock:
+                if self._client._inbound:
+                    msg = self._client._inbound.popleft()
+                    if not self._client._inbound:
+                        self._client._inbound_event.clear()
+                    return msg
+                self._client._inbound_event.clear()
+            if self._client._stop_event.is_set():
+                raise QueueEmpty()
             if deadline is None:
-                client._wake_cond.wait_for(predicate)
+                self._client._inbound_event.wait()
             else:
                 remaining = deadline - time.time()
                 if remaining <= 0:
                     raise QueueEmpty()
-                if not client._wake_cond.wait_for(predicate, timeout=remaining):
+                if not self._client._inbound_event.wait(timeout=remaining):
                     raise QueueEmpty()
-            # Predicate matched. Drain data if any; otherwise stop signal won.
-            if client._inbound:
-                return client._inbound.popleft()
-            raise QueueEmpty()
 
     def get_nowait(self) -> dict:
         with self._client._inbound_lock:
             if not self._client._inbound:
                 raise QueueEmpty()
-            return self._client._inbound.popleft()
+            msg = self._client._inbound.popleft()
+            if not self._client._inbound:
+                self._client._inbound_event.clear()
+            return msg
 
     def put_nowait(self, msg: dict) -> None:
         """Outbound — publish via broker. Worker's bus.publish API."""

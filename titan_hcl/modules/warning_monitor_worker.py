@@ -41,19 +41,8 @@ import time
 from collections import defaultdict, deque
 from pathlib import Path
 from titan_hcl import bus
-from titan_hcl.core.module_error_handler import with_error_envelope
-from titan_hcl.errors import Severity as _phase11_sev
 
 logger = logging.getLogger("warning_monitor")
-
-# Phase 11 §11.I.3/§11.I.5 — module-level readiness sentinel; SHM heartbeat
-# is suppressed until the worker has finished in-process scaffolding.
-from titan_hcl.modules._heartbeat_grace import (
-    boot_deadline_from_now, shm_heartbeat_allowed,
-)
-
-_WORKER_READY: bool = False
-_BOOT_DEADLINE = None  # boot-grace deadline (monotonic); None=no grace
 
 # ── Config defaults (overridable via worker config dict) ─────────────
 DEFAULT_BRAIN_LOG_PATH = "/tmp/titan_brain.log"
@@ -118,7 +107,6 @@ def _send_msg(send_queue, msg_type: str, src: str, dst: str, payload: dict):
         logger.warning("[WarningMonitor] send_queue put_nowait failed: %s", e)
 
 
-@with_error_envelope(module_name="warning_monitor", subsystem="entry", severity=_phase11_sev.FATAL)
 def warning_monitor_worker_main(recv_queue, send_queue, name: str,
                                 config: dict) -> None:
     """Worker entrypoint, matching the Guardian ModuleSpec signature
@@ -126,25 +114,6 @@ def warning_monitor_worker_main(recv_queue, send_queue, name: str,
         entry_fn(recv_queue, send_queue, name, config)
     """
     logger.info("[WarningMonitor] Starting (pid=%d)", os.getpid())
-
-    global _WORKER_READY, _BOOT_DEADLINE
-    _WORKER_READY = False
-    _BOOT_DEADLINE = boot_deadline_from_now()
-
-    # ── Phase 11 §11.I.5 — SHM state-slot writer (G21 per worker) ──
-    _state_writer = None
-    try:
-        from titan_hcl.core.module_state import BootPriority, ModuleStateWriter
-        _state_writer = ModuleStateWriter(
-            module_name="warning_monitor",
-            layer="L3",
-            boot_priority=BootPriority.MANDATORY,
-        )
-        _state_writer.write_state("starting")
-    except Exception as _sw_err:  # noqa: BLE001
-        logger.warning(
-            "[WarningMonitor] Phase 11 ModuleStateWriter init failed: %s",
-            _sw_err)
 
     # ── Resolve config ───────────────────────────────────────────────
     cfg = dict(config or {})
@@ -190,21 +159,8 @@ def warning_monitor_worker_main(recv_queue, send_queue, name: str,
                 aggregated[k]["last_msg"] = str(v.get("last_msg", ""))
                 for lvl, c in (v.get("by_level") or {}).items():
                     aggregated[k]["by_level"][lvl] = int(c)
-                # AUDIT §C fix (rFP §P2): restore rate_window timestamps so
-                # spike detection resumes accurately (was cold-started before).
-                for _t in (v.get("rate_window") or []):
-                    try:
-                        aggregated[k]["rate_window"].append(float(_t))
-                    except (TypeError, ValueError):
-                        pass
-            # AUDIT §C fix (rFP §P2): restore spike-alert cooldowns.
-            for _sk, _sts in (prior.get("spike_alerts") or {}).items():
-                try:
-                    spike_alerts[str(_sk)] = float(_sts)
-                except (TypeError, ValueError):
-                    pass
-            logger.info("[WarningMonitor] Loaded prior state: %d keys, "
-                        "%d spike cooldowns", len(aggregated), len(spike_alerts))
+            logger.info("[WarningMonitor] Loaded prior state: %d keys",
+                        len(aggregated))
     except Exception as e:
         logger.warning("[WarningMonitor] State load failed: %s — starting fresh", e)
 
@@ -226,20 +182,11 @@ def warning_monitor_worker_main(recv_queue, send_queue, name: str,
 
     _resync_tail()
 
-    # Phase 11 §11.I.2 — MODULE_READY bus-emit deleted per locked D2.
-    # SHM slot transitions starting → booted; titan_hcl's 1Hz SHM poll
-    # dispatches MODULE_PROBE_REQUEST after seeing this.
-    _WORKER_READY = True
-    if _state_writer is not None:
-        try:
-            _state_writer.write_state("booted")
-        except Exception as _swb_err:  # noqa: BLE001
-            logger.warning(
-                "[WarningMonitor] Phase 11 write_state(booted) failed: %s",
-                _swb_err)
+    # ── Send MODULE_READY ────────────────────────────────────────────
+    _send_msg(send_queue, bus.MODULE_READY, name, "guardian", {})
     logger.info(
-        "[WarningMonitor] Phase 11 §11.I.2 — SHM slot state=booted — "
-        "brain_log=%s state=%s persist_interval=%ds rate_spike_threshold=%d/min",
+        "[WarningMonitor] Ready — brain_log=%s state=%s persist_interval=%ds "
+        "rate_spike_threshold=%d/min",
         brain_log_path, state_path, persist_interval_s, rate_spike_threshold,
     )
 
@@ -259,36 +206,7 @@ def warning_monitor_worker_main(recv_queue, send_queue, name: str,
                     # ── Microkernel v2 Phase B.2.1 — supervision-transfer dispatch ──
                     if _swap.maybe_dispatch_swap_msg(msg):
                         continue
-                    _mt = msg.get("type")
-                    # ── MODULE_SHUTDOWN — AUDIT §C fix (rFP §P2): there was NO
-                    # shutdown handler, so on hot-reload the rate_window +
-                    # spike_alerts mutated since the last periodic persist were
-                    # lost. Flush + exit cleanly. ──
-                    if _mt == bus.MODULE_SHUTDOWN:
-                        logger.info("[WarningMonitor] MODULE_SHUTDOWN — "
-                                    "persisting state + exiting")
-                        _persist_state(state_path, aggregated, recent_events,
-                                       spike_alerts=spike_alerts)
-                        return
-                    # ── Phase 11 §11.I.3 — MODULE_PROBE_REQUEST handler ──
-                    if _mt == bus.MODULE_PROBE_REQUEST and _state_writer is not None:
-                        try:
-                            from titan_hcl.core.probe_dispatcher import (
-                                handle_module_probe_request,
-                            )
-                            handle_module_probe_request(
-                                msg,
-                                probe_fn=None,
-                                send_queue=send_queue,
-                                module_name=name,
-                                state_writer=_state_writer,
-                            )
-                        except Exception as _phb_err:  # noqa: BLE001
-                            logger.warning(
-                                "[WarningMonitor] Phase 11 probe handler "
-                                "raised: %s", _phb_err)
-                        continue
-                    if _mt == bus.SILENT_SWALLOW_REPORT:
+                    if msg.get("type") == bus.SILENT_SWALLOW_REPORT:
                         _ingest_swallow_report(aggregated, msg.get("payload") or {})
             except Exception:
                 pass  # queue.Empty or similar — normal
@@ -348,21 +266,15 @@ def warning_monitor_worker_main(recv_queue, send_queue, name: str,
             # 3. Persist state every persist_interval_s
             now = time.time()
             if now - last_persist > persist_interval_s:
-                _persist_state(state_path, aggregated, recent_events,
-                               spike_alerts=spike_alerts)
+                _persist_state(state_path, aggregated, recent_events)
                 _maybe_rotate_events_log(events_path)
                 last_persist = now
 
-            # 4. Heartbeat (bus + Phase 11 SHM)
+            # 4. Heartbeat
             if now - last_heartbeat > heartbeat_interval_s:
                 _send_msg(send_queue, bus.MODULE_HEARTBEAT, name, "guardian",
                           {"keys": len(aggregated),
                            "recent_count": len(recent_events)})
-                if _state_writer is not None and shm_heartbeat_allowed(_WORKER_READY, _BOOT_DEADLINE):
-                    try:
-                        _state_writer.heartbeat()
-                    except Exception:
-                        pass
                 last_heartbeat = now
 
         except Exception as e:
@@ -547,7 +459,6 @@ def _evict_aggregated_lru(aggregated: dict, cap: int) -> int:
 
 def _persist_state(state_path: str, aggregated: dict,
                    recent_events: deque,
-                   spike_alerts: dict | None = None,
                    cap: int = AGGREGATED_KEY_CAP) -> None:
     """Atomically write aggregated state to disk.
 
@@ -571,17 +482,10 @@ def _persist_state(state_path: str, aggregated: dict,
                 "by_level": dict(v["by_level"]),
                 "rate_1m": sum(1 for t in v["rate_window"]
                                if time.time() - t < 60.0),
-                # AUDIT §C fix (rFP §P2): persist the actual rate_window
-                # timestamps (not just the derived rate_1m) so spike detection
-                # resumes accurately after respawn instead of cold-starting.
-                "rate_window": [float(t) for t in v["rate_window"]],
             }
             for k, v in aggregated.items()
         },
         "recent_events": list(recent_events),
-        # AUDIT §C fix (rFP §P2): persist spike-alert cooldowns so a hot-reload
-        # doesn't immediately re-fire alerts that are still in cooldown.
-        "spike_alerts": dict(spike_alerts or {}),
     }
     tmp_path = state_path + ".tmp"
     try:

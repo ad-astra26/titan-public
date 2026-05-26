@@ -30,23 +30,8 @@ from titan_hcl.synthesis.outer_memory_writer import (
     OuterMemoryEvent,
     OuterMemoryWriter,
 )
-from titan_hcl.core.module_error_handler import with_error_envelope
-from titan_hcl.errors import Severity as _phase11_sev
 
 logger = logging.getLogger(__name__)
-
-
-# Phase 11 §11.I.5 (Chunk 11N) — module-level readiness sentinel; gates
-# SHM-slot heartbeat() (legacy bus heartbeat fires unconditionally for
-# the boot window so guardian_HCL's stale-heartbeat detector doesn't
-# kill a slow boot — Sage init + DB schema + routing learner can be 5-10s).
-from titan_hcl.modules._heartbeat_grace import (
-    boot_deadline_from_now, shm_heartbeat_allowed,
-)
-
-_WORKER_READY: bool = False
-_BOOT_DEADLINE = None  # boot-grace deadline (monotonic); None=no grace
-
 
 # ── Knowledge concepts table schema ──────────────────────────────────
 
@@ -80,7 +65,6 @@ _MIN_KEYWORD_OVERLAP = 0.15    # At least 15% of query words in summary
 _MAX_SUMMARY_LENGTH = 3000     # Reject overly long (likely garbage)
 
 
-@with_error_envelope(module_name="knowledge", subsystem="entry", severity=_phase11_sev.FATAL)
 def knowledge_worker_main(recv_queue, send_queue, name: str, config: dict) -> None:
     """Main loop for the Knowledge Worker process.
 
@@ -90,10 +74,6 @@ def knowledge_worker_main(recv_queue, send_queue, name: str, config: dict) -> No
         name: module name ("knowledge")
         config: dict from merged [knowledge] + [inference] + [stealth_sage]
     """
-    global _WORKER_READY, _BOOT_DEADLINE
-    _WORKER_READY = False
-    _BOOT_DEADLINE = boot_deadline_from_now()
-
     project_root = os.path.normpath(
         os.path.join(os.path.dirname(__file__), "..", ".."))
     if project_root not in sys.path:
@@ -101,29 +81,6 @@ def knowledge_worker_main(recv_queue, send_queue, name: str, config: dict) -> No
 
     logger.info("[KnowledgeWorker] Initializing Knowledge Gatherer...")
     init_start = time.time()
-
-    # ── Phase 11 §11.I.5 (Chunk 11N) — SHM state-slot writer ──
-    # Constructed BEFORE the slow Sage + DB + routing-learner init so the
-    # slot publishes state="starting" immediately. The heartbeat thread
-    # below sends SHM heartbeat once _WORKER_READY is True (after boot
-    # completes), but the bus heartbeat fires unconditionally for the
-    # boot window.
-    _state_writer = None
-    try:
-        from titan_hcl.core.module_state import (
-            BootPriority,
-            ModuleStateWriter,
-        )
-        _state_writer = ModuleStateWriter(
-            module_name=name,
-            layer="L3",
-            boot_priority=BootPriority.OPTIONAL_POST_BOOT,
-        )
-        _state_writer.write_state("starting")
-    except Exception as _sw_err:  # noqa: BLE001
-        logger.warning(
-            "[KnowledgeWorker] Phase 11 ModuleStateWriter init failed: %s",
-            _sw_err)
 
     # ── Database setup (auto-migration) ────────────────────────────────
     db_path = config.get("db_path", "data/inner_memory.db")
@@ -357,12 +314,6 @@ def knowledge_worker_main(recv_queue, send_queue, name: str, config: dict) -> No
     def _heartbeat_loop():
         while not _hb_stop.is_set():
             _send_heartbeat(send_queue, name)
-            # Phase 11 §11.I.5 — SHM heartbeat once worker is ready.
-            if _state_writer is not None and shm_heartbeat_allowed(_WORKER_READY, _BOOT_DEADLINE):
-                try:
-                    _state_writer.heartbeat()
-                except Exception:  # noqa: BLE001 — never crash the heartbeat
-                    pass
             _hb_stop.wait(15.0)
 
     _hb_thread = threading.Thread(target=_heartbeat_loop, daemon=True,
@@ -372,17 +323,7 @@ def knowledge_worker_main(recv_queue, send_queue, name: str, config: dict) -> No
     init_ms = (time.time() - init_start) * 1000
     logger.info("[KnowledgeWorker] Ready in %.0fms (sage=%s, db=%s)",
                 init_ms, "OK" if sage else "DISABLED", db_path)
-
-    # ── Phase 11 §11.I.2 — slot transition: starting → booted ──
-    # (legacy boot-signal bus emit deleted per locked D2 / no-shim policy)
-    _WORKER_READY = True
-    if _state_writer is not None:
-        try:
-            _state_writer.write_state("booted")
-        except Exception as _swb_err:  # noqa: BLE001
-            logger.warning(
-                "[KnowledgeWorker] Phase 11 write_state(booted) failed: %s",
-                _swb_err)
+    _send_msg(send_queue, bus.MODULE_READY, name, "guardian", {})
 
     # ── F-phase (rFP §16.3): Meta-Reasoning Consumer Service wire ────
     # Session 2 wire-now-gate-later: request at action-dispatch time,
@@ -404,10 +345,6 @@ def knowledge_worker_main(recv_queue, send_queue, name: str, config: dict) -> No
                     "(dry-run expected)", req_id[:8], failure)
             else:
                 insight = payload.get("insight") or {}
-                # Resolver insight may be a list/str (e.g. recall_context returns
-                # a list of recalled items); only dicts carry suggested_action.
-                if not isinstance(insight, dict):
-                    insight = {}
                 logger.info(
                     "[KnMeta] response req_id=%s sugg=%s",
                     req_id[:8],
@@ -441,25 +378,6 @@ def knowledge_worker_main(recv_queue, send_queue, name: str, config: dict) -> No
 
         msg_type = msg.get("type", "")
         payload = msg.get("payload", {})
-
-        # ── Phase 11 §11.I.3 — MODULE_PROBE_REQUEST handler ──
-        if msg_type == bus.MODULE_PROBE_REQUEST and _state_writer is not None:
-            try:
-                from titan_hcl.core.probe_dispatcher import (
-                    handle_module_probe_request,
-                )
-                handle_module_probe_request(
-                    msg,
-                    probe_fn=None,
-                    send_queue=send_queue,
-                    module_name=name,
-                    state_writer=_state_writer,
-                )
-            except Exception as _probe_err:  # noqa: BLE001
-                logger.warning(
-                    "[KnowledgeWorker] MODULE_PROBE_REQUEST handler failed: %s",
-                    _probe_err)
-            continue
 
         # Heartbeat
         now = time.time()
@@ -514,16 +432,9 @@ def knowledge_worker_main(recv_queue, send_queue, name: str, config: dict) -> No
                     _distribute(send_queue, name, requestor, topic,
                                 internal[0], source="internal_recall",
                                 request_id=_request_id)
-                    # RFP_soar_haov_chunking_loop §7.1 (Phase 1, reward
-                    # foundation): a SUCCESSFUL internal recall is a real
-                    # positive outcome — reward it by its recall confidence
-                    # (in scope here, gated >0.4 above → [0.4,1.0]) instead of
-                    # the old hardcoded 0.0 (`type="experience"` self-matched it
-                    # as the FINAL reward → knowledge looked chronically "stuck"
-                    # → 100% HAOV falsification). INV-SOAR-2.
                     _send_transition(send_queue, name, cgn_client,
                                      topic, 0, neuromods,
-                                     reward=float(internal[0]["confidence"]))
+                                     reward=0.0)  # Delayed reward
                     logger.info("[KnowledgeWorker] Internal recall: '%s' "
                                 "(conf=%.2f)", topic[:40],
                                 internal[0]["confidence"])
@@ -656,7 +567,7 @@ def knowledge_worker_main(recv_queue, send_queue, name: str, config: dict) -> No
                             _send_transition(
                                 send_queue, name, cgn_client,
                                 topic, action_idx, neuromods,
-                                reward=-0.05, quality=quality)
+                                reward=-0.05)
                             continue
 
                         # Ground as concept — `source` field records the
@@ -695,36 +606,6 @@ def knowledge_worker_main(recv_queue, send_queue, name: str, config: dict) -> No
                                     reason=f"first grounding of topic '{topic}' "
                                            f"(quality={quality:.2f}, requestor={requestor})",
                                 )
-                                # ── Phase A (RFP_cgn_enhancements §9.1) ──────────
-                                # Same edge gate (first grounding of this topic):
-                                # ALSO fire a learning-event chain trigger so the
-                                # meta chain walks THIS concept (the topic) instead
-                                # of collapsing to FORMULATE.define (§5.3).
-                                # question_type=hypothesize_cause (SIGNAL_TO_PRIMITIVE
-                                # dominant for knowledge.concept_grounded → HYPOTHESIZE
-                                # 0.70). Wrapped: never break the producer loop.
-                                try:
-                                    from titan_hcl.logic.meta_service_client import (
-                                        send_meta_request as _kn_mrq)
-                                    from titan_hcl.logic.meta_consumer_contexts import (
-                                        build_knowledge_meta_context_30d as _kn_mrq_ctx)
-                                    _kn_mrq(
-                                        consumer_id="knowledge",
-                                        question_type="hypothesize_cause",
-                                        context_vector=_kn_mrq_ctx(),
-                                        time_budget_ms=2000,
-                                        send_queue=send_queue,
-                                        src="knowledge",
-                                        grounding_payload={"concept_id": str(topic)[:128]},
-                                        payload_snippet=f"know.concept_grounded:{str(topic)[:40]}",
-                                    )
-                                    logger.info(
-                                        "[Phase A] knowledge.concept_grounded → "
-                                        "META_REASON_REQUEST (concept=%s)", str(topic)[:40])
-                                except Exception as _kn_mrq_err:
-                                    logger.warning(
-                                        "[Phase A] knowledge concept_grounded "
-                                        "meta-request failed: %s", _kn_mrq_err)
                                 if _p10_sent:
                                     logger.info(
                                         "[META-CGN] knowledge.concept_grounded EMIT — "
@@ -813,7 +694,7 @@ def knowledge_worker_main(recv_queue, send_queue, name: str, config: dict) -> No
                         _send_transition(
                             send_queue, name, cgn_client,
                             topic, action_idx, neuromods,
-                            reward=0.1, quality=quality)
+                            reward=0.1)
 
                         logger.info("[KnowledgeWorker] Grounded '%s' "
                                     "(quality=%.2f, %d chars)",
@@ -1559,23 +1440,10 @@ def _log_concept_lifecycle(send_queue, name: str, topic: str,
 
 # ── CGN Transition ────────────────────────────────────────────────────
 
-# Fix 2 knowledge effect-delta (RFP_cgn_causal_effect_deltas): per-topic prior
-# concept-quality so the grounding sites emit a real quality_delta (the change in
-# researched concept quality) that _extract_knowledge reads (abs>=0.05 →
-# concept_quality_rose/dropped). First grounding of a topic → no delta (0.0).
-_KNOWLEDGE_PRIOR_QUALITY: dict = {}
-
-
 def _send_transition(send_queue, name: str, cgn_client,
                      topic: str, action_idx: int,
-                     neuromods: dict, reward: float = 0.0,
-                     quality=None) -> None:
-    """Send a CGN transition for the knowledge consumer.
-
-    `quality` (the new _quality_score; pass at grounding sites only) → emit a
-    quality_delta vs this topic's prior quality so the causal extractor forms on
-    concept-quality shifts instead of the degenerate reward-bucket.
-    """
+                     neuromods: dict, reward: float = 0.0) -> None:
+    """Send a CGN transition for the knowledge consumer."""
     try:
         import numpy as np
         # Build minimal 30D state vector from neuromods
@@ -1586,15 +1454,7 @@ def _send_transition(send_queue, name: str, cgn_client,
         # Topic hash as feature (deterministic)
         state[6] = (hash(topic) % 1000) / 1000.0
 
-        _md = {"topic": topic[:100]}
-        if quality is not None:
-            _prior_q = _KNOWLEDGE_PRIOR_QUALITY.get(topic)
-            _md["quality_delta"] = round(
-                (float(quality) - _prior_q) if _prior_q is not None else 0.0, 4)
-            _KNOWLEDGE_PRIOR_QUALITY[topic] = float(quality)
-
         _send_msg(send_queue, "CGN_TRANSITION", name, "cgn", {
-            "type": "experience",  # (b) complete transition → record_experience → observe_for (DEFERRED G1)
             "consumer": "knowledge",
             "concept_id": topic[:50],
             "state": state.tolist(),
@@ -1603,7 +1463,7 @@ def _send_transition(send_queue, name: str, cgn_client,
             "reward": reward,
             "timestamp": time.time(),
             "epoch": 0,
-            "metadata": _md,
+            "metadata": {"topic": topic[:100]},
         })
         # Upgrade III peer publishing (audit 2026-04-23 Q2) — broadcast
         # knowledge chain-outcome so emot_cgn + other peer consumers can
@@ -1708,7 +1568,7 @@ def _wire_ollama_cloud(sage, config: dict) -> None:
     # _cloud_api_key is set. For Ollama Cloud, we override directly.
     base_url = config.get("ollama_cloud_base_url", "")
     api_key = config.get("ollama_cloud_api_key", "")
-    model = config.get("ollama_cloud_chat_model", config.get("ollama_cloud_heavy_model", "gemma4:31b"))
+    model = config.get("ollama_cloud_chat_model", "deepseek-v3.1:671b")
 
     if base_url and api_key:
         # Override Sage's cloud inference to use Ollama Cloud

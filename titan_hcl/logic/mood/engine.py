@@ -15,8 +15,6 @@ except ModuleNotFoundError:
     import toml as tomllib # Fallback if we somehow got it installed
 
 from .base import AbstractMoodAddon
-from titan_hcl.params import get_params
-from titan_hcl.params import load_titan_params
 
 class MoodRegistry:
     """
@@ -82,13 +80,14 @@ class MoodEngine:
     def _load_config(self):
         """Reads merged config and triggers the registry hot-loader."""
         try:
-            config = load_titan_params()
+            from titan_hcl.config_loader import load_titan_config
+            config = load_titan_config()
         except Exception as e:
             logging.warning(f"[MoodEngine] Config load failed: {e}. Using defaults.")
             return
 
-        self.base_weight = get_params("mood_engine").get("base_weight", 1.0)
-        active_modules = get_params("addons").get("active", [])
+        self.base_weight = config.get("mood_engine", {}).get("base_weight", 1.0)
+        active_modules = config.get("addons", {}).get("active", [])
 
         # Hot-load the requested addons
         self.registry.hot_load(active_modules)

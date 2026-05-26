@@ -468,34 +468,18 @@ def register_reflex_executors(collector, plugin) -> int:
             if not query:
                 return {"findings": ""}
 
-            # Phase F (RFP §7.F): shared per-turn cap + route through the unified
-            # knowledge_dispatcher (direct REST first, ONE sage run on miss) — the
-            # same helper the agno tool + PreHook use. The cap counter is reset at
-            # PreHook entry and shared with the agno research tool, so the combined
-            # research runs per turn are bounded (stops agent-level multi-round).
-            from titan_hcl.modules.agno_hooks import (
-                _research_cap_allow, _dispatch_knowledge_research)
-            if not _research_cap_allow(plugin):
-                return {"findings": "", "error": "research cap reached"}
-
-            findings = await _dispatch_knowledge_research(plugin, query)
+            findings = await plugin.sage_researcher.research(
+                knowledge_gap=query,
+                transition_id=-1,
+            )
             if findings:
-                # EEL-A1: mark research provenance so the PostHook tags the
-                # node acquired:research → confirm window → self-learning seed
-                # (the reflex research path lacked this — 2026-06-15).
-                try:
-                    from titan_hcl.modules.agno_tools import (
-                        _set_eel_research_provenance)
-                    _set_eel_research_provenance(plugin, findings)
-                except Exception:  # noqa: BLE001 — provenance best-effort
-                    pass
                 # Store research topic in memory
                 if hasattr(plugin, 'memory') and plugin.memory:
                     plugin.memory.add_research_topic(query[:200])
                 return {"findings": findings[:500], "success": True}
             return {"findings": "", "error": "no findings"}
         except Exception as e:
-            logger.warning("[ReflexExec] research error: %s", e, exc_info=True)
+            logger.warning("[ReflexExec] research error: %s", e)
             return {"findings": "", "error": str(e)}
 
     collector.register_executor(ReflexType.RESEARCH, execute_research)

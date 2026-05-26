@@ -50,8 +50,6 @@ _HELPER_ACTION_TYPES = {
     "coding_sandbox": "compute",
     "infra_inspect": "infra",
     "memo_inscribe": "inscription",
-    # §7.P-B — introspection (research pointed inward: grep own telemetry → SELF concept).
-    "introspect": "introspect",
 }
 
 
@@ -96,7 +94,6 @@ class AgencyModule:
         registry=None,
         llm_fn=None,
         budget_per_hour: int = 10,
-        research_gap_provider=None,
     ):
         """
         Args:
@@ -104,18 +101,11 @@ class AgencyModule:
             llm_fn: Async callable(prompt: str) -> str for LLM inference.
                      If None, uses a no-op that returns {"helper": "none"}.
             budget_per_hour: Max LLM calls for Agency per hour
-            research_gap_provider: optional `() -> list[dict]` returning the current
-                knowledge-graph research gaps (RFP_titan_research_agent §1.4 step 2b).
-                When present + a gap exists, a `research` posture TARGETS the
-                least-grounded concept Z instead of an open-ended deficit, so the
-                outcome is verifiable (groundedness-delta). None → legacy behaviour.
         """
         from .registry import HelperRegistry
         self._registry = registry or HelperRegistry()
         self._llm_fn = llm_fn
         self._budget_per_hour = budget_per_hour
-        self._research_gap_provider = research_gap_provider
-        self._last_research_gap: Optional[str] = None  # anti-repeat across dispatches
 
         # State
         self._action_counter = 0
@@ -164,11 +154,16 @@ class AgencyModule:
         # V5: Expression dispatch cooldowns (loaded from titan_params.toml)
         self._dispatch_cooldowns: dict[str, float] = {}
         self._last_dispatch_ts: dict[str, float] = {}
-        # RFP_config_as_shm_state §7.C/C.3b: read [expression_dispatch_cooldowns]
-        # from the SHM slot (config-as-state, INV-CFG-7).
         try:
-            from titan_hcl.params import get_params
-            self._dispatch_cooldowns = get_params("expression_dispatch_cooldowns")
+            import tomllib as _tomllib
+        except ImportError:
+            import tomli as _tomllib
+        try:
+            import os
+            _params_path = os.path.join(os.path.dirname(__file__), "..", "..", "titan_params.toml")
+            with open(_params_path, "rb") as f:
+                _params = _tomllib.load(f)
+            self._dispatch_cooldowns = _params.get("expression_dispatch_cooldowns", {})
             if self._dispatch_cooldowns:
                 logger.info("[Agency] Dispatch cooldowns loaded: %s",
                             {k: f"{v}s" for k, v in self._dispatch_cooldowns.items()})
@@ -214,14 +209,7 @@ class AgencyModule:
         learned = intent.get("_learned_selection")
         if learned and learned.get("helper"):
             helper_name = learned["helper"]
-            params = dict(learned.get("params", {}))
-            # Fix #2 (EEL-B2 / mastery §7.P9): a failure-replay revisit replays the
-            # ORIGINAL research-helper input params (query/file/…, captured at enqueue
-            # in intent.helper_params) so the re-run faithfully re-attempts the real
-            # query/inspection — not a posture-paraphrase. `code` was deliberately not
-            # captured → coding_sandbox still regenerates corrected code below.
-            if isinstance(intent.get("_revisit"), dict) and intent.get("helper_params"):
-                params.update(intent["helper_params"])
+            params = learned.get("params", {})
             reasoning = learned.get("reasoning", "learned")
         else:
             # Select helper via LLM (or fallback)
@@ -248,28 +236,6 @@ class AgencyModule:
         params["trinity_snapshot"] = trinity_snapshot
         params["posture"] = posture
 
-        # RFP_titan_research_agent §1.4 step 2b — TARGET the least-grounded concept Z
-        # so autonomous research is VERIFIABLE (groundedness-delta), not open-ended.
-        # Only fires when the gap provider is wired (agency_worker passes it only when
-        # the kill-switch `research_curiosity_enabled` is on) AND this is a research
-        # helper AND a gap exists. Fallback-safe: otherwise the LLM-chosen query stands.
-        if (self._research_gap_provider is not None
-                and _derive_action_type(helper_name, posture) == "research"):
-            _gap = self._pick_research_gap()
-            if _gap is not None:
-                _cn = _gap.get("name") or _gap.get("concept_id")
-                params["query"] = (
-                    f"{_cn}: what is it, how does it work, and the key facts and "
-                    f"context worth knowing — a clear, well-sourced explanation.")
-                params["_research_target"] = {
-                    "concept_id": _gap["concept_id"],
-                    "version": int(_gap.get("version", 1) or 1),
-                    "baseline_groundedness": float(_gap.get("groundedness", 0.0) or 0.0),
-                    "domain_hint": _gap.get("domain_hint", "general") or "general",
-                    "name": _cn,
-                }
-                reasoning = (reasoning or "") + f" [curiosity: ground concept '{_cn}']"
-
         # Special handling: coding_sandbox needs LLM-generated code
         if helper_name == "coding_sandbox" and not params.get("code"):
             params = await self._generate_sandbox_code(posture, source_layer,
@@ -290,27 +256,7 @@ class AgencyModule:
                       "error": str(e)}
 
         return self._build_result(impulse_id, posture, helper_name, result,
-                                  reasoning, trinity_snapshot, helper_params=params)
-
-    def _pick_research_gap(self) -> Optional[dict]:
-        """Pick a knowledge-graph gap to ground (RFP_titan_research_agent §1.4 step
-        2b): the highest-salience gap that isn't the one just researched (simple
-        anti-repeat so curiosity rotates instead of fixating). None on no gaps / a
-        provider error (research then falls back to the LLM-chosen topic). Soft."""
-        try:
-            gaps = self._research_gap_provider() or []
-        except Exception as e:  # noqa: BLE001 — provider is advisory, never fatal
-            logger.debug("[Agency] research_gap_provider failed: %s", e)
-            return None
-        if not gaps:
-            return None
-        for g in gaps:
-            if g.get("concept_id") and g.get("concept_id") != self._last_research_gap:
-                self._last_research_gap = g["concept_id"]
-                return g
-        g = gaps[0]
-        self._last_research_gap = g.get("concept_id")
-        return g
+                                  reasoning, trinity_snapshot)
 
     async def _select_helper(
         self,
@@ -386,26 +332,21 @@ class AgencyModule:
         source_layer: str,
         source_dims: list,
         deficit_values: list,
-        correction: str = "",
     ) -> dict:
         """
         Use LLM to generate Python code for the coding sandbox.
 
         Called when coding_sandbox is selected but no code was provided.
-        Returns params dict with 'code' key. `correction` (P8.2 solve-until-correct)
-        appends the task-completion judge's concrete fix so the retry regenerates code
-        that actually solves the task (not just runs clean).
+        Returns params dict with 'code' key.
         """
         if not self._llm_fn:
             return {}
 
         reason = _POSTURE_REASONS.get(posture, "Inner state needs rebalancing")
-        _fix = (f"\nPREVIOUS ATTEMPT DID NOT SOLVE THE TASK. Fix this concretely: "
-                f"{correction}\n" if correction else "")
         prompt = (
             f"You are Titan, a sovereign AI. Your inner state needs rebalancing.\n"
             f"Intent: {posture} — {reason}\n"
-            f"Source: {source_layer}[{source_dims}], deficit={deficit_values}\n{_fix}\n"
+            f"Source: {source_layer}[{source_dims}], deficit={deficit_values}\n\n"
             f"Write a short Python script (max 30 lines) that does something "
             f"meaningful for this intent. Examples:\n"
             f"- research: compute statistics, analyze data patterns\n"
@@ -435,39 +376,6 @@ class AgencyModule:
             logger.warning("[Agency] Code generation failed: %s", e)
 
         return {}
-
-    async def p8_rerun(self, helper_name: str, intent: dict,
-                       correction: str) -> Optional[dict]:
-        """P8.2 (solve-until-correct) — re-run a routing helper applying the task-
-        completion judge's correction. coding_sandbox → REGENERATE code incorporating
-        the correction; web_search/code_knowledge → re-query with the correction as a
-        refinement. Budget-gated (counts against the agency LLM budget). Returns the
-        helper result dict, or None (budget exhausted / helper missing / no code)."""
-        self._check_budget_reset()
-        if self._llm_calls_this_hour >= self._budget_per_hour:
-            return None
-        helper = self._registry.get_helper(helper_name)
-        if helper is None:
-            return None
-        posture = intent.get("posture", "meditate")
-        params = {"trinity_snapshot": intent.get("trinity_snapshot", {}),
-                  "posture": posture}
-        if helper_name == "coding_sandbox":
-            gen = await self._generate_sandbox_code(
-                posture, intent.get("source_layer", "unknown"),
-                intent.get("source_dims", []), intent.get("deficit_values", []),
-                correction=correction)
-            if not gen.get("code"):
-                return None
-            params.update(gen)
-        else:  # research lane — refine the query with the correction
-            reason = _POSTURE_REASONS.get(posture, "")
-            params["query"] = f"{posture}: {reason}. {correction}".strip()
-        try:
-            return await helper.execute(params)
-        except Exception as e:  # noqa: BLE001
-            logger.warning("[Agency] p8_rerun helper '%s' failed: %s", helper_name, e)
-            return None
 
     @staticmethod
     def _parse_selection(raw: str) -> Optional[dict]:
@@ -508,7 +416,6 @@ class AgencyModule:
         result: Optional[dict],
         reasoning: str,
         trinity_snapshot: dict,
-        helper_params: Optional[dict] = None,
     ) -> dict:
         """Build ACTION_RESULT payload."""
         self._action_counter += 1
@@ -530,21 +437,6 @@ class AgencyModule:
             "error": error,
             "reasoning": reasoning,
             "trinity_before": trinity_snapshot,
-            # Failure-replay fix #2 (EEL-B2/P9): the RESEARCH helper's RE-POSE input
-            # fields, so a revisit faithfully replays the ORIGINAL attempt (the real
-            # query/file the search/inspection used) instead of a posture-paraphrase.
-            # JSON-safe subset only (excludes the big trinity_snapshot). NB `code` is
-            # deliberately EXCLUDED — for coding_sandbox the revisit must REGENERATE
-            # corrected code (the solve-until-correct loop), never replay the code
-            # that already failed. RFP §7.P9.
-            "helper_params": {k: v for k, v in (helper_params or {}).items()
-                              if k in ("query", "what", "file", "page",
-                                       "refinement", "topic", "url", "max_results",
-                                       # RFP_titan_research_agent §1.4 step 2b — the
-                                       # research-curiosity target (concept_id +
-                                       # baseline) MUST survive to the scorer (3a) +
-                                       # the synthesis seed/credit (3c).
-                                       "_research_target")},
             "ts": time.time(),
         }
 
@@ -577,23 +469,6 @@ class AgencyModule:
                 break
 
         return action_result
-
-    def flush(self) -> None:
-        """Force-persist the action history immediately (rFP §P2 — AUDIT §C).
-
-        `_record_*` persists via append_and_save which batches per
-        save_every_n=5, so up to 4 recent actions sit only in the in-memory
-        `_history` deque. On MODULE_SHUTDOWN the worker calls this to flush them
-        durably before exit — otherwise a hot-reload / kill-respawn loses 1-4
-        action_results (which drive helper-completion, mood delta, trinity
-        enrichment). RollingStateStore.save() writes atomically (tmp+fsync+
-        os.replace). SelfAssessment uses save_every_n=1 and needs no flush.
-        """
-        if self._history_store is not None:
-            try:
-                self._history_store.save(list(self._history))
-            except Exception:
-                pass  # best-effort
 
     def _check_budget_reset(self) -> None:
         """Reset hourly budget counter if the hour has passed."""
@@ -686,7 +561,6 @@ class AgencyModule:
                         result=result,
                         reasoning=f"autonomy-first: {system} urgency={urgency:.3f}",
                         trinity_snapshot=trinity_snapshot,
-                        helper_params=params,  # P0/fix#2: carry query/target so a revisit faithfully re-poses this no-prompt attempt
                     )
                     results.append(action_result)
                     dispatched = True

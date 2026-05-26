@@ -168,25 +168,6 @@ impl Supervisor {
         self.children.get(child_name).map(|s| s.lifecycle.clone())
     }
 
-    /// `(name, pid)` for every child currently in the `Running` state.
-    ///
-    /// Used by the kernel's graceful-shutdown path (SPEC §18.4 /
-    /// RFP_supervision_lifecycle §7.D): the kernel must explicitly SIGTERM its
-    /// supervised children at SHUTDOWN_BEGIN — under `KillMode=mixed` systemd
-    /// signals only the kernel ($MAINPID), and PDEATHSIG fires only on kernel
-    /// *exit*, which is too late (the bus broker must stay alive THROUGH the
-    /// child drain). The actual `Child` handles live inside each watch task, so
-    /// the supervisor's pid bookkeeping is the source for who to signal.
-    pub fn running_pids(&self) -> Vec<(String, u32)> {
-        self.children
-            .iter()
-            .filter_map(|(name, state)| match state.lifecycle {
-                ChildLifecycle::Running { pid } => Some((name.clone(), pid)),
-                _ => None,
-            })
-            .collect()
-    }
-
     /// Mark a child as Running (called by kernel after successful spawn).
     pub fn mark_running(&mut self, child_name: &str, pid: u32) -> Result<(), SupervisorError> {
         let state = self
@@ -199,38 +180,6 @@ impl Supervisor {
             state.first_started_at = Some(SystemTime::now());
         }
         Ok(())
-    }
-
-    /// Reset a child's restart-intensity counter + rolling reason buffer.
-    ///
-    /// Called when the kernel's escalation policy resolves to `Continue` —
-    /// the kernel grants the child more restart budget, so the rolling window
-    /// must be cleared or the very next exit would re-escalate immediately
-    /// (the `kernel_supervisor.rs` "counter reset not yet implemented" TODO).
-    /// Unlike [`ChildState::maybe_reset_counter`] this is unconditional (no
-    /// sustained-uptime gate) — the policy decision is the authority.
-    ///
-    /// Used by the api child's SPEC §11.B.5 D6 Continue+capped-backoff policy
-    /// so repeated rapid api crashes keep retrying the last-known-good with
-    /// backoff instead of escalating to a full-tree Terminate.
-    pub fn reset_restart_counter(&mut self, child_name: &str) -> Result<(), SupervisorError> {
-        let now = Instant::now();
-        let state = self
-            .children
-            .get_mut(child_name)
-            .ok_or_else(|| SupervisorError::UnknownChild(child_name.to_string()))?;
-        state.restart_count_in_window = 0;
-        state.window_start = now;
-        state.reason_buffer.clear();
-        Ok(())
-    }
-
-    /// Current restart count within the rolling intensity window (observability
-    /// + the api D6 backoff computation in `kernel_supervisor.rs`).
-    pub fn restart_count_in_window(&self, child_name: &str) -> Option<u32> {
-        self.children
-            .get(child_name)
-            .map(|s| s.restart_count_in_window)
     }
 
     /// Handle a child exit event. Returns the next action the supervisor
@@ -577,37 +526,6 @@ mod tests {
     }
 
     #[test]
-    fn running_pids_returns_only_running_children() {
-        // SPEC §18.4 / RFP_supervision_lifecycle §7.D — the shutdown path
-        // SIGTERMs exactly the children the supervisor believes are Running.
-        let (_, _, mut sup) = make_supervisor();
-        sup.register_child(ChildSpec::new("running_a")).unwrap();
-        sup.register_child(ChildSpec::new("running_b")).unwrap();
-        sup.register_child(ChildSpec::new("never_started")).unwrap();
-        sup.mark_running("running_a", 111).unwrap();
-        sup.mark_running("running_b", 222).unwrap();
-        // never_started stays in the default (Dead) lifecycle → excluded.
-
-        let mut pids = sup.running_pids();
-        pids.sort_by_key(|(_, pid)| *pid);
-        assert_eq!(
-            pids,
-            vec![("running_a".into(), 111), ("running_b".into(), 222)]
-        );
-    }
-
-    #[test]
-    fn running_pids_excludes_crashed_child() {
-        // A child that exited (handle_child_exit) must NOT be re-SIGTERM'd.
-        let (_, _, mut sup) = make_supervisor();
-        sup.register_child(ChildSpec::new("a")).unwrap();
-        sup.mark_running("a", 100).unwrap();
-        let _ = sup.handle_child_exit("a", SupervisionReason::Panic, "test", Some(1));
-        // After a crash the lifecycle is no longer Running { pid }.
-        assert!(sup.running_pids().iter().all(|(n, _)| n != "a"));
-    }
-
-    #[test]
     fn child_exit_first_time_returns_respawn() {
         let (pub_, _, mut sup) = make_supervisor();
         sup.register_child(ChildSpec::new("a")).unwrap();
@@ -710,38 +628,6 @@ mod tests {
         let decision = sup.recheck_blocked_child("social").unwrap();
         assert!(matches!(decision, Some(RestartDecision::Respawn { .. })));
         assert_eq!(pub_.count_of("SUPERVISION_DEPENDENCY_RECOVERED"), 1);
-    }
-
-    #[test]
-    fn reset_restart_counter_clears_window_and_buffer() {
-        let (_, _, mut sup) = make_supervisor();
-        sup.register_child(ChildSpec::new("api")).unwrap();
-        sup.mark_running("api", 100).unwrap();
-
-        // Drive 3 crashes → counter at 3.
-        for i in 1..=3 {
-            sup.handle_child_exit("api", SupervisionReason::Panic, format!("c{i}"), Some(1))
-                .unwrap();
-        }
-        assert_eq!(sup.restart_count_in_window("api"), Some(3));
-
-        // Kernel grants Continue → reset.
-        sup.reset_restart_counter("api").unwrap();
-        assert_eq!(sup.restart_count_in_window("api"), Some(0));
-
-        // A subsequent crash starts the window fresh (does NOT immediately
-        // re-escalate) — proves the anti-crashloop Continue path works.
-        let decision = sup
-            .handle_child_exit("api", SupervisionReason::Panic, "c4", Some(1))
-            .unwrap();
-        assert!(matches!(decision, RestartDecision::Respawn { .. }));
-    }
-
-    #[test]
-    fn reset_restart_counter_unknown_child_errors() {
-        let (_, _, mut sup) = make_supervisor();
-        let err = sup.reset_restart_counter("ghost").unwrap_err();
-        assert!(matches!(err, SupervisorError::UnknownChild(_)));
     }
 
     #[test]

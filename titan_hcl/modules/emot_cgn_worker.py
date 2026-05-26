@@ -6,14 +6,9 @@ The 8th CGN consumer. Standalone subprocess per rFP_emot_cgn_v2.md §10 ADR
 `memory/feedback_architectural_decisions_no_drift.md`. Scaffold follows the
 exact structure of `titan_hcl/modules/language_worker.py`.
 
-Owns (LIVE — the migration from meta_reasoning landed in Phase 1.6e.1; this
-worker is now the SOLE owner. meta_reasoning holds `self._emot_cgn = None`
-(meta_reasoning.py:1124,1134) and only EMITS EMOT_CHAIN_EVIDENCE to this worker —
-the 1.6h cutover): EmotCGNConsumer (per-emotion β-posterior V + HAOV hypotheses +
-the graduation/rollback state machine), the v3 RegionClusterer (density-based
-emergent emotion over the 208D felt-space), CGN 8th-consumer registration +
-transitions, and `/dev/shm/titan/emot_state.bin` shm-mirror writes. This is a
-fundamental, LIVE part of Titan's inner self — NOT a shadow/scaffold.
+Owns (when Phase 1.6e lands): EmotCGNConsumer, EmotionClusterer, HAOV
+hypotheses, β-posterior, cluster state, CGN worker registration +
+transitions, `/dev/shm/titan/emot_state.bin` shm-mirror writes.
 
 Bus protocol (full wire shipped across Phase 1.6 sub-phases):
   EMOT_CHAIN_EVIDENCE   (meta_reasoning → emot_cgn)  — per chain conclude
@@ -45,17 +40,11 @@ zero-copy mmap, no bus roundtrip. Bus is for EVENTS, shm is for STATE
 
 Entry point: emot_cgn_worker_main(recv_queue, send_queue, name, config)
 
-"Shadow mode" here means ONLY the graduation state machine's SHADOW phase
-(emot_cgn.py:_check_graduation_and_rollback — scale-invariant rollback at ~2σ):
-the consumer ALWAYS computes its β-posterior + clusters; `shadow` vs `active`
-gates only whether emot grounding INFLUENCES behaviour. It has nothing to do
-with meta_reasoning. (The original Phase-1.6a scaffold note here — "SCAFFOLD
-ONLY … no EmotCGNConsumer yet … shadow EMOT-CGN runs in meta_reasoning until
-1.6e" — was never updated after the 1.6e.1 migration landed and was wrong from
-then on; corrected 2026-06-10.)
-
-A future "emotional body" RFP will eventually replace EMOT-CGN, but that work is
-weeks out and NOT implemented — until then EMOT-CGN is THE live emotional self.
+Phase 1.6a (this commit): SCAFFOLD ONLY — subprocess boot + heartbeat +
+MODULE_SHUTDOWN handler + TBD dispatch for future bus messages. No
+EmotCGNConsumer yet; that arrives in Phase 1.6e with the migration
+from `meta_reasoning.py`. Shadow-mode EMOT-CGN continues to run in
+meta_reasoning until 1.6e swaps ownership.
 """
 import logging
 import os
@@ -64,25 +53,10 @@ import threading
 import time
 from titan_hcl.utils.silent_swallow import swallow_warn
 from titan_hcl import bus
-from titan_hcl.core.module_error_handler import with_error_envelope
-from titan_hcl.errors import Severity as _phase11_sev
 
 logger = logging.getLogger(__name__)
 
 
-# Phase 11 §11.I.3 / §11.I.5 (Chunk 11N) — module-level readiness sentinel.
-# Flipped True after EmotCGN init + SHM mirror first write complete. Gates
-# SHM-slot heartbeat so titan_hcl's 1Hz poll sees real liveness, not the
-# boot-time "subscribed-but-not-warm" lie.
-from titan_hcl.modules._heartbeat_grace import (
-    boot_deadline_from_now, shm_heartbeat_allowed,
-)
-
-_WORKER_READY: bool = False
-_BOOT_DEADLINE = None  # boot-grace deadline (monotonic); None=no grace
-
-
-@with_error_envelope(module_name="emot_cgn", subsystem="entry", severity=_phase11_sev.FATAL)
 def emot_cgn_worker_main(recv_queue, send_queue, name: str,
                          config: dict) -> None:
     """Main loop for the EMOT-CGN module process.
@@ -95,37 +69,11 @@ def emot_cgn_worker_main(recv_queue, send_queue, name: str,
     """
     from queue import Empty
 
-    # Phase 11 §11.I.5 (Chunk 11N) — readiness flag reset per entry.
-    global _WORKER_READY, _BOOT_DEADLINE
-    _WORKER_READY = False
-    _BOOT_DEADLINE = boot_deadline_from_now()
-
     # Project root for imports (same pattern as language_worker)
     project_root = os.path.normpath(
         os.path.join(os.path.dirname(__file__), "..", ".."))
     if project_root not in sys.path:
         sys.path.insert(0, project_root)
-
-    # ── Phase 11 §11.I.5 / Chunk 11N — SHM state-slot writer (G21 per worker) ──
-    # Constructed BEFORE slow EmotCGN init so the slot publishes state="starting"
-    # immediately. Heartbeat thread (started below) keeps last_heartbeat fresh
-    # during init so guardian_hcl's staleness detector doesn't kill mid-boot.
-    _state_writer = None
-    try:
-        from titan_hcl.core.module_state import (
-            BootPriority,
-            ModuleStateWriter,
-        )
-        _state_writer = ModuleStateWriter(
-            module_name="emot_cgn",
-            layer="L2",
-            boot_priority=BootPriority.OPTIONAL_POST_BOOT,
-        )
-        _state_writer.write_state("starting")
-    except Exception as _sw_err:  # noqa: BLE001
-        logger.warning(
-            "[EmotCGNWorker] Phase 11 ModuleStateWriter init failed "
-            "(continuing on legacy path): %s", _sw_err)
 
     logger.info("[EmotCGNWorker] Initializing emotion subsystem...")
     init_start = time.time()
@@ -136,7 +84,7 @@ def emot_cgn_worker_main(recv_queue, send_queue, name: str,
 
     # ── Instantiate EmotCGNConsumer (moved from meta_reasoning, Phase 1.6e.1)
     from titan_hcl.logic.emot_cgn import EmotCGNConsumer
-    from titan_hcl.logic.emotion_cluster import EMOT_PRIMITIVE_INDEX, EMOT_PRIMITIVES
+    from titan_hcl.logic.emotion_cluster import EMOT_PRIMITIVE_INDEX
     from titan_hcl.logic.emot_shm_protocol import (
         ShmEmotWriter, DEFAULT_STATE_PATH, DEFAULT_GROUNDING_PATH)
     # v3 bundle — Titan's whole being, lossless (rFP §19).
@@ -388,32 +336,6 @@ def emot_cgn_worker_main(recv_queue, send_queue, name: str,
                          key="modules.emot_cgn_worker.shm_write_state_failed", throttle=100)
             dom_idx = 0  # fall through to bundle write with neutral idx
 
-        # ── Per-primitive grounding shm (emot_grounding.bin: 8× {alpha,beta,V,
-        #    confidence,n_samples} ordered per EMOT_PRIMITIVES). WIRED 2026-06-13:
-        #    the slot + ShmEmotWriter.write_grounding existed but were NEVER called
-        #    (header stayed n=0 → read_grounding()==None fleet-wide) — a half-built
-        #    SHM fast-path superseded only on the read side by the disk-JSON
-        #    primitive_grounding.json. Now live (sub-ms, worker-backed) for the
-        #    dashboard SHM-prefer path + the Affective Grounding Loop's richer
-        #    attribution (RFP_affective_grounding_loop §7.B grounding note). The
-        #    176B repack is negligible; the Beta posteriors change slowly so a
-        #    write per state-event is fine.
-        try:
-            _grounding_snap = []
-            for _pid in EMOT_PRIMITIVES:
-                _p = emot_cgn._primitives.get(_pid)
-                if _p is None:
-                    break
-                _grounding_snap.append({
-                    "alpha": _p.alpha, "beta": _p.beta, "V": _p.V,
-                    "confidence": _p.confidence, "n_samples": _p.n_samples})
-            if len(_grounding_snap) == 8:
-                shm_writer.write_grounding(_grounding_snap)
-        except Exception as e:
-            swallow_warn('[EmotCGNWorker] shm write_grounding failed', e,
-                         key="modules.emot_cgn_worker.shm_write_grounding_failed",
-                         throttle=100)
-
         # ── v3 bundle — native Titan state + derived emergence fields.
         try:
             # MSL binding: compute I/YOU/ME/WE/YES/NO from self + most
@@ -542,20 +464,7 @@ def emot_cgn_worker_main(recv_queue, send_queue, name: str,
                 init_ms, titan_id, emot_cgn._status,
                 len(emot_cgn._primitives), shm_state_path, shm_bundle_path)
 
-    # Phase 11 §11.I.2 — slot transition: starting → booted (D-SPEC-141 / v1.65.0).
-    # MODULE_READY bus emit DELETED per locked D2 (no shim, no dual-publish).
-    # SHM slot is the contract; titan_hcl's 1Hz poll detects "booted" and
-    # dispatches MODULE_PROBE_REQUEST → handler below transitions slot to "running".
-    _WORKER_READY = True
-    if _state_writer is not None:
-        try:
-            _state_writer.write_state("booted")
-            logger.info(
-                "[EmotCGNWorker] Phase 11 §11.I.2 — SHM slot state=booted "
-                "(awaiting MODULE_PROBE_REQUEST from titan_hcl)")
-        except Exception as _swb_err:  # noqa: BLE001
-            logger.warning(
-                "[EmotCGNWorker] Phase 11 write_state(booted) failed: %s", _swb_err)
+    _send_msg(send_queue, bus.MODULE_READY, name, "guardian", {})
 
     # ── F-phase (rFP §16.7): Meta-Reasoning Consumer Service wire ────
     # Session 2 wire-now-gate-later. Meta returns not_yet_implemented;
@@ -589,21 +498,11 @@ def emot_cgn_worker_main(recv_queue, send_queue, name: str,
             _emh_err)
 
     # ── Background heartbeat thread (prevents Guardian timeout) ──────
-    # Phase 11 §11.I.5: ALSO publishes _state_writer.heartbeat() on the
-    # SHM slot so guardian_hcl's staleness detector + observatory's
-    # /v6/readiness see fresh data on the same cadence. SHM writes are
-    # gated by _WORKER_READY so the slot stays in "starting"/"booted"
-    # until probe passes.
     _hb_stop = threading.Event()
 
     def _heartbeat_loop():
         while not _hb_stop.is_set():
             _send_heartbeat(send_queue, name)
-            if _state_writer is not None and shm_heartbeat_allowed(_WORKER_READY, _BOOT_DEADLINE):
-                try:
-                    _state_writer.heartbeat()
-                except Exception:  # noqa: BLE001
-                    pass
             _hb_stop.wait(30.0)
 
     hb_thread = threading.Thread(target=_heartbeat_loop, daemon=True,
@@ -724,25 +623,6 @@ def emot_cgn_worker_main(recv_queue, send_queue, name: str,
         msg_type = msg.get("type", "")
         payload = msg.get("payload", {}) or {}
 
-        # ── Phase 11 §11.I.3 — MODULE_PROBE_REQUEST handler ─────────────
-        if msg_type == bus.MODULE_PROBE_REQUEST and _state_writer is not None:
-            try:
-                from titan_hcl.core.probe_dispatcher import (
-                    handle_module_probe_request,
-                )
-                handle_module_probe_request(
-                    msg,
-                    probe_fn=None,
-                    send_queue=send_queue,
-                    module_name=name,
-                    state_writer=_state_writer,
-                )
-            except Exception as _probe_err:  # noqa: BLE001
-                logger.warning(
-                    "[EmotCGNWorker] MODULE_PROBE_REQUEST handler failed: %s",
-                    _probe_err)
-            continue
-
         # ── Microkernel v2 Phase B.1 §6 — shadow swap dispatch ────
         if _b1_reporter.handles(msg_type):
             _b1_reporter.handle(msg)
@@ -806,21 +686,6 @@ def emot_cgn_worker_main(recv_queue, send_queue, name: str,
                 _write_state_to_shm()
             except Exception as _e:
                 logger.warning("[EmotCGNWorker] EMOT_CHAIN_EVIDENCE error: %s", _e)
-
-        # ── MAKER_PRESENCE_VERIFIED (api edge → emot_cgn) ─────
-        # RFP_affective_grounding_loop §7.D (D.4) — a cryptographically-verified
-        # Maker-presence grounds the inner MAKER_PRESENCE primitive (+ colours
-        # LOVE via H9). Fired in parallel with the synthesis DA nudge (D.2). Soft.
-        elif msg_type == bus.MAKER_PRESENCE_VERIFIED:
-            try:
-                emot_cgn.observe_maker_presence(
-                    channel=str(payload.get("channel", "")),
-                    ctx={"epoch": int(payload.get("epoch", 0) or 0)},
-                )
-                _write_state_to_shm()
-            except Exception as _e:
-                logger.warning(
-                    "[EmotCGNWorker] MAKER_PRESENCE_VERIFIED error: %s", _e)
 
         # ── FELT_CLUSTER_UPDATE (spirit → emot_cgn) ────────────
         elif msg_type == bus.FELT_CLUSTER_UPDATE:

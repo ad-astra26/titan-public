@@ -370,16 +370,6 @@ SIGNAL_TO_PRIMITIVE: dict[tuple, dict[str, float]] = {
     # BREAK is anti-monoculture primitive; EVALUATE < 0.5 gently discourages
     # re-evaluation of bad sessions.
     ("social",    "session_low_qual"):  {"EVALUATE": 0.45, "BREAK": 0.55},
-    # Phase H (RFP_cgn_enhancements §H / Inner Teacher Protocol, 2026-05-31):
-    # events-teacher grounded a RECURRING social concept into CGN (via the
-    # `social` consumer) with a felt signature + co-occurring-concept
-    # associations. "A social concept grounded → next chain, INTEGRATE it
-    # (SYNTHESIZE 0.70) / reason about its relations (HYPOTHESIZE 0.60) /
-    # feel into its social nature (SPIRIT_SELF 0.55), rather than re-formulating
-    # (FORMULATE 0.20 biases AWAY from the T1/T3 FORMULATE monoculture)."
-    # Monoculture-aware, mirroring the language/knowledge concept_grounded rows.
-    ("social",    "concept_grounded"):  {"FORMULATE": 0.20, "SYNTHESIZE": 0.70,
-                                         "HYPOTHESIZE": 0.60, "SPIRIT_SELF": 0.55},
     ("coding",    "problem_solved"):    {"SYNTHESIZE": 0.7, "EVALUATE": 0.7},
     ("coding",    "test_failed"):       {"EVALUATE": 0.4, "BREAK": 0.55},
     ("self_model", "reflection_depth"): {"INTROSPECT": 0.75, "SPIRIT_SELF": 0.65},
@@ -1517,9 +1507,7 @@ class MetaCGNConsumer:
         try:
             action_idx = PRIMITIVE_INDEX.get(primitive_id, 0)
             payload = {
-                "type": "experience",  # (b) complete transition → record_experience → observe_for (DEFERRED G1)
                 "consumer": CONSUMER_NAME,
-                "concept_id": primitive_id,  # meta grounds its primitive usage (stable concept_id for match + journey)
                 "state": state_vec.tolist() if isinstance(state_vec, np.ndarray)
                          else list(state_vec),
                 "action": int(action_idx),
@@ -3188,9 +3176,7 @@ class MetaCGNConsumer:
 
     def log_haov_chain(self, chain_id: int, primitives: list,
                        dominant: Optional[str], terminal_reward: float,
-                       domain: Optional[str] = None,
-                       trigger_reason: Optional[str] = None,
-                       grounding_concept: Optional[str] = None) -> None:
+                       domain: Optional[str] = None) -> None:
         """Log chain-conclusion entry for HAOV correlation analysis.
 
         Called from meta_reasoning chain-conclude path alongside
@@ -3198,12 +3184,6 @@ class MetaCGNConsumer:
         handle_cross_consumer_signal. Join by time window (e.g. signals
         within 60s before chain start) reveals which subsystem signals
         actually predict outcome quality.
-
-        RFP_cgn_loop_closure §7.A — ``trigger_reason`` + ``grounding_concept``
-        are logged so gates G5 (share of chains with
-        trigger_reason=concept_grounding) and G11 (chains carrying a
-        grounding_concept) are checkable from the jsonl; they were absent
-        before, leaving §4.3/§4.7 unverifiable.
         """
         self._log_haov_entry({
             "kind": "chain",
@@ -3212,9 +3192,6 @@ class MetaCGNConsumer:
             "dominant": dominant,
             "terminal_reward": float(terminal_reward),
             "domain": domain,
-            "trigger_reason": str(trigger_reason) if trigger_reason else "",
-            "grounding_concept": (
-                str(grounding_concept) if grounding_concept else ""),
         })
 
     def handle_cross_consumer_signal(self, consumer: str, event_type: str,

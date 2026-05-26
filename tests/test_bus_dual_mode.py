@@ -55,34 +55,21 @@ def test_audit_against_bus_constants_clean_with_b2():
 
 
 def test_bus_ipc_socket_enabled_flag_registered():
-    """Verify the microkernel bus-mode flag is registered.
+    """Verify titan_params.toml registers the flag.
 
-    RELOCATED 2026-04-27 from titan_params.toml → config.toml (box-tunable
-    microkernel flag; see the titan_params.toml note at the old site). It is now
-    declared fleet-wide in config_schema.toml [config] (type=bool) and set
-    per-box in config.toml. The old test loaded ONLY titan_params.toml → it broke
-    the moment the flag moved (stale test). This checks the canonical schema
-    registration (box-agnostic, always present) + that the box config.toml, when
-    resolvable, declares the live value as a bool.
+    Original test asserted default=False. Flipped to True on 2026-05-01
+    (commit 45d469fe — T1 graduated back to socket-broker mode after A.S8
+    + msgpack fix). Test now just verifies the flag is present and is a
+    bool — matches whatever the config currently declares (True under
+    microkernel v2 mode).
     """
-    import tomllib
-    from pathlib import Path
-    repo = Path(__file__).resolve().parents[1]
-    schema = tomllib.load(open(repo / "titan_hcl" / "config_schema.toml", "rb"))
-    key = "microkernel.bus_ipc_socket_enabled"
-    assert key in schema["config"], \
-        f"{key} must be registered in config_schema.toml [config]"
-    assert schema["config"][key]["type"] == "bool", \
-        f"{key} schema type must be bool"
-    # When a box config.toml is resolvable, the live value must be a bool.
-    for cand in (repo / "titan_hcl" / "config.toml",
-                 Path("/home/youruser/projects/titan/titan_hcl/config.toml")):
-        if cand.exists():
-            cfg = tomllib.load(open(cand, "rb"))
-            val = cfg.get("microkernel", {}).get("bus_ipc_socket_enabled")
-            assert val is None or isinstance(val, bool), \
-                f"flag must be bool, got {type(val).__name__}"
-            break
+    from titan_hcl.config_loader import load_titan_config
+    cfg = load_titan_config()
+    micro = cfg.get("microkernel", {})
+    assert "bus_ipc_socket_enabled" in micro, \
+        "microkernel.bus_ipc_socket_enabled flag not registered"
+    assert isinstance(micro["bus_ipc_socket_enabled"], bool), \
+        f"flag must be bool, got {type(micro['bus_ipc_socket_enabled']).__name__}"
 
 
 # ── DivineBus dual-mode behavior ───────────────────────────────────────────
@@ -97,32 +84,14 @@ def test_divinebus_default_has_no_broker():
 
 
 def test_is_kernel_internal_known_names():
-    """Every kernel-internal name in the canonical allowlist returns True.
-
-    NOTE: "meditation" + "sovereignty" were REMOVED from the allowlist by
-    Phase 10K (rFP §3G; D-SPEC-57/60/64) — they became separate worker
-    subprocesses with their own BusSocketClient primary names, so no
-    kernel-side subscriber uses those names anymore. See the negative
-    assertion in test_is_kernel_internal_retired_names below.
-    """
+    """Every kernel-internal name in the canonical allowlist returns True."""
     from titan_hcl.bus import _is_kernel_internal
     for name in [
-        "guardian", "core", "kernel",
+        "guardian", "core", "meditation", "sovereignty", "kernel",
         "agency", "chat_handler", "v4_bridge",
         "state_register", "rl_proxy_stats", "api",
     ]:
         assert _is_kernel_internal(name), f"{name} should be kernel-internal"
-
-
-def test_is_kernel_internal_retired_names():
-    """meditation + sovereignty are NO LONGER kernel-internal — they're
-    standalone worker subprocesses (Phase 10K rFP §3G / D-SPEC-57/60/64).
-    Locks in the retirement so a future refactor can't silently re-add them."""
-    from titan_hcl.bus import _is_kernel_internal
-    for name in ["meditation", "sovereignty"]:
-        assert not _is_kernel_internal(name), (
-            f"{name} was retired from the kernel-internal allowlist "
-            "(now a separate worker subprocess) — must return False")
 
 
 def test_is_kernel_internal_proxy_suffix():

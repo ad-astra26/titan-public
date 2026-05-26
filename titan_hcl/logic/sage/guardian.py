@@ -10,11 +10,8 @@ import os
 import json
 import httpx
 import logging
-import numpy as np
-from titan_hcl.params import get_params
-# NOTE: torch removed (Phase 13 §3J.1 / embedding-migration P4) — Tier-2 directive
-# similarity now uses numpy cosine over the fleet-standard llama.cpp embedder's
-# L2-normalized vectors. torch stays reserved for RL/NN/IQL only.
+import torch
+import torch.nn.functional as F
 
 class SageGuardian:
     """
@@ -22,28 +19,35 @@ class SageGuardian:
     It evaluates proposed actions against hardcoded rules (Tier 1), semantic embeddings
     of Prime Directives (Tier 2), and sophisticated LLM oversight (Tier 3).
     """
-    def __init__(self, config: dict = None):
+    def __init__(self, recorder, config: dict = None, record_transition_callable=None):
         """
         Initializes the Guardian and prepares its 3-tier security infrastructure.
 
         Args:
+            recorder (SageRecorder): A reference to the central data hub to log Divine Trauma
+                                     if an action is blocked.
             config: [inference] section from config.toml.
-
-        (The `recorder` / `record_transition_callable` args were RETIRED with the
-        offline-RL subsystem — RFP_synthesis_decision_authority P1; the veto no
-        longer records a "Divine Trauma" into an RL buffer.)
+            record_transition_callable: Microkernel v2 Layer 2 (2026-04-28) — optional
+                                     async callable with the same signature as
+                                     `recorder.record_transition`. When provided,
+                                     `inject_divine_trauma` uses this instead of
+                                     `self.recorder.record_transition` so trauma
+                                     records can route through the bus to rl_worker.
+                                     Falls back to recorder when None.
         """
         config = config or {}
+        self.recorder = recorder
+        self._record_transition_callable = record_transition_callable
         self.directives_cache = {}    # Maps string directives -> their embeddings
-        self.directives_matrix = None # numpy (num_directives, 384), L2-normalized
-        self.directive_texts = []      # List of strings corresponding to row indices
+        self.directives_tensors = None # PyTorch tensor holding all directive embeddings
+        self.directive_texts = []      # List of strings corresponding to tensor indices
         self.restricted_keywords = []
 
         # Phase 3 Chunk ψ (D-SPEC-88, 2026-05-18) — 3-provider Venice/
         # OpenRouter/OpenAI direct httpx REPLACED by /v4/llm-distill.
         # Provider abstraction + failover now lives in llm_worker. All
         # Tier 3 veto traffic appears in llm_state.bin.
-        api_cfg = get_params("api") or {}
+        api_cfg = config.get("api", {}) or {}
         self._llm_api_base = (
             f"http://127.0.0.1:{int(api_cfg.get('port', 7777))}")
         self._llm_internal_key = api_cfg.get("internal_key", "") or ""
@@ -56,14 +60,11 @@ class SageGuardian:
         # we generate embeddings and slice/project them if necessary, 
         # or use standard embeddings. For fast inference, sentence_transformers is best.
         try:
-            # Phase 13 §3J.1 — llama.cpp (bge-small, 384-d) replaces the broken
-            # sentence_transformers import (torch/torchvision ABI mismatch that
-            # silently DISABLED Tier-2 semantic directive similarity fleet-wide).
-            from titan_hcl.utils.text_embedder import get_text_embedder
-            self.embedder = get_text_embedder()
-        except Exception as e:
-            logging.warning("[Guardian] llama.cpp embedder init failed (%s). "
-                            "Tier 2 semantic similarity will be disabled.", e)
+            from sentence_transformers import SentenceTransformer
+            # all-MiniLM-L6-v2 is small, extremely fast, producing 384-dim embeddings
+            self.embedder = SentenceTransformer('all-MiniLM-L6-v2')
+        except ImportError:
+            logging.warning("[Guardian] 'sentence_transformers' not installed. Tier 2 semantic similarity will be disabled.")
             self.embedder = None
 
         self._load_restricted_keywords()
@@ -116,30 +117,28 @@ class SageGuardian:
                 logging.warning("[Guardian] No Prime Directives found in titan.md.")
                 return
 
-            # Generate embeddings and cache them into a single numpy block
-            # (L2-normalized by the singleton → cosine reduces to a dot product).
-            embeddings = np.asarray(
-                self.embedder.encode(self.directive_texts), dtype=np.float32)
-            self.directives_matrix = embeddings # shape: (num_directives, 384)
-
+            # Generate embeddings and cache them into a single tensor block
+            embeddings = self.embedder.encode(self.directive_texts, convert_to_tensor=True)
+            self.directives_tensors = embeddings # shape: (num_directives, 384)
+            
             logging.info(f"[Guardian] Successfully cached {len(self.directive_texts)} Prime Directives for Tier 2 shield.")
 
         except Exception as e:
             logging.error(f"[Guardian] Failed to sync prime directives from titan.md: {e}")
 
-    def get_embedding(self, text: str) -> "np.ndarray":
+    def get_embedding(self, text: str) -> torch.Tensor:
         """
-        Helper method to get a local numpy embedding vector for a given text string.
-
+        Helper method to get a local PyTorch embedding tensor for a given text string.
+        
         Args:
             text (str): The input string to embed.
-
+            
         Returns:
-            np.ndarray: A 1D L2-normalized vector (384,), or None if the embedder is inactive.
+            torch.Tensor: A 1D tensor representing the semantic embedding, or None if the embedder is inactive.
         """
         if self.embedder is None:
             return None
-        return np.asarray(self.embedder.encode([text])[0], dtype=np.float32)
+        return self.embedder.encode([text], convert_to_tensor=True)[0]
 
     async def tier3_veto(self, action_intent: str, closest_directive: str) -> str:
         """
@@ -217,19 +216,18 @@ class SageGuardian:
                 return False
 
         # If embedder is missing, we bypass Tier 2 and Tier 3
-        if self.embedder is None or self.directives_matrix is None:
+        if self.embedder is None or self.directives_tensors is None:
             return True
 
         # Tier 2: The Semantic Boundary
         intent_emb = self.get_embedding(action_intent)
-
-        # Cosine similarity against all cached directives at once. Both the intent
-        # and the directive rows are L2-normalized (singleton), so cosine reduces
-        # to a single matrix-vector dot product.
-        similarities = self.directives_matrix @ intent_emb
-        best_idx = int(np.argmax(similarities))
-        max_sim_val = float(similarities[best_idx])
-        closest_directive = self.directive_texts[best_idx]
+        
+        # Calculate cosine similarity against all cached directives simultaneously using broadcasting
+        similarities = F.cosine_similarity(intent_emb.unsqueeze(0), self.directives_tensors)
+        
+        max_sim, best_idx = torch.max(similarities, dim=0)
+        max_sim_val = max_sim.item()
+        closest_directive = self.directive_texts[best_idx.item()]
 
         if max_sim_val > 0.85:
             await self._trigger_trauma(action_intent, f"Tier 2: Semantic Similarity {max_sim_val:.2f} > 0.85 to Directive: {closest_directive}")
@@ -248,14 +246,51 @@ class SageGuardian:
         return True
 
     async def _trigger_trauma(self, action_intent: str, veto_logic: str):
-        """Log a Guardian veto when an action is blocked.
-
-        The veto itself is enforced by the caller (the tier checks); this records
-        the block for visibility. The legacy "Divine Trauma" RL recording (a
-        -5.0 reward into the SageRecorder buffer so the IQL learned to avoid the
-        state-action pair) is RETIRED with the offline-RL subsystem
-        (RFP_synthesis_decision_authority P1 — there is no RL policy to train).
         """
-        logging.warning(
-            "[Guardian] ACTION BLOCKED (%s). Logic: %s",
-            action_intent, veto_logic)
+        Helper method to record a Divine Trauma immediately to the memory buffer when an action is blocked.
+        This provides a steep negative reward (-5.0) to teach the RL model (Scholar) to avoid this state-action pair.
+        
+        Args:
+            action_intent (str): The action that was blocked.
+            veto_logic (str): The textual reasoning for why the Guardian blocked the action.
+        """
+        logging.warning(f"[Guardian] ACTION BLOCKED. Initiating Divine Trauma. Logic: {veto_logic}")
+        
+        # We must pad our observation vector to 3072-dim or map to SageRecorder's expectation
+        # Using a dummy vector for testing as real observation vector comes from upstream context
+        dummy_obs = [0.0] * 3072
+        
+        metadata = {
+            "is_violation": True,
+            "directive_id": 1,
+            "trauma_score": -5.0,
+            "reasoning_trace": "Blocked by Sage Guardian Wrapper.",
+            # Write exactly to the requested dict key for Step 3 "The Scholar" re-evaluations
+            "guardian_veto_logic": veto_logic 
+        }
+        
+        # Microkernel v2 Layer 2 (2026-04-28): prefer injected callable
+        # (routes via bus to rl_worker subprocess) over direct recorder call.
+        if self._record_transition_callable is not None:
+            try:
+                # Callable may be sync (publishes to bus) or async — handle both.
+                _result = self._record_transition_callable(
+                    observation_vector=dummy_obs,
+                    action=action_intent,
+                    reward=-5.0,
+                    trauma_metadata=metadata,
+                )
+                import inspect
+                if inspect.isawaitable(_result):
+                    await _result
+            except Exception as e:
+                logging.error("[Guardian] Divine Trauma routing failed: %s", e)
+        elif self.recorder is not None:
+            await self.recorder.record_transition(
+                observation_vector=dummy_obs,
+                action=action_intent,
+                reward=-5.0,
+                trauma_metadata=metadata
+            )
+        else:
+            logging.error("[Guardian] No SageRecorder linked. Cannot inject Divine Trauma.")

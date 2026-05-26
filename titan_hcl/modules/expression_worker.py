@@ -94,8 +94,6 @@ from queue import Empty
 from typing import Any, Optional
 
 from titan_hcl import bus
-from titan_hcl.core.module_error_handler import with_error_envelope
-from titan_hcl.errors import Severity as _phase11_sev
 
 logger = logging.getLogger(__name__)
 
@@ -106,7 +104,6 @@ MODULE_NAME = "expression_worker"
 _HEARTBEAT_INTERVAL_S = 10.0            # SPEC §10.B MODULE_HEARTBEAT_INTERVAL_S
 _POLL_INTERVAL_S = 0.2                  # recv loop poll cadence
 _SHM_PUBLISH_INTERVAL_S = 1.0           # expression_composites_state.bin 1 Hz
-_STATE_CHECKPOINT_INTERVAL_S = 300.0   # periodic edge_detector disk checkpoint
 _STATS_NOTIFY_INTERVAL_S = 5.0          # EXPRESSION_COMPOSITES_UPDATED bus notify cadence
 
 # Internal evaluate_all cadence. Originally the PLAN proposed KERNEL_EPOCH_TICK
@@ -146,11 +143,6 @@ _OPTIONAL_TOPICS = [
     "EXPRESSION_RELIEF",
     "DREAM_STATE_CHANGED",
     "REASONING_STATS_UPDATED",
-    # L3 housekeeping closure 2026-05-26: cross-process translator
-    # stats bridge — parent (translator owner under l0_rust=true)
-    # publishes a snapshot every ~5s; we cache it for the next 1Hz
-    # SHM publish so translator-derived fields stop reading defaults.
-    "EXPRESSION_TRANSLATOR_STATS_UPDATED",
 ]
 
 
@@ -300,7 +292,6 @@ def _drive_evaluate_all(
     vocabulary_confidence: float = 1.0,
     developmental_age: int = 0,
     dream_state_gates_fire: bool = False,
-    consume_overlay: dict | None = None,
 ) -> dict:
     """Drive ExpressionManager.evaluate_all + Tier-1 SPEAK detection +
     per-fire bus emissions (EXPRESSION_FIRED + NS_REWARD + META_CGN_SIGNAL
@@ -321,29 +312,6 @@ def _drive_evaluate_all(
         # No hormone state yet — nothing to evaluate. evaluate_all would
         # short-circuit on zero hormones anyway; skip cleanly.
         return {"tier2_fired": tier2_fired, "speak_pending": speak_pending}
-
-    # Optimistic local depletion overlay (2026-06-01, Maker option 2): mirror
-    # the monolith's SYNCHRONOUS in-process consumption across the Phase C
-    # split. On fire we emit HORMONE_CONSUME to cognitive_worker (the
-    # authoritative NNS hormonal owner), but that round-trips bus→NNS→SHM and
-    # lands a few ticks later — long enough to re-fire a burst before the real
-    # depletion is visible. So we ALSO subtract the in-flight consumption
-    # locally and reconcile it against the NNS's actual SHM drops: the urge
-    # reflects the spend immediately, the agent doesn't re-fire while the real
-    # depletion is in transit, and there is NO clock — only Titan's own
-    # hormone levels (the NNS remains the single source of truth via SHM).
-    if consume_overlay is not None:
-        _consumed = consume_overlay.setdefault("consumed", {})
-        _prev_shm = consume_overlay.setdefault("prev_shm", {})
-        for _h, _lvl in hormone_levels.items():
-            _drop = _prev_shm.get(_h, _lvl) - _lvl   # NNS applied our consume
-            if _drop > 0.0 and _h in _consumed:
-                _consumed[_h] = max(0.0, _consumed[_h] - _drop)
-            _prev_shm[_h] = _lvl                     # track RAW shm
-        hormone_levels = {
-            _h: max(0.0, _lvl - _consumed.get(_h, 0.0))
-            for _h, _lvl in hormone_levels.items()
-        }
 
     if dream_state_gates_fire:
         # Dream state suppresses Tier-2 fires (matches the legacy gate
@@ -396,39 +364,6 @@ def _drive_evaluate_all(
             # subprocesses subscribed via separate topic.
             _send_msg(send_queue, bus.EXPRESSION_FIRED, name, "timechain",
                       ef_payload)
-
-            # 1b) HORMONE_CONSUME — deplete the driving hormones so the urge
-            #     drops after firing. Restores the consumption→refractory loop
-            #     the Phase C split severed: evaluate_all runs here with
-            #     hormonal_system=None, so the in-proc depletion never fires and
-            #     composites would otherwise re-fire every tick (EXPRESSION.SOCIAL
-            #     runaway, 2026-06-01). Consumed by COGNITIVE_WORKER, which owns
-            #     the NNS HormonalSystem published to nns_hormonal_state.bin —
-            #     the exact instance HormonalShmReader feeds back into this
-            #     worker's evaluate_all. (hormonal_worker owns a DIFFERENT
-            #     hormonal_state.bin the urge never reads — routing there did
-            #     nothing.) dst="all" mirrors the sibling NS_REWARD emit;
-            #     cognitive_worker's broadcast filter selects it.
-            _consumption = tf.get("consumption", {}) or {}
-            if _consumption:
-                _send_msg(send_queue, bus.HORMONE_CONSUME, name, "all", {
-                    "consumption": _consumption,
-                    "composite": composite_name,
-                    "src": name,
-                    "ts": time.time(),
-                })
-                # Optimistic local depletion (option 2): grow the overlay by
-                # the SAME proportional delta HormonalPressure.consume() will
-                # apply on the NNS, computed against the raw SHM level — so the
-                # local estimate matches the authoritative depletion and the
-                # SHM-drop reconciliation above cancels cleanly once it lands.
-                if consume_overlay is not None:
-                    _ov = consume_overlay.setdefault("consumed", {})
-                    _raw_shm = consume_overlay.get("prev_shm", {})
-                    for _h, _amt in _consumption.items():
-                        _raw = float(_raw_shm.get(_h, 0.0))
-                        _frac = min(1.0, float(_amt) / max(0.01, _raw + 0.1))
-                        _ov[_h] = _ov.get(_h, 0.0) + _raw * _frac
 
             # 2) NS_REWARD — cognitive_worker subscribes and calls
             #    record_outcome on its NeuralNervousSystem instance.
@@ -512,12 +447,9 @@ def _drive_evaluate_all(
                     "[ExpressionWorker] strong_composition catalyst raised: "
                     "%s", _caterr)
 
-            # 5) Per-fire log for non-SPEAK fires. DEBUG, not INFO: this is a
-            # normal high-frequency operational event — at INFO it was a top
-            # /var/log filler on the shared box
-            # (BUG-EXPRESSION-OUTER-INFO-LOG-VERBOSITY-20260530).
+            # 5) Info log for non-SPEAK fires (matches legacy semantics).
             if composite_name != "SPEAK":
-                logger.debug(
+                logger.info(
                     "[EXPRESSION.%s] FIRED — urge=%.3f, helper=%s, "
                     "intensity=%.3f",
                     composite_name, urge, tf.get("action_helper", ""),
@@ -533,20 +465,6 @@ def _drive_evaluate_all(
 # ── Main entry ────────────────────────────────────────────────────────
 
 
-# Phase 11 §11.I.3 / §11.I.5 (Chunk 11N) — module-level readiness sentinel.
-# Flipped True after ExpressionManager + HormonalShmReader + state publisher
-# init complete. Gates SHM-slot heartbeat so titan_hcl's 1Hz poll sees real
-# liveness rather than the boot-time "subscribed-but-not-warm" lie.
-from titan_hcl.modules._heartbeat_grace import (
-    boot_deadline_from_now, shm_heartbeat_allowed,
-)
-from titan_hcl.params import get_params
-
-_WORKER_READY: bool = False
-_BOOT_DEADLINE = None  # boot-grace deadline (monotonic); None=no grace
-
-
-@with_error_envelope(module_name="expression_worker", subsystem="entry", severity=_phase11_sev.FATAL)
 def expression_worker_main(recv_queue, send_queue, name: str,
                            config: dict) -> None:
     """Main loop for the expression_worker subprocess.
@@ -559,38 +477,11 @@ def expression_worker_main(recv_queue, send_queue, name: str,
     + EXPRESSION_COMPOSITES_UPDATED at 5s coalesced + composite ledger to
     expression_composites_state.bin at 1 Hz.
     """
-    # Phase 11 §11.I.5 (Chunk 11N) — readiness flag reset per entry.
-    global _WORKER_READY, _BOOT_DEADLINE
-    _WORKER_READY = False
-    _BOOT_DEADLINE = boot_deadline_from_now()
-
     # === BOILERPLATE: spawn-mode sys.path bootstrap ===
     project_root = os.path.normpath(
         os.path.join(os.path.dirname(__file__), "..", ".."))
     if project_root not in sys.path:
         sys.path.insert(0, project_root)
-
-    # ── Phase 11 §11.I.5 / Chunk 11N — SHM state-slot writer (G21 per worker) ──
-    # Constructed BEFORE slow ExpressionManager + HormonalShmReader init so
-    # the slot publishes state="starting" immediately. Periodic + heartbeat
-    # paths republish state_writer.heartbeat() so guardian_hcl staleness
-    # detector survives the boot window.
-    _state_writer = None
-    try:
-        from titan_hcl.core.module_state import (
-            BootPriority,
-            ModuleStateWriter,
-        )
-        _state_writer = ModuleStateWriter(
-            module_name="expression_worker",
-            layer="L2",
-            boot_priority=BootPriority.OPTIONAL_POST_BOOT,
-        )
-        _state_writer.write_state("starting")
-    except Exception as _sw_err:  # noqa: BLE001
-        logger.warning(
-            "[ExpressionWorker] Phase 11 ModuleStateWriter init failed "
-            "(continuing on legacy path): %s", _sw_err)
 
     # Build subscribe-topics list, conditionally adding optionals if the
     # bus.py constants exist (forward-compat per template).
@@ -621,7 +512,7 @@ def expression_worker_main(recv_queue, send_queue, name: str,
 
     from titan_hcl.core.state_registry import resolve_titan_id
     titan_id = (
-        (get_params("info_banner") or {}).get("titan_id")
+        (config.get("info_banner", {}) or {}).get("titan_id")
         or resolve_titan_id()
     )
     boot_ts = time.time()
@@ -648,22 +539,6 @@ def expression_worker_main(recv_queue, send_queue, name: str,
             "[ExpressionWorker] HormonalShmReader BOOT FAILED — composites "
             "will see empty hormone dict and never fire: %s",
             _hrerr, exc_info=True)
-
-    # === developmental_age (π-clusters) SHM reader ===
-    # BUG (2026-06-20): nobody injects developmental_age into KERNEL_EPOCH_TICK,
-    # so the cached `_developmental_age` stayed 0 FOREVER → the maturity-gated
-    # composites KIN_SENSE (gate=50) and LONGING (gate=80) could NEVER fire even
-    # on a 12330-π-cluster Titan. The real value lives in the dream_state SHM slot
-    # (same source the dashboard /v4/pi-heartbeat reads). Read it directly (G18).
-    dev_age_reader = None
-    try:
-        from titan_hcl.logic.dream_state_reader import DreamStateReader
-        dev_age_reader = DreamStateReader(titan_id=titan_id)
-    except Exception as _darerr:
-        logger.warning(
-            "[ExpressionWorker] DreamStateReader (developmental_age) BOOT "
-            "FAILED — maturity-gated composites stay gated at age 0: %s",
-            _darerr)
 
     # === MODULE-SPECIFIC: SHM publisher init (reuses existing
     # expression_state.bin slot per logic/expression_state_publisher.py;
@@ -695,32 +570,10 @@ def expression_worker_main(recv_queue, send_queue, name: str,
     _dream_active = False
     _developmental_age = 0  # default; updated when pi_monitor publishes
 
-    # L3 housekeeping closure 2026-05-26: cross-process ExpressionTranslator
-    # stats cache. Main plugin emits EXPRESSION_TRANSLATOR_STATS_UPDATED
-    # every ~5s under l0_rust_enabled=true; we cache the most recent
-    # snapshot here and feed it into the 1Hz SHM publish so the
-    # translator-derived fields on the slot (sovereignty_ratio,
-    # learned_actions, llm_actions, total_actions, top_mappings,
-    # total_learned_pairs, posture_authenticity_ratio_30) carry real
-    # values instead of the default stubs. None means no snapshot has
-    # arrived yet (cold start) — publisher falls back to defaults.
-    _translator_stats_cache: dict | None = None
-
-    # Phase 11 §11.I.2 — slot transition: starting → booted (D-SPEC-141 / v1.65.0).
-    # MODULE_READY bus emit DELETED per locked D2 (no shim, no dual-publish).
-    # EXPRESSION_WORKER_READY remains as a peer-broadcast (not a guardian
-    # readiness probe — informational only).
-    _WORKER_READY = True
-    if _state_writer is not None:
-        try:
-            _state_writer.write_state("booted")
-            logger.info(
-                "[ExpressionWorker] Phase 11 §11.I.2 — SHM slot state=booted "
-                "(awaiting MODULE_PROBE_REQUEST from titan_hcl)")
-        except Exception as _swb_err:  # noqa: BLE001
-            logger.warning(
-                "[ExpressionWorker] Phase 11 write_state(booted) failed: %s",
-                _swb_err)
+    # MODULE_READY + EXPRESSION_WORKER_READY (informational).
+    _send_msg(send_queue, bus.MODULE_READY, name, "guardian", {
+        "titan_id": titan_id, "ts": boot_ts,
+    })
     if hasattr(bus, "EXPRESSION_WORKER_READY"):
         _send_msg(send_queue, bus.EXPRESSION_WORKER_READY, name, "all", {
             "titan_id": titan_id, "ts": boot_ts,
@@ -729,11 +582,6 @@ def expression_worker_main(recv_queue, send_queue, name: str,
     # === MODULE-SPECIFIC: 1Hz SHM publisher thread + 5s STATS notify +
     # 5s evaluate_all driver thread (live-verified necessary 2026-05-15 —
     # see _EVALUATE_ALL_INTERVAL_S rationale at the top of the file).
-    # Optimistic local-depletion overlay (option 2) — shared across BOTH
-    # evaluate paths (periodic timer + KERNEL_EPOCH_TICK) so in-flight
-    # expression consumption is reflected immediately and reconciled against
-    # the NNS's authoritative SHM drops. {"consumed": {h: amt}, "prev_shm": {…}}
-    _consume_overlay: dict = {}
     _periodic_stop = threading.Event()
 
     def _periodic_publish_loop():
@@ -762,7 +610,6 @@ def expression_worker_main(recv_queue, send_queue, name: str,
                         vocabulary_confidence=1.0,
                         developmental_age=_developmental_age,
                         dream_state_gates_fire=_dream_active,
-                        consume_overlay=_consume_overlay,
                     )
                     if result_p["speak_pending"]:
                         speak_comp_p = expression_manager.composites.get(
@@ -791,17 +638,11 @@ def expression_worker_main(recv_queue, send_queue, name: str,
                 if state_publisher is not None and \
                         now - last_shm > _SHM_PUBLISH_INTERVAL_S:
                     try:
-                        # L3 housekeeping 2026-05-26: pass the cached
-                        # translator_stats snapshot (received every ~5s
-                        # via EXPRESSION_TRANSLATOR_STATS_UPDATED from
-                        # main plugin) so translator-derived fields on
-                        # the SHM slot stop reading defaults. None →
-                        # cold-start or l0_rust=false fallback (parent
-                        # publishes the slot directly in that mode and
-                        # this worker isn't writing).
-                        state_publisher.publish(
-                            None, expression_manager,
-                            translator_stats=_translator_stats_cache)
+                        # translator=None — ExpressionTranslator lives in
+                        # main plugin process; its fields are published
+                        # as defaults until a follow-up rFP migrates the
+                        # translator state into this worker.
+                        state_publisher.publish(None, expression_manager)
                     except Exception as _shmerr:
                         logger.warning(
                             "[ExpressionWorker] state publish raised: %s",
@@ -831,49 +672,11 @@ def expression_worker_main(recv_queue, send_queue, name: str,
 
     # === Main recv loop ===
     last_heartbeat = time.time()
-    last_state_checkpoint = time.time()  # first checkpoint ~5min after boot
-    _ckpt_thread = [None]                 # single-slot non-blocking writer
     while True:
         now = time.time()
         if now - last_heartbeat > _HEARTBEAT_INTERVAL_S:
             _send_heartbeat(send_queue, name)
-            # Phase 11 §11.I.5 — SHM-slot heartbeat sidecar.
-            if _state_writer is not None and shm_heartbeat_allowed(_WORKER_READY, _BOOT_DEADLINE):
-                try:
-                    _state_writer.heartbeat()
-                except Exception:  # noqa: BLE001
-                    pass
             last_heartbeat = now
-
-        # ── Periodic edge_detector disk checkpoint (survives ANY crash) ──
-        # SAVE_NOW persists composite_meta_cgn only on graceful shutdown, so an
-        # ungraceful death (shm_pid_dead / SIGKILL) loses all edge-detector
-        # learning since boot. Snapshot state_dict() on the main thread (cheap,
-        # consistent), then offload the disk load+merge+write to a single-slot
-        # daemon thread so it never blocks the heartbeat under IO/swap pressure.
-        if (now - last_state_checkpoint > _STATE_CHECKPOINT_INTERVAL_S
-                and (_ckpt_thread[0] is None or not _ckpt_thread[0].is_alive())):
-            last_state_checkpoint = now
-            try:
-                _edge_snapshot = edge_holder.state_dict()
-            except Exception:  # noqa: BLE001
-                _edge_snapshot = None
-            if _edge_snapshot is not None:
-                def _do_ckpt(_snap=_edge_snapshot):
-                    try:
-                        from titan_hcl.logic.edge_detector_persistence import (
-                            save_edge_detector_state, load_edge_detector_state,
-                        )
-                        blob = load_edge_detector_state() or {}
-                        blob["composite_meta_cgn"] = _snap
-                        save_edge_detector_state(blob)
-                    except Exception as _ckpt_err:  # noqa: BLE001
-                        logger.warning(
-                            "[ExpressionWorker] periodic checkpoint failed: %s",
-                            _ckpt_err)
-                _ckpt_thread[0] = threading.Thread(
-                    target=_do_ckpt, daemon=True, name="expression-checkpoint")
-                _ckpt_thread[0].start()
 
         try:
             msg = recv_queue.get(timeout=_POLL_INTERVAL_S)
@@ -882,27 +685,6 @@ def expression_worker_main(recv_queue, send_queue, name: str,
         except (KeyboardInterrupt, SystemExit):
             break
 
-        msg_type = msg.get("type", "")
-
-        # ── Phase 11 §11.I.3 — MODULE_PROBE_REQUEST handler ─────────────
-        if msg_type == bus.MODULE_PROBE_REQUEST and _state_writer is not None:
-            try:
-                from titan_hcl.core.probe_dispatcher import (
-                    handle_module_probe_request,
-                )
-                handle_module_probe_request(
-                    msg,
-                    probe_fn=None,
-                    send_queue=send_queue,
-                    module_name=name,
-                    state_writer=_state_writer,
-                )
-            except Exception as _probe_err:  # noqa: BLE001
-                logger.warning(
-                    "[ExpressionWorker] MODULE_PROBE_REQUEST handler failed: %s",
-                    _probe_err)
-            continue
-
         # B.2.1 supervision-transfer dispatch (boilerplate).
         try:
             from titan_hcl.core import worker_swap_handler as _swap
@@ -910,6 +692,8 @@ def expression_worker_main(recv_queue, send_queue, name: str,
                 continue
         except Exception:
             pass
+
+        msg_type = msg.get("type", "")
 
         if msg_type == bus.MODULE_SHUTDOWN:
             logger.info(
@@ -936,22 +720,9 @@ def expression_worker_main(recv_queue, send_queue, name: str,
             # Drive evaluate_all on each cognitive epoch (per Maker Q2).
             payload = msg.get("payload", {}) or {}
             try:
-                # developmental_age PRIMARY source = dream_state SHM slot (the real
-                # π-cluster count); the KERNEL_EPOCH_TICK payload does NOT carry it
-                # (no publisher injects it → it stayed 0 forever, permanently gating
-                # KIN_SENSE/LONGING). Fall back to payload, then last cached value.
-                _da = 0
-                if dev_age_reader is not None:
-                    try:
-                        _da = int(dev_age_reader.read().get(
-                            "developmental_age", 0) or 0)
-                    except Exception:
-                        _da = 0
-                if not _da:
-                    _da = int(payload.get("developmental_age", _developmental_age)
-                              or _developmental_age)
-                if _da:
-                    _developmental_age = _da
+                _developmental_age = int(
+                    payload.get("developmental_age", _developmental_age)
+                    or _developmental_age)
             except Exception:
                 pass
 
@@ -974,7 +745,6 @@ def expression_worker_main(recv_queue, send_queue, name: str,
                 vocabulary_confidence=1.0,
                 developmental_age=_developmental_age,
                 dream_state_gates_fire=_dream_active,
-                consume_overlay=_consume_overlay,
             )
 
             # SPEAK_REQUEST_PENDING — cognitive_worker subscribes and
@@ -1003,31 +773,13 @@ def expression_worker_main(recv_queue, send_queue, name: str,
         if hasattr(bus, "DREAM_STATE_CHANGED") and \
                 msg_type == bus.DREAM_STATE_CHANGED:
             try:
-                # Payload key is `is_dreaming` (dream_state_worker canonical) —
-                # `dreaming` was always False, so expression never saw dreams.
                 _dream_active = bool(
-                    (msg.get("payload", {}) or {}).get("is_dreaming", False))
+                    (msg.get("payload", {}) or {}).get("dreaming", False))
                 logger.info(
                     "[ExpressionWorker] DREAM_STATE_CHANGED: dreaming=%s",
                     _dream_active)
             except Exception:
                 pass
-            continue
-
-        # L3 housekeeping 2026-05-26: cache translator stats snapshot
-        # from main plugin so the next 1Hz SHM publish carries real
-        # values for translator-derived fields. ~5s emit cadence from
-        # parent under l0_rust_enabled=true.
-        if hasattr(bus, "EXPRESSION_TRANSLATOR_STATS_UPDATED") and \
-                msg_type == bus.EXPRESSION_TRANSLATOR_STATS_UPDATED:
-            try:
-                pl = msg.get("payload") or {}
-                if isinstance(pl, dict):
-                    _translator_stats_cache = dict(pl)
-            except Exception as _tserr:
-                logger.debug(
-                    "[ExpressionWorker] EXPRESSION_TRANSLATOR_STATS_UPDATED "
-                    "cache update raised: %s", _tserr)
             continue
 
         logger.debug(

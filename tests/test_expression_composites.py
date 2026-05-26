@@ -3,7 +3,6 @@ import pytest
 from titan_hcl.logic.expression_composites import (
     ExpressionComposite, ExpressionManager,
     create_speak, create_art, create_music, create_social,
-    create_kin_sense, create_longing,
 )
 
 
@@ -34,24 +33,6 @@ class TestExpressionComposite:
             {"CREATIVITY": 2.0, "REFLECTION": 2.0, "EMPATHY": 2.0},
             vocabulary_confidence=0.1)
         assert result["should_fire"] is False
-
-    def test_maturity_gate_blocks_then_unblocks(self):
-        """REGRESSION (2026-06-20): KIN_SENSE(gate=50) / LONGING(gate=80) never
-        fired because expression_worker fed developmental_age=0 forever (the
-        KERNEL_EPOCH_TICK payload never carried it). The gate logic itself is
-        correct — high urge fires ONLY once developmental_age >= the gate. The
-        worker fix feeds the real π-cluster count (12330 live) from the
-        dream_state SHM slot so a mature Titan can finally seek kin / feel longing."""
-        for create, gate in ((create_kin_sense, 50), (create_longing, 80)):
-            comp = create()
-            assert comp.maturity_gate == gate
-            hi = {"DA": 3.0, "EMPATHY": 3.0, "REFLECTION": 3.0, "ENDORPHIN": 3.0,
-                  "OXYTOCIN": 3.0, "CORTISOL": 3.0, "CREATIVITY": 3.0}
-            # Immature → gated off regardless of urge.
-            assert comp.evaluate(hi, developmental_age=0)["should_fire"] is False
-            # Mature (real live value 12330) → gate passes; fires if urge>=thr.
-            res = comp.evaluate(hi, developmental_age=12330)
-            assert res["should_fire"] is True, f"{comp.name} should fire when mature"
 
     def test_hormonal_depletion_eventually_pauses(self):
         """Per design (expression_composites.py:124-127): no fixed cooldown.
@@ -133,52 +114,6 @@ class TestExpressionManager:
             "INSPIRATION": 2.0, "IMPULSE": 2.0,
         })
         assert len(fired) >= 1  # At least SPEAK should fire
-
-    def test_evaluate_all_exposes_per_hormone_consumption(self):
-        """2026-06-01: fired dicts carry the per-hormone consumption so a
-        cross-process caller (expression_worker, hormonal_system=None) can
-        publish HORMONE_CONSUME and deplete the hormone owner's levels. This
-        is the data that restores the severed consumption→refractory loop."""
-        from titan_hcl.logic.expression_composites import create_social
-        mgr = ExpressionManager()
-        mgr.register(create_social())
-        fired = mgr.evaluate_all(
-            {"EMPATHY": 2.0, "CURIOSITY": 2.0, "IMPULSE": 2.0},
-            vocabulary_confidence=1.0)
-        assert len(fired) == 1
-        consumption = fired[0]["consumption"]
-        # SOCIAL weights {EMPATHY:0.5, CURIOSITY:0.3, IMPULSE:0.2} × rate 0.55
-        assert set(consumption) == {"EMPATHY", "CURIOSITY", "IMPULSE"}
-        assert all(v > 0 for v in consumption.values())
-
-    def test_cross_process_consumption_pauses_social(self):
-        """End-to-end of the restored loop: applying each fire's consumption
-        dict to a separate hormone store (mimicking hormonal_worker.consume
-        over the bus) drives the SOCIAL urge below threshold — proving the
-        runaway stops once depletion is actually applied cross-process."""
-        from titan_hcl.logic.expression_composites import create_social
-        from titan_hcl.logic.hormonal_pressure import HormonalPressure
-        social = create_social()
-        # Separate hormone store = the hormonal_worker's owned levels.
-        store = {n: HormonalPressure(name=n, base_secretion_rate=0.0,
-                                     stimulus_sensitivity=1.0, decay_rate=0.0,
-                                     fire_threshold=0.5, refractory_strength=0.8,
-                                     refractory_decay=0.02)
-                 for n in ("EMPATHY", "CURIOSITY", "IMPULSE")}
-        for h in store.values():
-            h.level = 2.0
-        fires = 0
-        for _ in range(40):
-            levels = {n: h.level for n, h in store.items()}
-            if not social.evaluate(levels)["should_fire"]:
-                break
-            consumption = social.fire()["consumption"]
-            for n, amt in consumption.items():          # hormonal_worker side
-                store[n].consume(amt)
-            fires += 1
-        levels = {n: h.level for n, h in store.items()}
-        assert social.evaluate(levels)["should_fire"] is False
-        assert 0 < fires < 40   # paused by depletion, not by iteration cap
 
     def test_stats(self):
         mgr = ExpressionManager()

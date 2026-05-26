@@ -68,13 +68,18 @@ class KernelView(Protocol):
         """Guardian instance — module supervisor.
 
         Same circular-import caveat as `bus`. TitanKernel returns
-        a `titan_hcl.guardian_hcl.Guardian`.
+        a `titan_hcl.guardian.Guardian`.
         """
         ...
 
-    # state_register property RETIRED — RFP_g18 §7.B (2026-06-22). The legacy
-    # in-process state buffer is no longer instantiated by the kernel; trinity
-    # STATE is read from SHM (the RegistryBank / ShmReaderBank component slots).
+    @property
+    def state_register(self) -> object:
+        """StateRegister instance — legacy in-process state buffer.
+
+        Read path for subsystems that haven't yet migrated to the shm
+        RegistryBank. Will be deprecated once all readers use shm.
+        """
+        ...
 
     @property
     def registry_bank(self) -> object:
@@ -115,9 +120,8 @@ class KernelView(Protocol):
     @property
     def config(self) -> dict:
         """Read-only view of the full merged config (config.toml +
-        ~/.titan/secrets.toml). Mutation is discouraged; dynamic updates
-        flow via SHM (the kernel config daemon re-seeds slots on a config
-        edit; workers re-apply on heartbeat) — see RFP_config_as_shm_state.
+        ~/.titan/secrets.toml). Mutation is discouraged; use the
+        CONFIG_RELOAD bus message path for dynamic updates.
         """
         ...
 

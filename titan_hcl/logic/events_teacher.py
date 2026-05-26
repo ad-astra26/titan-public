@@ -22,7 +22,6 @@ import logging
 import sqlite3
 from pathlib import Path
 from dataclasses import dataclass, field
-from titan_hcl.params import get_params
 
 logger = logging.getLogger(__name__)
 
@@ -42,78 +41,6 @@ DEFAULT_SOCIAL_GRAPH_DB = "data/social_graph.db"
 FINGERPRINT_CACHE_MAX = 500
 PERCEPTION_BUFFER_MAX = 15
 MIN_WINDOW_INTERVAL = 600  # 10 min minimum between runs (supports 15-min cron)
-
-# Distillation batching (2026-05-30 funnel-revival fix).
-#
-# ROOT CAUSE of `felt_experiences` freeze (events_stored=0 since 2026-05-18):
-# _distill_content sent ALL items in a single 5-item LLM call asking for a
-# 5-element JSON array (max_tokens=800). The heavy distill model took ~21s for 2
-# items, so 5 items ran ~45-50s and hit the hardcoded 45s endpoint timeout →
-# the call returned [] → nothing stored, every window, fleet-wide.
-#
-# Fix: distill in SMALL chunks that each complete well under the timeout, and
-# loop over MORE of the window's items so author coverage is broad (directly
-# counters the "Titans only reflect on the same 2-3 people" symptom). Each
-# chunk gets its own bounded LLM call; partial failures drop only their chunk.
-DISTILL_BATCH_SIZE = 2          # items per LLM call (~21s measured for 2)
-MAX_DISTILL_ITEMS = 12          # max items distilled per window (≈6 chunks)
-DISTILL_CHUNK_TIMEOUT_S = 45.0  # per-chunk endpoint timeout (headroom over ~25s)
-DISTILL_TOKENS_PER_ITEM = 320   # max_tokens budget scaled by chunk size
-
-# ── Phase H (RFP_cgn_enhancements §H / Inner Teacher Protocol) salience gate ──
-# A distilled semantic_concept grounds into CGN (via the `social` consumer) only
-# after it recurs across ≥ N windows at relevance ≥ θ — durable social concepts
-# (people/topics that keep mattering), not transient one-off nouns. Tunable from
-# soak (feedback_observation_no_tuning).
-SOCIAL_GROUND_RELEVANCE_MIN = 0.3
-SOCIAL_GROUND_RECURRENCE_MIN = 2
-SOCIAL_GROUND_MAX_PER_WINDOW = 5     # cap groundings emitted per window (bus hygiene)
-CONCEPT_RECURRENCE_MAX = 2000        # bound the persisted recurrence dict
-
-# ── C3: conversion-anchored adaptive-cycle reward (rFP_x_post_onchain_provenance
-# _honesty Part C §C.7 Phase C3, Maker-ratified 2026-06-03) ──
-# The three paid cycle sources and the felt_experiences.source labels they map to.
-_CYCLE_SOURCE_LABELS = {
-    "follower": "follower_timeline",
-    "vocab": "topic_vocab",
-    "wide": "topic_wide",
-}
-_FE_SOURCE_LABELS = ("follower_timeline", "topic_vocab", "topic_wide")
-# Outer-engagement post types whose action metadata cites a felt_experiences.id.
-_OUTER_POST_TYPES = ("world_mirror", "outer_rumination",
-                     "outer_inner_bridge", "amplify")
-# Metadata keys (checked in order) under which an archetype stores the cited
-# felt_experiences.id. The schema is heterogeneous in the wild (Gap ① of the
-# 2026-06-03 framing dig): keys vary and values may be 'feA:N'-prefixed or carry
-# a non-fe namespace (mentionC:/livetest:) that must NOT join as a cycle source.
-_FE_ID_METADATA_KEYS = ("fe_id", "amplify_source_id", "outer_id", "source_id")
-
-
-def _resolve_fe_id(metadata) -> "int | None":
-    """Extract a felt_experiences.id from an outer-engagement action's metadata.
-
-    Returns the int id, or None when the metadata cites no felt experience
-    (e.g. a mention/livetest-sourced post — `mentionC:…` / `livetest:…`).
-    Handles the multiple key names + the `feA:` prefix seen in live data.
-    """
-    if not metadata:
-        return None
-    try:
-        md = json.loads(metadata) if isinstance(metadata, str) else metadata
-    except Exception:
-        return None
-    if not isinstance(md, dict):
-        return None
-    for key in _FE_ID_METADATA_KEYS:
-        val = md.get(key)
-        if val is None:
-            continue
-        s = str(val).strip()
-        if s.startswith("feA:"):     # "felt-experience pool A" namespace
-            s = s[4:]
-        if s.isdigit():
-            return int(s)
-    return None
 
 
 # ═══════════════════════════════════════════════════════════════════════
@@ -138,12 +65,6 @@ class DistilledEvent:
     # for symbolic-overlap match against producible vocabulary. Distinct
     # from concept_signals (which carries grammatical stance).
     semantic_concepts: list = field(default_factory=list)
-    # B4 (INV-XENG-4, 2026-06-03) — author identity captured at search time so
-    # the organic auto-follow policy can follow a discovered (non-followed)
-    # voice without re-resolving its user_id. Empty for sources that don't
-    # carry it (e.g. follower_timeline authors are already in the registry).
-    author_id: str = ""
-    author_followers: int = 0
 
 
 @dataclass
@@ -164,8 +85,6 @@ class WindowResult:
     skipped_reason: str = ""
     # Phase 1: Social Perception — events that passed perturbation gate
     perception_events: list = field(default_factory=list)
-    # Phase H — salience-gated CGN groundings (concept_id + felt + associations)
-    social_groundings: list = field(default_factory=list)
 
 
 # ═══════════════════════════════════════════════════════════════════════
@@ -201,7 +120,7 @@ class EventsTeacherDB:
                 from titan_hcl.persistence.writer_client import (
                     get_client,
                 )
-                cfg = IMWConfig.from_titan_config_section("persistence.events_teacher")
+                cfg = IMWConfig.from_titan_config_section("persistence_events_teacher")
                 if cfg.enabled and cfg.mode != "disabled":
                     if cfg.db_path:
                         try:
@@ -271,9 +190,7 @@ class EventsTeacherDB:
                 contagion_type TEXT,
                 mode TEXT,
                 window_id INTEGER,
-                created_at REAL NOT NULL,
-                author_id TEXT DEFAULT '',
-                author_followers INTEGER DEFAULT 0
+                created_at REAL NOT NULL
             );
 
             CREATE TABLE IF NOT EXISTS follower_interactions (
@@ -395,26 +312,6 @@ class EventsTeacherDB:
             )
         except sqlite3.OperationalError:
             pass
-        # C3 (2026-06-03): window_number on source_cycle_scores so the
-        # exploration floor can re-probe a gated source every E windows.
-        try:
-            conn.execute(
-                "ALTER TABLE source_cycle_scores "
-                "ADD COLUMN window_number INTEGER DEFAULT 0"
-            )
-        except sqlite3.OperationalError:
-            pass
-        # B4 (2026-06-03): author_id + follower count on felt_experiences so the
-        # organic auto-follow policy can follow a discovered voice (captured at
-        # search time — twitterapi.io returns it; we used to discard it).
-        for _col, _ddl in (
-            ("author_id", "ADD COLUMN author_id TEXT DEFAULT ''"),
-            ("author_followers", "ADD COLUMN author_followers INTEGER DEFAULT 0"),
-        ):
-            try:
-                conn.execute(f"ALTER TABLE felt_experiences {_ddl}")
-            except sqlite3.OperationalError:
-                pass
         conn.commit()
         conn.close()
 
@@ -477,16 +374,14 @@ class EventsTeacherDB:
             "INSERT INTO felt_experiences "
                 "(titan_id, source, author, topic, sentiment, arousal, relevance, "
                 "concept_signals, semantic_concepts, felt_summary, contagion_type, "
-                "mode, window_id, created_at, author_id, author_followers) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "mode, window_id, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (titan_id, event.source, event.author, event.topic,
                  event.sentiment, event.arousal, event.relevance,
                  json.dumps(event.concept_signals),
                  json.dumps(event.semantic_concepts),
                  event.felt_summary,
-                 event.contagion_type, mode, window_id, time.time(),
-                 getattr(event, "author_id", "") or "",
-                 int(getattr(event, "author_followers", 0) or 0)),
+                 event.contagion_type, mode, window_id, time.time()),
             table="felt_experiences",
         )
 
@@ -598,22 +493,15 @@ class EventsTeacherDB:
     def record_source_outcome(self, titan_id: str, source_type: str,
                                score: int, items_fetched: int,
                                items_stored: int, api_calls_used: int,
-                               query_text: str = "",
-                               window_number: int = 0) -> None:
-        """Persist one cycle's outcome for a source.
-
-        C3 (2026-06-03): `score` is now the conversion-anchored value
-        (+2 if the source converted within the attribution window, else −1).
-        `window_number` lets the exploration floor track last-probe cadence;
-        `items_fetched`>0 marks a real probe (skips record 0).
-        """
+                               query_text: str = "") -> None:
+        """Persist one cycle's outcome for a source. Score is +1 (landed) or -1."""
         self._route_write(
             "INSERT INTO source_cycle_scores "
             "(timestamp, titan_id, source_type, score, items_fetched, "
-            "items_stored, api_calls_used, query_text, window_number) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "items_stored, api_calls_used, query_text) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
             (time.time(), titan_id, source_type, score, items_fetched,
-             items_stored, api_calls_used, query_text[:500], window_number),
+             items_stored, api_calls_used, query_text[:500]),
             table="source_cycle_scores")
 
     def get_source_priority_scores(self, titan_id: str, window: int = 10) -> dict:
@@ -635,117 +523,6 @@ class EventsTeacherDB:
             return scores
         finally:
             conn.close()
-
-    def get_last_fetched_windows(self, titan_id: str) -> dict:
-        """{source_type: max window_number where it was actually fetched}.
-
-        A source absent here has never been probed → the exploration floor
-        treats it as due. Only rows with items_fetched>0 count as a probe
-        (gated/skipped cycles write items_fetched=0 for audit but don't reset
-        the cadence). C3 (2026-06-03).
-        """
-        conn = self._connect()
-        try:
-            out: dict = {}
-            rows = conn.execute(
-                "SELECT source_type, MAX(window_number) AS w "
-                "FROM source_cycle_scores "
-                "WHERE titan_id=? AND items_fetched>0 "
-                "GROUP BY source_type",
-                (titan_id,)).fetchall()
-            for r in rows:
-                out[r["source_type"]] = int(r["w"] or 0)
-            return out
-        finally:
-            conn.close()
-
-    def get_source_conversion_scores(self, titan_id: str,
-                                     window_s: float = 172800.0,
-                                     social_db_path: str = DEFAULT_SOCIAL_DB
-                                     ) -> dict:
-        """Conversion-anchored score per cycle source over a trailing window.
-
-        The C3 reward (rFP Part C, Maker-ratified 2026-06-03). Joins recent
-        posted/verified OUTER_ENGAGEMENT actions (social_x.db) back through the
-        cited felt_experiences.id (events_teacher.db) to the cycle SOURCE that
-        produced them:
-
-            action.metadata.<fe-id-key>  →  felt_experiences.id  →  .source
-
-        Returns ``{label: {"converted": int, "stored": int, "score": int}}``
-        for the 3 cycle labels, where::
-
-            score = +2  if the source converted ≥1 engagement in-window
-                    −1  otherwise (stored-but-unconverted OR nothing stored)
-
-        Conversion is asynchronous — posts happen later, in the social_worker
-        process — so the window is on POST time, not on this cycle's storage.
-        """
-        now = time.time()
-        cutoff = now - max(0.0, float(window_s))
-        stored = {lbl: 0 for lbl in _FE_SOURCE_LABELS}
-        converted = {lbl: 0 for lbl in _FE_SOURCE_LABELS}
-
-        # 1) stored-in-window per source (events_teacher.db)
-        conn = self._connect()
-        try:
-            for r in conn.execute(
-                    "SELECT source, COUNT(*) AS c FROM felt_experiences "
-                    "WHERE titan_id=? AND created_at>=? GROUP BY source",
-                    (titan_id, cutoff)).fetchall():
-                if r["source"] in stored:
-                    stored[r["source"]] = int(r["c"])
-        finally:
-            conn.close()
-
-        # 2) recent conversions (social_x.db) → resolve fe ids
-        fe_ids: list = []
-        if Path(social_db_path).exists():
-            try:
-                sx = sqlite3.connect(social_db_path, timeout=10)
-                sx.row_factory = sqlite3.Row
-                try:
-                    placeholders = ",".join("?" * len(_OUTER_POST_TYPES))
-                    arows = sx.execute(
-                        f"SELECT metadata FROM actions "
-                        f"WHERE post_type IN ({placeholders}) "
-                        f"AND status IN ('posted','verified') "
-                        f"AND COALESCE(posted_at, created_at) >= ?",
-                        (*_OUTER_POST_TYPES, cutoff)).fetchall()
-                finally:
-                    sx.close()
-                for a in arows:
-                    fid = _resolve_fe_id(a["metadata"])
-                    if fid is not None:
-                        fe_ids.append(fid)
-            except Exception as e:
-                logger.warning("[EventsTeacher] conversion join (social_x "
-                               "read) failed: %s", e)
-
-        # 3) fe id → source (events_teacher.db), count per cycle source
-        if fe_ids:
-            conn = self._connect()
-            try:
-                qmarks = ",".join("?" * len(set(fe_ids)))
-                id_src = {
-                    row["id"]: row["source"]
-                    for row in conn.execute(
-                        f"SELECT id, source FROM felt_experiences "
-                        f"WHERE id IN ({qmarks})", tuple(set(fe_ids))).fetchall()
-                }
-            finally:
-                conn.close()
-            for fid in fe_ids:           # count every converting post (dupes ok)
-                src = id_src.get(fid)
-                if src in converted:
-                    converted[src] += 1
-
-        out = {}
-        for lbl in _FE_SOURCE_LABELS:
-            cv = converted[lbl]
-            out[lbl] = {"converted": cv, "stored": stored[lbl],
-                        "score": (2 if cv >= 1 else -1)}
-        return out
 
     def get_post_type_engagement_stats(self, titan_id: str,
                                         since_hours: float = 48.0) -> dict:
@@ -865,187 +642,6 @@ class EventsTeacherDB:
             conn.close()
 
 
-class EventsTeacherReader:
-    """Read-only reader over events_teacher.db for the Observatory API.
-
-    Deliberately NOT EventsTeacherDB: that class auto-constructs a writer
-    client in __init__ (the events_teacher_writer daemon) and runs CREATE
-    TABLE DDL — neither is wanted in the api process, and per-route
-    EventsTeacherDB() construction has historically leaked writer threads
-    (see EventsTeacherDB.__init__ note). This reader opens the file in
-    SQLite read-only (`mode=ro`) mode, runs only SELECTs, never spins a
-    writer, and never mutates the schema. Powers /v6/events-teacher/*.
-    Only instantiated on the box that physically holds the DB file (T1);
-    other Titans proxy to T1 over HTTP at the api layer.
-    """
-
-    def __init__(self, db_path: str = DEFAULT_DB_PATH):
-        self._db_path = db_path
-
-    def _ro_connect(self) -> sqlite3.Connection:
-        # uri=True + mode=ro → fails fast (OperationalError) if the file is
-        # absent rather than silently creating an empty DB.
-        conn = sqlite3.connect(
-            f"file:{self._db_path}?mode=ro", uri=True, timeout=5)
-        conn.row_factory = sqlite3.Row
-        return conn
-
-    @staticmethod
-    def _loads(blob):
-        """Parse a JSON TEXT column to a real object; tolerate NULL/garbage."""
-        if not blob:
-            return None
-        try:
-            return json.loads(blob)
-        except (ValueError, TypeError):
-            return blob
-
-    def feed(self, titan_id: str, n: int = 30, since: float | None = None) -> list[dict]:
-        """Recent felt experiences (what Titan felt about incoming social events).
-
-        Richer than EventsTeacherDB.get_social_memory: includes the affect
-        triple (sentiment/arousal/relevance), author reach, and both signal
-        maps parsed to real objects."""
-        n = max(1, min(int(n), 200))
-        clauses = ["titan_id=?"]
-        params: list = [titan_id]
-        if since is not None:
-            clauses.append("created_at>=?")
-            params.append(float(since))
-        params.append(n)
-        conn = self._ro_connect()
-        try:
-            rows = conn.execute(
-                "SELECT id, source, author, author_followers, topic, "
-                "sentiment, arousal, relevance, concept_signals, "
-                "semantic_concepts, felt_summary, contagion_type, mode, "
-                "window_id, created_at "
-                "FROM felt_experiences "
-                f"WHERE {' AND '.join(clauses)} "
-                "ORDER BY created_at DESC LIMIT ?",
-                params).fetchall()
-        finally:
-            conn.close()
-        out = []
-        for r in rows:
-            d = dict(r)
-            d["concept_signals"] = self._loads(d.get("concept_signals"))
-            d["semantic_concepts"] = self._loads(d.get("semantic_concepts"))
-            out.append(d)
-        return out
-
-    def followers(self, titan_id: str, n: int = 25) -> list[dict]:
-        """Kin registry + affinity — merges follower_interactions (relevance,
-        topics seen) with user_valence (running emotional valence EMA) keyed
-        by handle, ordered by accumulated relevance."""
-        n = max(1, min(int(n), 200))
-        conn = self._ro_connect()
-        try:
-            fol = conn.execute(
-                "SELECT handle, times_checked, accumulated_relevance, "
-                "last_sentiment, topics_seen, last_checked_at, created_at "
-                "FROM follower_interactions WHERE titan_id=? "
-                "ORDER BY accumulated_relevance DESC LIMIT ?",
-                (titan_id, n)).fetchall()
-            val = conn.execute(
-                "SELECT handle, valence, interaction_count, last_sentiment, "
-                "last_arousal, last_contagion_type, updated_at "
-                "FROM user_valence WHERE titan_id=?",
-                (titan_id,)).fetchall()
-        finally:
-            conn.close()
-        valence_by_handle = {v["handle"]: dict(v) for v in val}
-        out = []
-        for r in fol:
-            d = dict(r)
-            d["topics_seen"] = self._loads(d.get("topics_seen")) or []
-            v = valence_by_handle.get(d["handle"])
-            d["valence"] = v["valence"] if v else None
-            d["interaction_count"] = v["interaction_count"] if v else None
-            d["last_contagion_type"] = v["last_contagion_type"] if v else None
-            out.append(d)
-        return out
-
-    def impact(self, titan_id: str, window_hours: int = 24) -> dict:
-        """Window-bounded social-perception impact: how the incoming stream
-        moved Titan's affect, plus pipeline throughput + source effectiveness.
-
-        Honest grounding note: events_teacher.db does NOT persist per-event
-        neuromodulator deltas, so this surfaces the *affect signal*
-        (sentiment/arousal/relevance) that the affective-grounding loop
-        consumes — not a fabricated modulator attribution."""
-        window_hours = max(1, min(int(window_hours), 24 * 90))
-        cutoff = time.time() - window_hours * 3600.0
-        conn = self._ro_connect()
-        try:
-            totals = {
-                "felt_experiences": conn.execute(
-                    "SELECT COUNT(*) c FROM felt_experiences WHERE titan_id=?",
-                    (titan_id,)).fetchone()["c"],
-                "followers_tracked": conn.execute(
-                    "SELECT COUNT(*) c FROM follower_interactions WHERE titan_id=?",
-                    (titan_id,)).fetchone()["c"],
-                "windows_completed": conn.execute(
-                    "SELECT COUNT(*) c FROM window_log "
-                    "WHERE titan_id=? AND status='complete'",
-                    (titan_id,)).fetchone()["c"],
-            }
-            agg = conn.execute(
-                "SELECT COUNT(*) n, AVG(sentiment) sentiment, AVG(arousal) arousal, "
-                "AVG(relevance) relevance FROM felt_experiences "
-                "WHERE titan_id=? AND created_at>=?",
-                (titan_id, cutoff)).fetchone()
-            by_contagion = conn.execute(
-                "SELECT contagion_type, COUNT(*) c FROM felt_experiences "
-                "WHERE titan_id=? AND created_at>=? AND contagion_type IS NOT NULL "
-                "GROUP BY contagion_type ORDER BY c DESC",
-                (titan_id, cutoff)).fetchall()
-            by_mode = conn.execute(
-                "SELECT mode, COUNT(*) c FROM felt_experiences "
-                "WHERE titan_id=? AND created_at>=? AND mode IS NOT NULL "
-                "GROUP BY mode ORDER BY c DESC",
-                (titan_id, cutoff)).fetchall()
-            top_topics = conn.execute(
-                "SELECT topic, COUNT(*) c, AVG(relevance) relevance "
-                "FROM felt_experiences WHERE titan_id=? AND created_at>=? "
-                "GROUP BY topic ORDER BY relevance DESC, c DESC LIMIT 8",
-                (titan_id, cutoff)).fetchall()
-            pipeline = conn.execute(
-                "SELECT COUNT(*) windows, "
-                "COALESCE(SUM(mentions_new),0) mentions_new, "
-                "COALESCE(SUM(follower_tweets_new),0) follower_tweets_new, "
-                "COALESCE(SUM(items_distilled),0) items_distilled, "
-                "COALESCE(SUM(events_stored),0) events_stored, "
-                "COALESCE(SUM(api_calls_used),0) api_calls_used "
-                "FROM window_log WHERE titan_id=? AND started_at>=?",
-                (titan_id, cutoff)).fetchone()
-            sources = conn.execute(
-                "SELECT source_type, "
-                "SUM(CASE WHEN score>0 THEN 1 ELSE 0 END) landed, "
-                "SUM(CASE WHEN score<=0 THEN 1 ELSE 0 END) empty, "
-                "COALESCE(SUM(items_stored),0) items_stored "
-                "FROM source_cycle_scores WHERE titan_id=? AND timestamp>=? "
-                "GROUP BY source_type ORDER BY items_stored DESC",
-                (titan_id, cutoff)).fetchall()
-        finally:
-            conn.close()
-        return {
-            "window_hours": window_hours,
-            "totals": totals,
-            "affect": {
-                "count": agg["n"] or 0,
-                "avg_sentiment": round(agg["sentiment"], 4) if agg["sentiment"] is not None else None,
-                "avg_arousal": round(agg["arousal"], 4) if agg["arousal"] is not None else None,
-                "avg_relevance": round(agg["relevance"], 4) if agg["relevance"] is not None else None,
-                "by_contagion": [dict(r) for r in by_contagion],
-                "by_mode": [dict(r) for r in by_mode],
-                "top_topics": [dict(r) for r in top_topics],
-            },
-            "pipeline": dict(pipeline) if pipeline else {},
-            "sources": [dict(r) for r in sources],
-        }
-
-
 # ═══════════════════════════════════════════════════════════════════════
 # Events Teacher
 # ═══════════════════════════════════════════════════════════════════════
@@ -1065,12 +661,6 @@ class EventsTeacher:
         self._perception_buffer: list[dict] = []
         self._last_engagement: dict[str, dict] = {}
         self._mode_stats: dict[str, int] = {}
-        # ── Phase H (RFP_cgn_enhancements §H / Inner Teacher Protocol) ──
-        # Per-concept window-recurrence counts for the salience gate: a distilled
-        # semantic_concept grounds into CGN (via the `social` consumer) only after
-        # it recurs across ≥2 windows (durable social concepts, not transient
-        # nouns). Persisted so recurrence survives the cron's per-run lifecycle.
-        self._concept_recurrence: dict[str, int] = {}
 
         # SQLite DB (developmental — crash-safe, accumulates)
         self._db: EventsTeacherDB | None = None
@@ -1123,7 +713,6 @@ class EventsTeacher:
                 teacher._perception_buffer = state.get("perception_buffer", [])
                 teacher._last_engagement = state.get("last_engagement", {})
                 teacher._mode_stats = state.get("mode_stats", {})
-                teacher._concept_recurrence = state.get("concept_recurrence", {})
                 logger.info("[EventsTeacher] State loaded: %d fingerprints, "
                             "%d buffer events, window #%d",
                             len(teacher._fingerprints),
@@ -1143,7 +732,6 @@ class EventsTeacher:
             "perception_buffer": self._perception_buffer,
             "last_engagement": self._last_engagement,
             "mode_stats": self._mode_stats,
-            "concept_recurrence": self._concept_recurrence,
         }
         Path(path).write_text(json.dumps(state, indent=2))
 
@@ -1152,8 +740,8 @@ class EventsTeacher:
     @staticmethod
     def _get_api_key(config: dict) -> str:
         """Get twitterapi.io API key (same fallback chain as gateway)."""
-        sx = get_params("social_x")
-        sage = get_params("stealth_sage")
+        sx = config.get("social_x", {})
+        sage = config.get("stealth_sage", {})
         return sx.get("api_key", sage.get("twitterapi_io_key", ""))
 
     # ── Rate-Adaptive Scheduling ─────────────────────────────────────
@@ -1228,8 +816,8 @@ class EventsTeacher:
             pass
 
         api_key = self._get_api_key(config)
-        handle = get_params("social_x").get(
-            "user_name", get_params("twitter_social").get("user_name", "your_x_handle"))
+        handle = config.get("social_x", {}).get(
+            "user_name", config.get("twitter_social", {}).get("user_name", "your_x_handle"))
         if not api_key:
             return 0
 
@@ -1440,7 +1028,7 @@ class EventsTeacher:
         twitterapi.io bills per-result on search; tightening these is the
         biggest lever after cron cadence.
         """
-        et_cfg = get_params("events_teacher")
+        et_cfg = config.get("events_teacher", {})
         n_default = int(et_cfg.get("follower_timeline_n_to_check", 1))
         per_count = int(et_cfg.get("follower_timeline_count", 3))
 
@@ -1479,63 +1067,15 @@ class EventsTeacher:
                 if data.get("status") not in ("error", "circuit_breaker"):
                     tweets = data.get("tweets", data.get("data", []))
                     if isinstance(tweets, list):
-                        _latest_id = ""
-                        _latest_text = ""
                         for tw in tweets:
                             text = tw.get("text", "")
-                            tw_id = str(tw.get("id", "") or "")
-                            # Cache the FIRST (newest — query_type=Latest) tweet
-                            # of this account so reflection/amplify archetypes
-                            # can quote-tweet / retweet the real post (Maker
-                            # 2026-05-30). Captured even if _is_new_content
-                            # dedups it out of the distill batch.
-                            if not _latest_id and tw_id:
-                                _latest_id = tw_id
-                                _latest_text = text
                             if text and self._is_new_content(text, handle):
                                 items.append({
                                     "source": "follower_timeline",
                                     "author": handle,
                                     "text": text,
-                                    "tweet_id": tw_id,
+                                    "tweet_id": tw.get("id", ""),
                                 })
-                        if _latest_id:
-                            # Persist newest tweet (text + id) to
-                            # community_registry so reflection/amplify
-                            # archetypes can quote-tweet / retweet the real
-                            # post. Direct write to social_graph.db — same
-                            # pattern as the followers/following sync above
-                            # (this method already owns that DB this cycle).
-                            try:
-                                _cg = sqlite3.connect(
-                                    DEFAULT_SOCIAL_GRAPH_DB, timeout=10)
-                                # Defensive migration: events_teacher may write
-                                # before SocialGraph.__init__ migrates the
-                                # column on a fresh process. Idempotent.
-                                try:
-                                    _cg.execute(
-                                        "ALTER TABLE community_registry "
-                                        "ADD COLUMN last_tweet_id TEXT "
-                                        "DEFAULT ''")
-                                except sqlite3.OperationalError:
-                                    pass
-                                _cg.execute(
-                                    "INSERT INTO community_registry "
-                                    "(user_name, last_tweet_text, "
-                                    " last_tweet_time, last_tweet_id) "
-                                    "VALUES (?, ?, ?, ?) "
-                                    "ON CONFLICT(user_name) DO UPDATE SET "
-                                    "last_tweet_text=excluded.last_tweet_text, "
-                                    "last_tweet_time=excluded.last_tweet_time, "
-                                    "last_tweet_id=excluded.last_tweet_id",
-                                    (handle, _latest_text[:500], time.time(),
-                                     _latest_id))
-                                _cg.commit()
-                                _cg.close()
-                            except Exception as _e:
-                                logger.debug(
-                                    "[EventsTeacher] last_tweet cache for %s "
-                                    "failed: %s", handle, _e)
             except Exception as e:
                 logger.warning("[EventsTeacher] Timeline fetch failed for %s: %s",
                                handle, e)
@@ -1644,7 +1184,7 @@ class EventsTeacher:
         quality filters: lang:en, -is:retweet. Returns empty string if
         no terms available (caller skips fetch).
         """
-        et_cfg = get_params("events_teacher")
+        et_cfg = config.get("events_teacher", {})
         gn = int(et_cfg.get("dynamic_grounded_top_n", 2))
         rn = int(et_cfg.get("dynamic_recent_top_n", 1))
         use_sent = bool(et_cfg.get("dynamic_sentence_keyword", True))
@@ -1667,7 +1207,7 @@ class EventsTeacher:
     def _compose_wide_query(self, config: dict) -> str:
         """Build wide-net keyword search from Maker-curated [events_teacher]
         wide_topic_keywords (comma-separated)."""
-        et_cfg = get_params("events_teacher")
+        et_cfg = config.get("events_teacher", {})
         raw = et_cfg.get(
             "wide_topic_keywords",
             "#AI,#consciousness,#spiritual,#blockchain,#solana")
@@ -1686,89 +1226,31 @@ class EventsTeacher:
     _CYCLE_SOURCES = ("follower", "vocab", "wide")
 
     def _run_adaptive_cycle_fetch(self, titan_id: str,
-                                    config: dict,
-                                    window_number: int = 0
-                                    ) -> tuple[list[dict], dict]:
-        """Fetch the cycle sources, GATED and SCALED by conversion (C3).
+                                    config: dict) -> tuple[list[dict], dict]:
+        """Fetch all 3 cycle sources in priority order from last N cycles' scores.
 
         Returns (items, results) where:
           items: combined list with each item having `source` field set
                   ("follower_timeline" / "topic_vocab" / "topic_wide")
-          results: {source: {items_fetched, api_calls, query, score, …}} for
-                  telemetry + outcome recording.
+          results: {source: {items_fetched, api_calls, query}} for telemetry
+                  + post-distillation scoring.
 
-        C3 (rFP Part C, Maker-ratified 2026-06-03) — the score now changes
-        fetch VOLUME, not just order:
-          • GATE  — a source is fetched only if its conversion score ≥
-                    `gate_threshold` (0) OR it is exploration-due (not probed
-                    in the last `explore_cycles` windows). A persistent
-                    non-converter (e.g. topic_wide) drifts to −1 → SKIPPED
-                    ⇒ fewer paid CALLS/cycle (3→2→…).
-          • SCALE — a fetched topic-search source's result count = full
-                    `topic_search_count` for a converter, else the
-                    `scale_floor` (a cheap exploration probe) ⇒ fewer billed
-                    RESULTS. follower_timeline has no count knob → gate-only.
-          • Exploration floor — every source is re-probed ≥1× per
-                    `explore_cycles` windows so it can recover (never blind).
+        Cost ceiling: 3 X API calls (1 per source). LLM is single batched
+        downstream so 1 LLM call regardless. Some calls may hit the
+        gateway TTL cache (no paid API).
         """
-        et_cfg = get_params("events_teacher")
-        ac_cfg = (get_params("social_x") or {}).get("auto_cycle", {}) or {}
-        window_s = float(ac_cfg.get("attribution_window_s", 172800.0))   # 48 h
-        gate_threshold = int(ac_cfg.get("gate_threshold", 0))
-        explore_cycles = max(1, int(ac_cfg.get("explore_cycles", 3)))
-        scale_floor = max(1, int(ac_cfg.get("scale_floor", 3)))
-        full_count = int(et_cfg.get("topic_search_count", 10))
-
-        conv = {}
-        last_fetched = {}
+        et_cfg = config.get("events_teacher", {})
+        window = int(et_cfg.get("cycle_window_size", 10))
+        scores = {"follower": 0, "vocab": 0, "wide": 0}
         if self._db:
-            try:
-                conv = self._db.get_source_conversion_scores(
-                    titan_id, window_s=window_s)
-                last_fetched = self._db.get_last_fetched_windows(titan_id)
-            except Exception as e:
-                logger.warning("[EventsTeacher] conversion scoring failed "
-                               "(%s) — fetching all sources this cycle", e)
-
-        # Build per-source decisions (gate + scale + explore).
-        decisions: dict = {}
-        for source in self._CYCLE_SOURCES:
-            label = _CYCLE_SOURCE_LABELS[source]
-            c = conv.get(label, {"converted": 0, "stored": 0, "score": -1})
-            score = int(c["score"])
-            last_w = last_fetched.get(source)
-            explore_due = (last_w is None
-                           or (window_number - last_w) >= explore_cycles)
-            passes_gate = score >= gate_threshold
-            decisions[source] = {
-                "fetch": passes_gate or explore_due,
-                "score": score,
-                "converted": c["converted"],
-                "stored_window": c["stored"],
-                "explore_due": explore_due,
-                # converter → full results; explore-only probe → cheap floor
-                "count": full_count if passes_gate else scale_floor,
-            }
-
-        # Converters first (desc score), deterministic tie-break.
-        priority = sorted(self._CYCLE_SOURCES,
-                          key=lambda s: (-decisions[s]["score"], s))
+            scores = self._db.get_source_priority_scores(titan_id, window=window)
+        # Sort sources desc by score; tie-break lex (deterministic)
+        priority = sorted(
+            self._CYCLE_SOURCES,
+            key=lambda s: (-scores.get(s, 0), s))
         all_items: list[dict] = []
         results: dict = {}
         for source in priority:
-            d = decisions[source]
-            if not d["fetch"]:
-                # Gated this cycle — record a 0-fetch outcome (audit; the
-                # exploration floor re-probes it within `explore_cycles`).
-                results[source] = {
-                    "items_fetched": 0, "api_calls": 0, "query": "",
-                    "score": d["score"], "converted": d["converted"],
-                    "stored_window": d["stored_window"],
-                    "explore_due": False, "gated": True,
-                    "count_requested": 0,
-                }
-                continue
-            count = d["count"]
             try:
                 if source == "follower":
                     items, api_calls = self._fetch_follower_timelines(config)
@@ -1776,11 +1258,11 @@ class EventsTeacher:
                 elif source == "vocab":
                     query = self._compose_dynamic_query(config)
                     items, api_calls = self._fetch_topic_search(
-                        query, config, "topic_vocab", count=count)
+                        query, config, "topic_vocab")
                 elif source == "wide":
                     query = self._compose_wide_query(config)
                     items, api_calls = self._fetch_topic_search(
-                        query, config, "topic_wide", count=count)
+                        query, config, "topic_wide")
                 else:
                     continue
             except Exception as e:
@@ -1792,25 +1274,15 @@ class EventsTeacher:
                 "items_fetched": len(items),
                 "api_calls": api_calls,
                 "query": (query or "")[:200],
-                "score": d["score"],
-                "converted": d["converted"],
-                "stored_window": d["stored_window"],
-                "explore_due": d["explore_due"],
-                "gated": False,
-                "count_requested": count,
+                "priority_score_at_start": scores.get(source, 0),
             }
-        # Log telemetry: cycle attempt with conversion-driven decisions.
+        # Log telemetry: cycle attempt with priorities
         try:
             self._log_telemetry({
                 "event": "adaptive_cycle_fetch",
                 "titan_id": titan_id,
-                "window_number": window_number,
                 "priority_order": list(priority),
-                "gate_threshold": gate_threshold,
-                "conversion_scores": {s: decisions[s]["score"]
-                                      for s in self._CYCLE_SOURCES},
-                "fetched": [s for s in priority if decisions[s]["fetch"]],
-                "gated": [s for s in priority if not decisions[s]["fetch"]],
+                "scores_at_start": scores,
                 "results": results,
             })
         except Exception:
@@ -1821,64 +1293,53 @@ class EventsTeacher:
                                          events: list,
                                          cycle_results: dict,
                                          et_cfg: dict) -> None:
-        """Persist each source's conversion-anchored outcome (C3).
+        """Score each source +1 if ≥land_threshold events landed, else -1.
 
-        The score is the trailing-window CONVERSION value computed during the
-        fetch (+2 converted / −1 otherwise) — NOT a same-cycle storage count,
-        because conversion is asynchronous (posts happen later, in
-        social_worker). `items_stored` here is this cycle's stored count, kept
-        for audit; `window_number` drives the exploration-floor cadence. Rows
-        with items_fetched=0 are gated cycles (recorded for audit, ignored by
-        the cadence tracker).
+        Persists to source_cycle_scores table — drives next cycle's
+        priority order.
         """
+        land_threshold = int(et_cfg.get("land_threshold_events", 1))
+        # Map DistilledEvent.source values back to cycle source labels
         source_to_label = {
             "follower": "follower_timeline",
             "vocab": "topic_vocab",
             "wide": "topic_wide",
         }
-        window_number = int(getattr(self, "_window_count", 0))
         for source, info in cycle_results.items():
             label = source_to_label.get(source, source)
-            stored_this_cycle = sum(
+            stored_count = sum(
                 1 for e in events
                 if e.source == label and e.relevance >= 0.3)
-            score = int(info.get("score", -1))
+            score = +1 if stored_count >= land_threshold else -1
             try:
                 self._db.record_source_outcome(
                     titan_id=titan_id, source_type=source, score=score,
                     items_fetched=info.get("items_fetched", 0),
-                    items_stored=stored_this_cycle,
+                    items_stored=stored_count,
                     api_calls_used=info.get("api_calls", 0),
-                    query_text=info.get("query", ""),
-                    window_number=window_number)
+                    query_text=info.get("query", ""))
             except Exception as e:
                 logger.warning("[EventsTeacher] record_source_outcome "
                                "failed for %s: %s", source, e)
-            info["items_stored"] = stored_this_cycle
+            info["items_stored"] = stored_count
+            info["score"] = score
         # Final cycle telemetry with outcomes
         try:
             self._log_telemetry({
                 "event": "adaptive_cycle_outcome",
                 "titan_id": titan_id,
-                "window_number": window_number,
                 "results": cycle_results,
             })
         except Exception:
             pass
 
     def _fetch_topic_search(self, query: str, config: dict,
-                             source_label: str,
-                             count: "int | None" = None
-                             ) -> tuple[list[dict], int]:
+                             source_label: str) -> tuple[list[dict], int]:
         """Run a single topic search via SocialXGateway. Returns
         (items_list, api_calls_used).
 
         Items tagged with `source` field so adaptive cycle scoring can
         attribute downstream landed/empty outcomes.
-
-        C3 SCALE (2026-06-03): `count` overrides the configured
-        `topic_search_count` so a low-converting source can be probed with
-        fewer (billed) results. None → full configured count.
         """
         if not query:
             return [], 0
@@ -1890,9 +1351,8 @@ class EventsTeacher:
         api_calls = 1  # one gateway.search_tweets call (may hit cache, still count budget)
         # Maker-tunable: topic_search_count (default 10). twitterapi.io bills
         # per result on search — halving count halves cost on this endpoint.
-        et_cfg = get_params("events_teacher")
-        topic_count = (int(count) if count is not None
-                       else int(et_cfg.get("topic_search_count", 10)))
+        et_cfg = config.get("events_teacher", {})
+        topic_count = int(et_cfg.get("topic_search_count", 10))
         try:
             data = gateway.search_tweets(
                 query=query, query_type="Latest", count=topic_count, api_key=api_key)
@@ -1905,22 +1365,12 @@ class EventsTeacher:
                 return [], api_calls
             for tw in tweets:
                 text = tw.get("text", "")
-                author = tw.get("author", {}) if isinstance(tw.get("author"), dict) else {}
-                handle = author.get("userName", "")
-                # B4: capture the author's user_id + follower count (twitterapi.io
-                # returns them on every search result) so the auto-follow policy
-                # can follow a discovered non-followed voice without re-resolving.
-                author_id = str(author.get("id", "") or "")
-                author_followers = int(
-                    author.get("followers",
-                               author.get("followersCount",
-                                          author.get("followers_count", 0))) or 0)
+                author = tw.get("author", {})
+                handle = author.get("userName") if isinstance(author, dict) else ""
                 if text and self._is_new_content(text, handle or source_label):
                     items.append({
                         "source": source_label,
                         "author": handle or source_label,
-                        "author_id": author_id,
-                        "author_followers": author_followers,
                         "text": text,
                         "tweet_id": tw.get("id", ""),
                     })
@@ -1967,8 +1417,8 @@ class EventsTeacher:
             return [], 0
 
         api_key = self._get_api_key(config)
-        handle = get_params("social_x").get(
-            "user_name", get_params("twitter_social").get("user_name", "your_x_handle"))
+        handle = config.get("social_x", {}).get(
+            "user_name", config.get("twitter_social", {}).get("user_name", "your_x_handle"))
         if not api_key:
             return [], 0
 
@@ -2089,13 +1539,7 @@ class EventsTeacher:
         if not raw_items:
             return [], 0
 
-        # 2026-05-30 funnel-revival fix: distill in SMALL chunks so each LLM
-        # call completes well under the endpoint timeout (a single 5-item call
-        # ran ~45-50s and ALWAYS hit the 45s timeout → returned [] → 0 stored,
-        # fleet-wide, since 2026-05-18). Looping over more of the window's
-        # items also broadens author coverage per window. See DISTILL_*
-        # module constants.
-        items = raw_items[:MAX_DISTILL_ITEMS]
+        batch = raw_items[:5]
 
         emotion = titan_state.get("current_emotion", "neutral")
         nm = titan_state.get("modulators", {})
@@ -2103,6 +1547,12 @@ class EventsTeacher:
         sht = nm.get("5HT", {}).get("level", 0.5) if isinstance(nm.get("5HT"), dict) else 0.5
         ne = nm.get("NE", {}).get("level", 0.5) if isinstance(nm.get("NE"), dict) else 0.5
         gaba = nm.get("GABA", {}).get("level", 0.5) if isinstance(nm.get("GABA"), dict) else 0.5
+
+        items_text = ""
+        for i, item in enumerate(batch):
+            items_text += (f"\n--- Item {i+1} (source: {item['source']}, "
+                           f"author: {item['author']}) ---\n")
+            items_text += item["text"][:500] + "\n"
 
         system_prompt = (
             f"You are distilling social content for Titan — a sovereign AI with real "
@@ -2142,53 +1592,55 @@ class EventsTeacher:
                            "endpoint will reject auth")
             return [], 0
 
-        def _distill_chunk(chunk: list[dict]) -> list[DistilledEvent]:
-            """One bounded LLM call for a small item chunk. Raises on transport
-            error / bad status so the caller can skip just this chunk."""
-            items_text = ""
-            for i, item in enumerate(chunk):
-                items_text += (f"\n--- Item {i+1} (source: {item['source']}, "
-                               f"author: {item['author']}) ---\n")
-                items_text += item["text"][:500] + "\n"
+        start = time.time()
+        try:
             resp = httpx.post(
                 f"{api_base.rstrip('/')}/v4/llm-distill",
                 headers={"X-Titan-Internal-Key": internal_key,
                          "Content-Type": "application/json"},
                 json={
+                    # Combine system + items into instruction + text — the
+                    # llm_worker's distill builds `{instruction}\n\n{text}` as
+                    # the prompt to the LLM (single user-message form). The
+                    # JSON-formatting instructions are strong enough that the
+                    # model behaves equivalently to the prior 2-message form.
                     "instruction": system_prompt,
                     "text": items_text,
                     "model": llm_model or None,
-                    "max_tokens": DISTILL_TOKENS_PER_ITEM * len(chunk),
+                    "max_tokens": 800,
                     "temperature": 0.3,
                     "consumer": "events_teacher",
-                    "timeout_s": DISTILL_CHUNK_TIMEOUT_S,
+                    "timeout_s": 45.0,
                 },
-                timeout=DISTILL_CHUNK_TIMEOUT_S + 5.0,  # endpoint + small buffer
+                timeout=50.0,   # endpoint timeout + small buffer
             )
+            latency_ms = int((time.time() - start) * 1000)
             body = resp.json()
             if body.get("status") != "ok" or not body.get("text"):
                 logger.warning(
-                    "[EventsTeacher] /v4/llm-distill returned status=%s error=%s",
-                    body.get("status"), body.get("error"))
-                return []
+                    "[EventsTeacher] /v4/llm-distill returned status=%s "
+                    "error=%s after %dms",
+                    body.get("status"), body.get("error"), latency_ms)
+                return [], latency_ms
             content = body["text"].strip()
+
             # Handle markdown code blocks
             if content.startswith("```"):
                 content = content.split("```")[1]
                 if content.startswith("json"):
                     content = content[4:]
+
             parsed = json.loads(content)
             if not isinstance(parsed, list):
                 parsed = [parsed]
-            out: list[DistilledEvent] = []
+
+            events = []
             for i, p in enumerate(parsed):
-                if i >= len(chunk):
+                if i >= len(batch):
                     break
-                if not isinstance(p, dict):
-                    continue
-                out.append(DistilledEvent(
-                    source=chunk[i]["source"],
-                    author=chunk[i]["author"],
+                events.append(DistilledEvent(
+                    source=batch[i]["source"],
+                    author=batch[i]["author"],
                     topic=p.get("topic", "unknown"),
                     sentiment=float(p.get("sentiment", 0.0)),
                     arousal=float(p.get("arousal", 0.0)),
@@ -2197,92 +1649,15 @@ class EventsTeacher:
                     semantic_concepts=p.get("semantic_concepts", []),
                     felt_summary=p.get("felt_summary", ""),
                     contagion_type=p.get("contagion_type"),
-                    raw_text=chunk[i]["text"][:200],
+                    raw_text=batch[i]["text"][:200],
                     timestamp=time.time(),
-                    author_id=chunk[i].get("author_id", ""),
-                    author_followers=int(chunk[i].get("author_followers", 0) or 0),
                 ))
-            return out
+            return events, latency_ms
 
-        start = time.time()
-        events: list[DistilledEvent] = []
-        for off in range(0, len(items), DISTILL_BATCH_SIZE):
-            chunk = items[off:off + DISTILL_BATCH_SIZE]
-            try:
-                events.extend(_distill_chunk(chunk))
-            except Exception as e:
-                # Drop only this chunk; keep distilling the rest of the window.
-                logger.warning(
-                    "[EventsTeacher] distill chunk %d-%d failed (%s) — skipping "
-                    "chunk, continuing", off, off + len(chunk), e)
-                continue
-        latency_ms = int((time.time() - start) * 1000)
-        return events, latency_ms
-
-    # ── Phase H (RFP_cgn_enhancements §H / Inner Teacher Protocol) ────
-    def _compute_social_groundings(self, events: list) -> list[dict]:
-        """Salience-gated CGN groundings for distilled social concepts.
-
-        Translates narrative event windows into the inner Titan's native CGN
-        modality (he is non-linguistic — §11.4 — he cannot read prose). Each
-        returned grounding carries TWO of the Inner Teacher Protocol's three
-        channels:
-          • FELT ("feel it")        — the window's felt signature.
-          • SEMANTIC ("understand it") — co-occurring concepts as CGN associations,
-            so the concept enters his web RELATED to things he already holds
-            (meaning, for a non-linguistic mind, IS relation).
-        (The third PROCEDURAL channel — the `social.concept_grounded` META-CGN
-        signal routing his meta-reasoning — is emitted consumer-side.)
-
-        Updates per-concept window-recurrence and only grounds concepts that
-        recur ≥ SOCIAL_GROUND_RECURRENCE_MIN windows at relevance ≥ θ. Returns a
-        list of grounding dicts (capped); never raises into the window loop.
-        """
-        groundings: dict[str, dict] = {}
-        try:
-            for e in events:
-                concepts = [
-                    str(c).strip().lower()
-                    for c in (getattr(e, "semantic_concepts", []) or [])
-                    if str(c).strip()
-                ]
-                if not concepts or float(getattr(e, "relevance", 0.0)) < SOCIAL_GROUND_RELEVANCE_MIN:
-                    continue
-                for c in concepts:
-                    self._concept_recurrence[c] = self._concept_recurrence.get(c, 0) + 1
-                rel = float(e.relevance)
-                for c in concepts:
-                    if self._concept_recurrence[c] < SOCIAL_GROUND_RECURRENCE_MIN:
-                        continue
-                    assoc = [x for x in concepts if x != c]
-                    prev = groundings.get(c)
-                    if prev is None or rel > prev["felt"]["relevance"]:
-                        groundings[c] = {
-                            "concept_id": c,
-                            "felt": {
-                                "sentiment": float(e.sentiment),
-                                "arousal": float(e.arousal),
-                                "relevance": rel,
-                                "felt_summary": str(e.felt_summary or "")[:200],
-                                "contagion_type": str(getattr(e, "contagion_type", "") or ""),
-                            },
-                            "associations": sorted(set(assoc))[:5],
-                            "recurrence": self._concept_recurrence[c],
-                        }
-                    else:
-                        prev["associations"] = sorted(
-                            set(prev["associations"]) | set(assoc))[:5]
-            # Bound the persisted recurrence dict (keep the most-recurring).
-            if len(self._concept_recurrence) > CONCEPT_RECURRENCE_MAX:
-                self._concept_recurrence = dict(sorted(
-                    self._concept_recurrence.items(),
-                    key=lambda kv: kv[1], reverse=True)[:CONCEPT_RECURRENCE_MAX])
-        except Exception as _sg_err:
-            logger.debug("[EventsTeacher] social grounding compute failed: %s", _sg_err)
-        # Strongest-felt first; cap per window for bus hygiene.
-        out = sorted(groundings.values(),
-                     key=lambda g: g["felt"]["relevance"], reverse=True)
-        return out[:SOCIAL_GROUND_MAX_PER_WINDOW]
+        except Exception as e:
+            latency_ms = int((time.time() - start) * 1000)
+            logger.warning("[EventsTeacher] LLM distillation failed: %s", e)
+            return [], latency_ms
 
     # ── Social Perception Buffer ─────────────────────────────────────
 
@@ -2359,21 +1734,6 @@ class EventsTeacher:
             sol = 999
 
         ok, reason = self.should_run(sol, metabolic_tier=metabolic_tier)
-        # TEMPORARY ungate (Maker 2026-05-30): when
-        # [events_teacher].ignore_metabolic_gate = true, run the window even
-        # under starving/lean tiers so the reflection funnel keeps distilling
-        # while devnet SOL is depleted. This ONLY ungates the perception/
-        # distillation window — X posting stays governed by social_x rate
-        # limits. Flip back to false to restore full metabolic governance.
-        _ignore_gate = bool(
-            (get_params("events_teacher") or {}).get(
-                "ignore_metabolic_gate", False))
-        if (not ok) and _ignore_gate:
-            logger.info(
-                "[EventsTeacher] Window #%d: metabolic gate (%s) BYPASSED via "
-                "[events_teacher].ignore_metabolic_gate=true (temp Maker "
-                "override 2026-05-30)", self._window_count, reason)
-            ok, reason = True, f"ungated_override(was:{reason})"
         if not ok:
             result.skipped_reason = reason
             logger.info("[EventsTeacher] Window #%d skipped: %s",
@@ -2393,18 +1753,13 @@ class EventsTeacher:
             )
             if gresp.status_code == 200:
                 gdata = gresp.json().get("data", {})
-                if (not gdata.get("should_proceed", True)) and not _ignore_gate:
+                if not gdata.get("should_proceed", True):
                     reason = f"metabolism_gate:{gdata.get('reason', 'closed')}"
                     result.skipped_reason = reason
                     logger.info("[EventsTeacher] Window #%d gated: %s",
                                 self._window_count, reason)
                     self._log_telemetry(result)
                     return result
-                if (not gdata.get("should_proceed", True)) and _ignore_gate:
-                    logger.info(
-                        "[EventsTeacher] Window #%d: metabolism evaluate-gate "
-                        "(%s) BYPASSED via ignore_metabolic_gate=true",
-                        self._window_count, gdata.get("reason", "closed"))
         except Exception as e:
             # Gate check failure is non-fatal (observation-only mode is default).
             logger.debug("[EventsTeacher] Gate check failed: %s", e)
@@ -2459,13 +1814,13 @@ class EventsTeacher:
             # downstream batches all items + tags by source so scoring
             # post-gate attributes events to their source. See
             # _record_adaptive_cycle_outcomes() below.
-            et_cfg = get_params("events_teacher")
+            et_cfg = config.get("events_teacher", {})
             adaptive_enabled = bool(et_cfg.get("adaptive_cycle_enabled", True))
             cycle_results: dict = {}
 
             if adaptive_enabled:
                 cycle_items, cycle_results = self._run_adaptive_cycle_fetch(
-                    titan_id, config, window_number=self._window_count)
+                    titan_id, config)
                 # Source-stored counts will be filled after distillation
                 follower_items = [i for i in cycle_items
                                   if i.get("source") == "follower_timeline"]
@@ -2521,11 +1876,11 @@ class EventsTeacher:
             # owns provider credentials. Kept in the _distill_content signature
             # for back-compat with any other caller. internal_key authenticates
             # the cron→endpoint hop.
-            inference = get_params("inference")
+            inference = config.get("inference", {})
             llm_url = inference.get("ollama_cloud_base_url", "https://ollama.com/v1")
             llm_key = inference.get("ollama_cloud_api_key", "")
-            llm_model = inference.get("ollama_cloud_heavy_model", "gemma4:31b")  # config-sourced heavy tier
-            internal_key = get_params("api").get("internal_key", "")
+            llm_model = "deepseek-v3.1:671b"
+            internal_key = config.get("api", {}).get("internal_key", "")
 
             events, latency = self._distill_content(
                 all_items, mode, titan_state, llm_url, llm_key, llm_model,
@@ -2695,27 +2050,6 @@ class EventsTeacher:
                                 _social_vocab_candidates)
             except Exception:
                 pass
-
-            # ── Phase H — salience-gated CGN groundings (Inner Teacher Protocol) ──
-            # Translate recurring social concepts into inner-native CGN groundings
-            # (felt signature + associations); the consumer (language_worker's
-            # SOCIAL_PERCEPTION handler) grounds them via the `social` consumer and
-            # emits social.concept_grounded. Rides perception_events[0] for bus
-            # delivery (same pattern as social_vocab_candidates above). The OUTER
-            # narrative path (felt_experiences DB) is untouched — H ADDS an inner
-            # path (feedback_never_delete_live_logic).
-            try:
-                _social_groundings = self._compute_social_groundings(events)
-                if _social_groundings:
-                    result.social_groundings = _social_groundings
-                    if perception_events:
-                        perception_events[0]["social_ground_concepts"] = _social_groundings
-                    logger.info(
-                        "[EventsTeacher] Phase H — %d social concept(s) ready to "
-                        "ground in CGN: %s", len(_social_groundings),
-                        [g["concept_id"] for g in _social_groundings])
-            except Exception as _sg_err:
-                logger.debug("[EventsTeacher] social grounding attach failed: %s", _sg_err)
 
             # ── Log ──
             for e in events:

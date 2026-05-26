@@ -17,10 +17,11 @@ class SocialManager:
     Subsystem managing the agent's interaction with X (Twitter).
     Handles autonomous posting, engagement, and session recovery.
     """
-    def __init__(self, metabolism_client, mood_engine=None, memory=None,
+    def __init__(self, metabolism_client, mood_engine=None, recorder=None, memory=None,
                  stealth_sage_config: dict = None, social_graph=None):
         self.metabolism = metabolism_client
         self.mood_engine = mood_engine
+        self.recorder = recorder
         self.memory = memory  # TieredMemoryGraph for Cognee integration
         self.social_graph = social_graph  # Persistent user profiles (SQLite)
 
@@ -107,11 +108,14 @@ class SocialManager:
             logging.warning("[SocialGraph:X] Record failed: %s", e)
 
     def _load_social_config(self) -> dict:
-        # RFP_config_as_shm_state §7.C/C.3b: read [twitter_social] from the SHM
-        # slot (config-as-state, INV-CFG-7) instead of re-parsing config.toml.
+        import os
+        config_path = os.path.join(os.path.dirname(__file__), "..", "config.toml")
         try:
-            from titan_hcl.params import get_params
-            return get_params("twitter_social")
+            try: import tomllib
+            except ModuleNotFoundError: import toml as tomllib
+            with open(config_path, "rb") as f:
+                config = tomllib.load(f)
+            return config.get("twitter_social", {})
         except Exception as e:
             logging.error(f"[SocialManager] Failed to load config: {e}")
             return {}
@@ -549,22 +553,24 @@ class SocialManager:
         # --- Tier 1: LLM Reply via /v4/llm-distill (D-SPEC-88 Chunk χ-bis) ---
         try:
             # Load inference config — still need ollama_cloud_chat_model for
-            # the model override (default 'gemma4:31b'). The api_key
+            # the model override (default 'deepseek-v3.1:671b'). The api_key
             # / base_url / provider dispatch is GONE; llm_worker now owns
             # provider abstraction + failover.
-            # RFP_config_as_shm_state §7.C/C.3b: read [inference]/[api] from the
-            # SHM slots (config-as-state, INV-CFG-7); api.internal_key resolves
-            # via the daemon's secrets overlay.
+            config_path = os.path.join(os.path.dirname(__file__), "..", "config.toml")
             try:
-                from titan_hcl.params import get_params
-                inference_cfg = get_params("inference")
-                api_cfg = get_params("api") or {}
+                try:
+                    import tomllib
+                except ModuleNotFoundError:
+                    import toml as tomllib
+                with open(config_path, "rb") as f:
+                    full_cfg = tomllib.load(f)
             except Exception:
-                inference_cfg = {}
-                api_cfg = {}
+                full_cfg = {}
+
+            inference_cfg = full_cfg.get("inference", {})
+            api_cfg = full_cfg.get("api", {}) or {}
             model_id = inference_cfg.get(
-                "ollama_cloud_chat_model",
-                inference_cfg.get("ollama_cloud_heavy_model", "gemma4:31b"))
+                "ollama_cloud_chat_model", "deepseek-v3.1:671b")
             _api_port = int(api_cfg.get("port", 7777))
             _api_base = f"http://127.0.0.1:{_api_port}"
             _internal_key = api_cfg.get("internal_key", "") or ""

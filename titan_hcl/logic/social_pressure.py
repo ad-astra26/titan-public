@@ -14,8 +14,6 @@ import time
 import logging
 from dataclasses import dataclass, field
 from typing import Optional
-from titan_hcl.params import get_params
-from titan_hcl.params import load_titan_params
 
 logger = logging.getLogger(__name__)
 
@@ -74,7 +72,9 @@ class XSessionManager:
     def _load_session_from_config(self) -> None:
         """Read auth_session from merged config and validate."""
         try:
-            session = get_params("twitter_social").get("auth_session", "")
+            from titan_hcl.config_loader import load_titan_config
+            cfg = load_titan_config()
+            session = cfg.get("twitter_social", {}).get("auth_session", "")
             if session:
                 self._cached_session = session
                 self._session_valid, self._session_keys = self._validate_session(session)
@@ -174,10 +174,11 @@ class XSessionManager:
         self._total_refresh_attempts += 1
 
         try:
-            # RFP_config_as_shm_state §7.C/C.3b: creds + api key resolve from the
-            # SHM slots (the daemon merges secrets.toml over config), INV-CFG-7.
-            tc = get_params("twitter_social")
-            api_key = get_params("stealth_sage").get("twitterapi_io_key", "")
+            import tomllib
+            with open(self._config_path, "rb") as f:
+                cfg = tomllib.load(f)
+            tc = cfg.get("twitter_social", {})
+            api_key = cfg.get("stealth_sage", {}).get("twitterapi_io_key", "")
 
             if not tc.get("user_name") or not tc.get("password"):
                 logger.warning("[XSession] No credentials in config — cannot refresh")
@@ -549,14 +550,8 @@ class SocialPressureMeter:
                 ],
                 "recent_post_ids": self.recent_post_ids,
                 "timestamp": time.time(),
-                # AUDIT §C closure (rFP §P2): the old "circuit_open_until" entry
-                # was VESTIGIAL — _circuit_open_until lives on XSessionManager,
-                # not on the meter (the hasattr guard was always False → wrote
-                # 0.0). Circuit-breaker state is INTENTIONALLY reset-on-restart
-                # anyway (PERSISTENCE_BY_DESIGN, Tier B triage 2026-04-19:
-                # recomputed live from refresh attempts). Removed to match the
-                # design + stop misleading persistence audits. (Superseded the
-                # 2026-04-17 "survives restarts" attempt.)
+                # v4 persistence gap fix (2026-04-17): circuit breaker survives restarts
+                "circuit_open_until": self._circuit_open_until if hasattr(self, '_circuit_open_until') else 0.0,
             }
             os.makedirs(os.path.dirname(self._STATE_FILE) or ".", exist_ok=True)
             tmp = self._STATE_FILE + ".tmp"
@@ -589,8 +584,9 @@ class SocialPressureMeter:
                     data=ce.get("data", {}),
                     timestamp=ce.get("timestamp", time.time()),
                 ))
-            # (circuit-breaker state intentionally NOT restored — reset-by-design
-            # per the save-side note above; XSessionManager recomputes it live.)
+            # v4 persistence gap fix (2026-04-17): restore circuit breaker
+            if "circuit_open_until" in state and hasattr(self, '_circuit_open_until'):
+                self._circuit_open_until = float(state["circuit_open_until"])
             age = time.time() - state.get("timestamp", 0)
             logger.info("[SocialPressure] State restored (%.0fs old): urge=%.1f, "
                         "emotion=%s, catalysts=%d, posts=%d/hr %d/day",

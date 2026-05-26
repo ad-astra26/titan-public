@@ -10,7 +10,6 @@ from fastapi import APIRouter, Request, Depends
 
 from .auth import verify_maker_auth
 from titan_hcl import bus
-from titan_hcl.params import load_titan_params
 
 logger = logging.getLogger(__name__)
 
@@ -280,7 +279,7 @@ async def trigger_resurrection(request: Request):
             # `getattr(plugin, "sovereignty").increment_great_cycle()` to
             # fire-and-forget bus event. Pre-carve the direct call was
             # silently no-opping under Phase C api_subprocess (kernel_rpc
-            # cannot serialize the GreatCycleTracker class instance across
+            # cannot serialize the SovereigntyTracker class instance across
             # processes per api_subprocess.py:274-277 comment block). The bus
             # path reaches the new sovereignty_worker subprocess directly.
             try:
@@ -518,10 +517,11 @@ async def trigger_shadow_swap(request: Request):
     #     maker_full_stop = true   # default — set false to re-enable
     full_stop = True
     try:
-        # Config-as-SHM-state (C.5): whole config via params.load_titan_params
-        # (the retired config_loader.load_titan_config is gone).
-        from titan_hcl.params import load_titan_params
-        cfg = load_titan_params() or {}
+        # 2026-05-04 — fix broken import (was titan_hcl.utils.config_loader.get_config
+        # which never existed; ModuleNotFoundError silently locked full_stop=True).
+        # Real loader is titan_hcl.config_loader.load_titan_config.
+        from titan_hcl.config_loader import load_titan_config
+        cfg = load_titan_config() or {}
         full_stop = bool(cfg.get("microkernel", {})
                          .get("shadow_swap", {})
                          .get("maker_full_stop", True))

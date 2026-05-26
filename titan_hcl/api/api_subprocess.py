@@ -43,6 +43,7 @@ from typing import Any
 
 from titan_hcl.bus import (
     MODULE_HEARTBEAT,
+    MODULE_READY,
     OBSERVATORY_EVENT,
     make_msg,
 )
@@ -53,80 +54,6 @@ logger = logging.getLogger(__name__)
 
 HEARTBEAT_INTERVAL_S = 30.0
 KERNEL_CONNECT_TIMEOUT_S = 30.0
-
-
-def _adopt_listen_fd(host: str, fd: int):
-    """SPEC §11.B.5 — kernel socket activation: wrap the listening socket fd
-    the kernel pre-bound and handed us on `TITAN_API_LISTEN_FD` (dup'd onto a
-    fixed descriptor in our pre-exec). We serve uvicorn on THIS socket instead
-    of binding our own.
-
-    Why this (not SO_REUSEPORT co-bind): a zero-downtime reload runs OLD + NEW
-    api processes at once. With SO_REUSEPORT each process has its OWN kernel
-    accept queue, and closing OLD's listening socket RSTs every connection
-    still sitting in OLD's queue — a ~1s drop window at the handover. With the
-    kernel-owned socket there is ONE accept queue, shared by every api process
-    (each holds a dup of the same open file description). OLD's graceful
-    shutdown closes only its dup → the queue is never destroyed → NEW keeps
-    accepting from it → ZERO dropped connections, by construction.
-
-    The fd is already bound + listening (the kernel did both). uvicorn's
-    `serve(sockets=[sock])` adopts it directly (asyncio sets it non-blocking and
-    re-applies listen(); both idempotent). INV-9 — no sync-blocking bind on the
-    api event loop.
-    """
-    import socket as _socket
-    fam = _socket.AF_INET6 if (host and ":" in host) else _socket.AF_INET
-    # fileno=fd wraps the inherited descriptor without re-creating it.
-    sock = _socket.socket(fam, _socket.SOCK_STREAM, fileno=fd)
-    sock.setblocking(False)
-    return sock
-
-
-def _await_health_ready(plugin, kernel_proxy, timeout_s: float) -> None:
-    """SPEC §11.B.5 — reload-child readiness gate.
-
-    A zero-downtime reload child must NOT start its accept loop on the shared
-    kernel-owned listen socket until it can actually serve 200s — otherwise it
-    pulls OLD's live traffic from the shared accept queue mid-warmup and 503s
-    it (the premature-accept gap). `/health` returns 200 off a warm in-process
-    cache (dashboard `_health_summary_cache`, refreshed by a background warmer).
-    So we prime that warmer and block until the cache is populated (or
-    `timeout_s`), THEN the caller adopts the listen fd + calls serve() — so OLD
-    keeps 100% of traffic until we're genuinely ready. Bounded under the
-    kernel's API_RELOAD_HEALTH_TIMEOUT_S so the swap never stalls.
-    """
-    import time as _t
-    try:
-        from titan_hcl.api.dashboard import (
-            _get_health_summary_cached, _start_health_warmer)
-    except Exception as e:  # noqa: BLE001
-        logger.warning(
-            "[api_subprocess] §11.B.5 readiness-gate import failed (%s) — "
-            "binding immediately", e)
-        return
-    try:
-        _start_health_warmer(plugin, kernel_proxy)
-    except Exception as e:  # noqa: BLE001
-        logger.warning(
-            "[api_subprocess] §11.B.5 health-warmer start failed (%s) — "
-            "binding immediately", e)
-        return
-    deadline = _t.time() + timeout_s
-    while _t.time() < deadline:
-        try:
-            if _get_health_summary_cached() is not None:
-                logger.info(
-                    "[api_subprocess] §11.B.5 reload child health-warm — "
-                    "starting accept loop on shared listen socket now "
-                    "(OLD kept all traffic during warmup)")
-                return
-        except Exception:  # noqa: BLE001
-            pass
-        _t.sleep(0.2)
-    logger.warning(
-        "[api_subprocess] §11.B.5 reload-child readiness gate timed out after "
-        "%.0fs — binding anyway (may briefly 503 until warm)", timeout_s)
 
 
 def _send_msg(send_queue, msg_type: str, src: str, dst: str,
@@ -171,55 +98,18 @@ def api_subprocess_main(recv_queue, send_queue, name: str, config: dict) -> None
     logger.info("[ApiSubprocess] starting (titan_id=%s, pid=%d)",
                 titan_id, os.getpid())
 
-    # 2. kernel_rpc — LAZY, non-blocking (Phase 11 §11.I.1 standalone L3).
-    #
-    # The api is a true standalone L3 (INV-PROC-5): it binds uvicorn and
-    # serves SHM-direct reads (Preamble G18) WITHOUT waiting for L2. The
-    # kernel_rpc connection is the L3→L2 bridge used ONLY by mutating /
-    # residual `plugin_proxy` endpoints; per INV-PROC-5 those transiently
-    # fail until L2 (titan_hcl) is up, while state reads stay 200.
-    #
-    # Why this MUST be lazy under kernel-rs peer-spawn: kernel_rpc binds
-    # inside TitanHCL.boot() which runs AFTER titan_hcl's orchestrator
-    # start_all (minutes of worker dependency waves). The api is spawned
-    # by kernel-rs at T+0, so a blocking connect would either time out and
-    # exit (the old `return # Guardian will restart us` is dead — the api
-    # is a kernel-rs peer now, nothing respawns it) or pin the whole API
-    # offline for the entire L2 boot. `get_plugin_proxy()` does NOT touch
-    # the socket — the proxy only dials on first `.call()`, and we
-    # establish the connection in a background thread that retries until
-    # L2's kernel_rpc server binds.
+    # 2. Connect to kernel RPC
     from titan_hcl.core.kernel_rpc import KernelRPCClient
     rpc_client = KernelRPCClient(
         titan_id=titan_id, connect_timeout_s=KERNEL_CONNECT_TIMEOUT_S)
+    try:
+        rpc_client.connect()
+    except Exception as e:
+        logger.error(
+            "[ApiSubprocess] kernel_rpc connect failed: %s", e, exc_info=True)
+        return  # Guardian will restart us
     plugin_proxy = rpc_client.get_plugin_proxy()
-
-    _rpc_connect_stop = threading.Event()
-
-    def _kernel_rpc_connect_loop():
-        attempt = 0
-        while not _rpc_connect_stop.is_set():
-            attempt += 1
-            try:
-                rpc_client.connect()
-                logger.info(
-                    "[ApiSubprocess] kernel_rpc connected (attempt %d) — "
-                    "mutating/plugin-proxy endpoints now live", attempt)
-                return
-            except Exception as e:  # noqa: BLE001
-                logger.info(
-                    "[ApiSubprocess] kernel_rpc not ready yet (attempt %d): "
-                    "%s — serving SHM-direct reads meanwhile, retrying in 5s",
-                    attempt, e)
-                _rpc_connect_stop.wait(5.0)
-
-    _rpc_connect_thread = threading.Thread(
-        target=_kernel_rpc_connect_loop, daemon=True,
-        name="api-kernel-rpc-connect")
-    _rpc_connect_thread.start()
-    logger.info(
-        "[ApiSubprocess] kernel_rpc connect deferred to background thread "
-        "(standalone L3 — uvicorn + SHM reads do not block on L2)")
+    logger.info("[ApiSubprocess] connected to kernel_rpc")
 
     # TitanStateAccessor — primary state read object. All sub-accessors
     # are SHM-direct per Preamble G18 (D-SPEC-71 Phase A + D-SPEC-78 Phase B
@@ -402,9 +292,10 @@ def api_subprocess_main(recv_queue, send_queue, name: str, config: dict) -> None
                      chat_bridge_bus=chat_bridge_client,
                      agno_bridge=agno_bridge_client)
 
-    # 7. Start uvicorn (serve() blocks). Phase 11 §11.I.2 (D1/D2): legacy
-    # MODULE_READY emit DELETED — api readiness is its SHM slot (api_main
-    # ModuleStateWriter), not a bus broadcast.
+    # 7. Start uvicorn — this is where we publish MODULE_READY (right
+    # before starting serve, since serve() blocks).
+    _send_msg(send_queue, MODULE_READY, name, "guardian", {})
+
     import uvicorn
     host = api_cfg.get("host", "0.0.0.0")
     # B.1 §7 — TITAN_API_PORT env var override for shadow kernel boot
@@ -425,34 +316,6 @@ def api_subprocess_main(recv_queue, send_queue, name: str, config: dict) -> None
     )
     server = uvicorn.Server(uvi_config)
 
-    # SPEC §11.B.5 — kernel socket activation. When the kernel owns the
-    # listening socket it hands us its fd on TITAN_API_LISTEN_FD; we serve on
-    # that inherited socket (one shared accept queue → zero-downtime reload
-    # drops zero connections). See _adopt_listen_fd above.
-    #
-    # A RELOAD CHILD (TITAN_API_RELOAD_CHILD=1) defers starting its accept loop
-    # until its /health is warm — otherwise it would pull OLD's live traffic
-    # from the shared queue mid-warmup and 503 it. OLD covers 100% of traffic
-    # until we're ready. A normal boot is the sole accepter, so it serves
-    # immediately. With no TITAN_API_LISTEN_FD (standalone / api-run-alone),
-    # uvicorn self-binds the port.
-    _listen_sock = None
-    _listen_fd_env = os.environ.get("TITAN_API_LISTEN_FD")
-    if _listen_fd_env:
-        if os.environ.get("TITAN_API_RELOAD_CHILD") == "1":
-            _await_health_ready(titan_state, plugin_proxy, timeout_s=25.0)
-        try:
-            _listen_sock = _adopt_listen_fd(host, int(_listen_fd_env))
-            logger.info(
-                "[api_subprocess] §11.B.5 socket activation — serving on "
-                "kernel-owned listen fd %s (%s:%d)", _listen_fd_env, host, port)
-        except (ValueError, OSError) as e:
-            logger.error(
-                "[api_subprocess] §11.B.5 failed to adopt TITAN_API_LISTEN_FD=%s "
-                "(%s) — falling back to self-bind (reload not zero-downtime)",
-                _listen_fd_env, e)
-            _listen_sock = None
-
     # Capture the event loop reference so the bus listener can schedule
     # event_bus.emit() coroutines on it.
     async def _set_loop_ref():
@@ -460,12 +323,7 @@ def api_subprocess_main(recv_queue, send_queue, name: str, config: dict) -> None
 
     async def _serve_with_loop_capture():
         await _set_loop_ref()
-        if _listen_sock is not None:
-            # §11.B.5: serve on the kernel-owned inherited listen socket
-            # (uvicorn skips its own bind; one shared accept queue).
-            await server.serve(sockets=[_listen_sock])
-        else:
-            await server.serve()
+        await server.serve()
 
     try:
         logger.info(
@@ -476,7 +334,6 @@ def api_subprocess_main(recv_queue, send_queue, name: str, config: dict) -> None
     finally:
         _hb_stop.set()
         _bus_stop.set()
-        _rpc_connect_stop.set()
         try:
             rpc_client.close()
         except Exception:

@@ -58,6 +58,7 @@ from typing import Any
 
 from titan_hcl import bus
 from titan_hcl.api.shm_reader_bank import ShmReaderBank
+from titan_hcl.config_loader import load_titan_config
 from titan_hcl.core.state_registry import (
     ensure_shm_root,
     resolve_titan_id,
@@ -68,8 +69,6 @@ from titan_hcl.logic.social_x_gateway import (
     PostContext,
     ReplyContext,
 )
-from titan_hcl.params import get_params
-from titan_hcl.params import load_titan_params
 
 logger = logging.getLogger(__name__)
 
@@ -136,21 +135,6 @@ class PostDispatchOrchestrator:
         # used _x_gateway._last_mention_check_ts; we keep it on the
         # orchestrator instance to avoid mutating the gateway).
         self._last_mention_check_ts: float = 0.0
-        # FX.5.D credit-floor safeguard — last twitterapi.io balance check.
-        self._last_credit_check_ts: float = 0.0
-        # rFP X-post PART C2 (INV-XEFF-4) — adaptive mention-poll backoff:
-        # consecutive empty polls widen the effective cooldown (×2 each, capped),
-        # any discovered mention resets it. ≈5% mention hit-rate ⇒ cuts most of
-        # the mentions-poll spend during quiet periods. Maker-ratified 2026-06-03.
-        self._mention_empty_streak: int = 0
-        # rFP X-post PART B4 (INV-XENG-4) — organic auto-follow: periodic, gated,
-        # DISABLED by default ([social_x.auto_follow].enabled). Grows the curated
-        # following toward recurring high-relevance voices via gateway.follow().
-        self._last_auto_follow_ts: float = 0.0
-        from titan_hcl.logic.social_x.auto_follow import AutoFollowPolicy
-        self._auto_follow = AutoFollowPolicy(
-            gateway=gateway,
-            social_x_db=getattr(gateway, "_db_path", "./data/social_x.db"))
 
         # F-phase pre-post pending request_ids → (sent_ts, kind).
         # Outcome emission pops these after gateway.post returns.
@@ -179,15 +163,12 @@ class PostDispatchOrchestrator:
             return ""
         try:
             import httpx
-            # Heavy-distill model — the live heavy tier (config-sourced; default gemma4:31b).
-            _inf = get_params("inference") or {}
-            _distill_model = _inf.get("ollama_cloud_heavy_model", "gemma4:31b")
             payload = {
                 "text": descriptor.user_prompt,
                 "instruction": descriptor.system_prompt,
                 "max_tokens": descriptor.max_tokens,
                 "temperature": descriptor.temperature,
-                "model": _distill_model,
+                "model": "deepseek-v3.1:671b",
                 "consumer": f"social_x_post.{self._worker_name}",
                 "timeout_s": 45.0,
             }
@@ -248,9 +229,9 @@ class PostDispatchOrchestrator:
         tick (cold-boot fields zero/empty).
         """
         # Config blocks (loaded fresh per tick to pick up live config edits).
-        tc = get_params("twitter_social") or {}
-        inf = get_params("inference") or {}
-        sage = get_params("stealth_sage") or {}
+        tc = full_config.get("twitter_social", {}) or {}
+        inf = full_config.get("inference", {}) or {}
+        sage = full_config.get("stealth_sage", {}) or {}
         session = tc.get("auth_session", "")
         proxy = tc.get("webshare_static_url", "")
         api_key = sage.get("twitterapi_io_key", "")
@@ -265,13 +246,6 @@ class PostDispatchOrchestrator:
         dreaming_block = bank.read_dream_state() or {}
         expression_payload = bank.read_expression_state() or {}
         mind = bank.read_mind_state() or {}
-        # MSL self-model slot (msl_state.bin, published by cognitive_worker
-        # via MSLStatePublisher). The CANONICAL source for I-confidence +
-        # concept confidences — mind_state does NOT carry them (i_confidence
-        # was read from `mind` → always 0.0 → posts publicly reported
-        # "I-confidence: 0.000" while the real grounded value is ~0.95).
-        # 2026-05-29 fix; same class as the sovereignty=0.0 live-signal gap.
-        msl = bank.read_msl_state() or {}
         lang = bank.read_language_state() or {}
         social_perception = bank.read_social_perception_state() or {}
         # D-SPEC-85 v1.25.0 — consciousness_age slot carries Titan's
@@ -283,24 +257,13 @@ class PostDispatchOrchestrator:
         # (SocialXGateway._build_state_signature reads .get(code, 0.5)).
         neuromods = self._read_neuromods_scalar()
 
-        # Emotion — the canonical felt label is the EMOTIONAL CGN's current
-        # state (emot-cgn), read via the emotion bundle (v3 affective region →
-        # legacy human-readable label). This is the DEEP affective source the
-        # rest of the gateway already consults for emotion context — not a cosine
-        # match over raw neuromod levels, and not the old hardcoded "wonder" that
-        # made EVERY post's footer report "◇ wonder" regardless of real state
-        # (2026-06-18, Maker: "we've got emot-cgn for this"). Falls back to
-        # "wonder" only when the emot reader is inactive (cold boot).
+        # Emotion — canonical neuromod_state.bin (Rust L0) is numeric-only.
+        # The string label travels via NEUROMOD_STATS_UPDATED bus event
+        # (neuromod_worker._build_stats_payload current_emotion field).
+        # Until that label is SHM-published, default to "wonder" per
+        # legacy post_dispatch behavior (the previous code path also
+        # fell through to "wonder" once spirit_supplemental retired).
         emotion = "wonder"
-        try:
-            from titan_hcl.logic.emot_bundle_protocol import (
-                read_full_emotion_context)
-            _emo_ctx = read_full_emotion_context()
-            if _emo_ctx and _emo_ctx.get("legacy_label"):
-                emotion = str(_emo_ctx["legacy_label"]).lower()
-        except Exception as _emo_err:
-            logger.debug("[PostDispatch] emot-cgn emotion read failed: %s",
-                         _emo_err)
 
         # Epoch — prefer unified_spirit.latest_epoch.epoch_id (Rust L1),
         # then unified_spirit.epoch_count, then Rust L0 epoch_counter.bin.
@@ -333,9 +296,9 @@ class PostDispatchOrchestrator:
         drift = float(unified.get("last_drift", 0.0) or 0.0)
         trajectory = float(unified.get("last_trajectory", 0.0) or 0.0)
 
-        i_confidence = float(msl.get("i_confidence", 0.0) or 0.0)
+        i_confidence = float(mind.get("i_confidence", 0.0) or 0.0)
         concept_confidences = dict(
-            msl.get("concept_confidences") or {})
+            mind.get("concept_confidences") or {})
         attention_entropy = float(
             mind.get("attention_entropy", 0.0) or 0.0)
 
@@ -413,8 +376,7 @@ class PostDispatchOrchestrator:
             llm_url=inf.get("ollama_cloud_base_url", ""),
             llm_key=inf.get("ollama_cloud_api_key", ""),
             llm_model=inf.get(
-                "ollama_cloud_chat_model",
-                inf.get("ollama_cloud_heavy_model", "gemma4:31b")),
+                "ollama_cloud_chat_model", "deepseek-v3.1:671b"),
             catalysts=list(catalysts),
             chi=chi, i_confidence=i_confidence,
             concept_confidences=concept_confidences,
@@ -568,9 +530,9 @@ class PostDispatchOrchestrator:
           - other ActionResult.status on rate-limit/etc (entry kept)
           - None if queue is empty / can't be read
         """
-        inf = get_params("inference") or {}
-        tc = get_params("twitter_social") or {}
-        sage = get_params("stealth_sage") or {}
+        inf = full_config.get("inference", {}) or {}
+        tc = full_config.get("twitter_social", {}) or {}
+        sage = full_config.get("stealth_sage", {}) or {}
         dq_file = _DEFAULT_DELEGATE_QUEUE
         try:
             if not os.path.exists(dq_file):
@@ -611,19 +573,6 @@ class PostDispatchOrchestrator:
                 ctx, consumer=dq_consumer, bus=self._bus_publish)
             if err is not None:
                 result = err
-            elif desc is not None and desc.post_type == "amplify":
-                # AMPLIFY = native retweet, no LLM compose (Maker 2026-05-30).
-                _arc = getattr(ctx, "archetype_candidate", None)
-                _meta = getattr(_arc, "metadata", {}) or {}
-                _target = str(_meta.get("retweet_target_id", "") or "")
-                if not _target:
-                    result = ActionResult(status="failed",
-                                          reason="amplify_no_target")
-                else:
-                    result = self._gateway.retweet(
-                        _target, ctx, consumer=dq_consumer,
-                        author=str(_meta.get("author", "") or ""),
-                        source_id=str(_meta.get("amplify_source_id", "") or ""))
             else:
                 ctx.composed_text = self._compose_post_text(desc)
                 if not ctx.composed_text:
@@ -639,13 +588,11 @@ class PostDispatchOrchestrator:
                         ctx, consumer=dq_consumer, descriptor=desc,
                         bus=self._bus_publish)
             advance = False
-            if result.status in ("verified", "posted", "unverified"):
-                # 'unverified' = soft-failed but the tweet likely landed; advance
-                # the delegate queue so it is NOT re-delegated (2026-06-13).
+            if result.status in ("verified", "posted"):
                 advance = True
                 logger.info(
-                    "[PostDispatch] DELEGATE %s posted (%s): %s",
-                    dq_titan, result.status, getattr(result, "tweet_id", ""))
+                    "[PostDispatch] DELEGATE %s posted: %s",
+                    dq_titan, getattr(result, "tweet_id", ""))
             elif pop_on_failure and result.status in (
                     "api_failed", "generation_failed", "quality_rejected"):
                 advance = True
@@ -840,110 +787,23 @@ class PostDispatchOrchestrator:
 
     # ── Mention discovery + reply cycle ──
 
-    def _maker_alert(self, text: str, key: str, rate_limit_s: float) -> None:
-        try:
-            from titan_hcl.utils.maker_alert import send_maker_alert
-            send_maker_alert(text, alert_key=key, rate_limit_seconds=rate_limit_s)
-        except Exception as e:  # noqa: BLE001
-            logger.debug("[PostDispatch] maker_alert failed: %s", e)
-
-    def _check_credit_floor(self, now: float) -> None:
-        """FX.5.D credit-floor safeguard (RFP_social_x §5). Periodically checks the
-        twitterapi.io balance via the FREE /oapi/my/info. Below the hibernate floor →
-        set the gateway's runtime ``_credit_hibernated`` flag (every box does this, so
-        the whole fleet stops spending) + the canonical poller alerts the Maker;
-        un-hibernates + resumes automatically once credits recover. Closes the gap that
-        let the pool run to −267 and blacked out the fleet ~23h with no warning."""
-        sx = get_params("social_x") or {}
-        interval = float(sx.get("credit_check_interval_seconds", 900.0))
-        if interval <= 0 or now - self._last_credit_check_ts < interval:
-            return
-        self._last_credit_check_ts = now
-        key = (get_params("stealth_sage") or {}).get("twitterapi_io_key", "")
-        if not key:
-            return
-        try:
-            import httpx
-            bal = int(httpx.get(
-                "https://api.twitterapi.io/oapi/my/info",
-                headers={"X-API-Key": key}, timeout=15.0
-            ).json().get("recharge_credits"))
-        except Exception:
-            return  # a balance-check blip must never disturb posting
-        hib_floor = int(sx.get("credit_hibernate_floor", 2000))
-        alert_floor = int(sx.get("credit_alert_floor", 20000))
-        gw = self._gateway
-        if bal < hib_floor:
-            if not getattr(gw, "_credit_hibernated", False):
-                gw._credit_hibernated = True
-                logger.warning(
-                    "[PostDispatch] twitterapi.io credits %d < hibernate floor %d "
-                    "— X spend AUTO-HIBERNATED (zero spend until recharge).",
-                    bal, hib_floor)
-            if self._is_canonical_poller:
-                self._maker_alert(
-                    f"🛑 *twitterapi.io credits {bal:,}* (< {hib_floor:,}) — Titan X "
-                    f"posting AUTO-HIBERNATED fleet-wide to stop the spend. Recharge "
-                    f"to auto-resume.", "social_x.credit_hibernate", 3600.0)
-        else:
-            if getattr(gw, "_credit_hibernated", False):
-                gw._credit_hibernated = False
-                logger.info("[PostDispatch] twitterapi.io credits %d recovered "
-                            "≥ floor — X spend resumed.", bal)
-            if bal < alert_floor and self._is_canonical_poller:
-                self._maker_alert(
-                    f"⚠️ *twitterapi.io credits low: {bal:,}* (< {alert_floor:,}). "
-                    f"Recharge soon — the fleet auto-hibernates at {hib_floor:,}.",
-                    "social_x.credit_low", 21600.0)
-
     def _run_mention_cycle(self, *, full_config: dict,
                            grounded_words: list, neuromods: dict,
                            emotion: str, now: float) -> int:
         """30-min-cooldown mention discovery + reply loop. Mirrors
         spirit_worker:8303-8390. Returns number of replies posted."""
-        sx_cfg = get_params("social_x") or {}
-        replies_cfg = sx_cfg.get("replies") or {}
-        # INV-XEFF (2026-06-18): the 3 Titans share ONE @your_x_handle account, so
-        # 3 independent mention polls = 3× the paid /twitter/user/mentions reads
-        # of the SAME inbox. Collapse to a SINGLE poller — the deterministic
-        # owner of the account handle under the same fleet partition used for
-        # tagging (drift-proof: matching rosters → exactly one box polls). That
-        # owner then replies to ALL mentions (the per-mention reply partition is
-        # moot once a single box owns the shared inbox — see the reply loop).
-        self._mention_single_owner = bool(
-            sx_cfg.get("mention_poll_single_owner", True))
-        if self._mention_single_owner:
-            from titan_hcl.logic.social_x.archetypes.base import (
-                engagement_owner_for)
-            _roster = sx_cfg.get("engagement_fleet") or ["T1", "T2", "T3"]
-            _acct = (get_params("twitter_social") or {}).get(
-                "user_name") or "your_x_handle"
-            _acct_owner = engagement_owner_for(_acct, _roster)
-            if _acct_owner and _acct_owner != self._titan_id:
-                return 0  # another box owns the shared-account mention poll
-        base_cooldown = float(replies_cfg.get(
+        replies_cfg = (full_config.get("social_x") or {}).get(
+            "replies") or {}
+        cooldown = float(replies_cfg.get(
             "mention_check_cooldown_seconds",
             _DEFAULT_MENTION_COOLDOWN_S))
-        # C2 (INV-XEFF-4): adaptive backoff. Effective cooldown widens with the
-        # consecutive-empty streak (×2 each) up to a cap, then resets to base on
-        # the next discovered mention. Bounds responsiveness (cap) and the streak
-        # exponent (no runaway bigint). enabled=true by default; emergent, not a
-        # static cron cut (INV-XEFF-5).
-        backoff_on = bool(replies_cfg.get("mention_backoff_enabled", True))
-        cap = float(replies_cfg.get("mention_backoff_cap_seconds", 7200.0))
-        if backoff_on:
-            effective_cooldown = min(
-                base_cooldown * (2 ** min(self._mention_empty_streak, 16)),
-                cap)
-        else:
-            effective_cooldown = base_cooldown
-        if now - self._last_mention_check_ts < effective_cooldown:
+        if now - self._last_mention_check_ts < cooldown:
             return 0
         self._last_mention_check_ts = now
 
-        tc = get_params("twitter_social") or {}
-        inf = get_params("inference") or {}
-        sage = get_params("stealth_sage") or {}
+        tc = full_config.get("twitter_social", {}) or {}
+        inf = full_config.get("inference", {}) or {}
+        sage = full_config.get("stealth_sage", {}) or {}
         max_replies = int(replies_cfg.get("max_replies_per_cycle", 3))
         reply_count = 0
         try:
@@ -955,55 +815,8 @@ class PostDispatchOrchestrator:
             mentions = self._gateway.discover_mentions(
                 base, consumer=self._worker_name,
                 grounded_words=grounded_words) or []
-            # C2: any discovered mention resets the backoff to base (stay
-            # responsive while conversation is live); an empty poll widens it.
-            if mentions:
-                self._mention_empty_streak = 0
-            else:
-                self._mention_empty_streak = min(
-                    self._mention_empty_streak + 1, 16)
-                logger.debug(
-                    "[PostDispatch] Mention poll empty (streak=%d) — next "
-                    "poll backed off toward %.0fs cap",
-                    self._mention_empty_streak,
-                    float((get_params("social_x") or {}).get(
-                        "replies", {}).get("mention_backoff_cap_seconds", 7200.0)))
-            # Fleet reply partition (RFP_fleet_x_engagement_coordination
-            # INV-FX-7): only the Titan that OWNS a mention's author replies to
-            # it, so the shared @your_x_handle account never double-replies to one
-            # person across T1/T2/T3. Same deterministic author-hash as proactive
-            # engagement; zero coordination.
-            _sx_cfg = get_params("social_x") or {}
-            # When single-owner polling is on, THIS box is the sole poller of the
-            # shared inbox, so it must reply to ALL mentions — the per-mention
-            # author partition (which existed to stop 3 boxes double-replying) is
-            # redundant and would silently drop every mention not hashing to this
-            # box (they'd never be answered, since no other box polls).
-            _reply_partition_on = (
-                not getattr(self, "_mention_single_owner", False)
-                and bool(_sx_cfg.get("engagement_partition_enabled", True)))
-            _reply_roster = _sx_cfg.get("engagement_fleet") or ["T1", "T2", "T3"]
-            from titan_hcl.logic.social_x.archetypes.base import (
-                engagement_owner_for,
-            )
             for m in mentions[:max_replies]:
-                if _reply_partition_on:
-                    _owner = engagement_owner_for(
-                        m.get("author_handle") or m.get("author") or "",
-                        _reply_roster)
-                    if _owner and _owner != self._titan_id:
-                        continue
                 cgn_action: dict = {}
-                cgn_client = None
-                # §7.D-A2: keep the inference inputs so we can record the matching
-                # IQL transition after the reply (state must equal what was inferred).
-                _social_sctx = {"epoch": 0, "neuromods": neuromods}
-                _social_feats = {
-                    "familiarity": min(1.0, m.get("relevance_score", 0.3)),
-                    "interaction_count": 0,
-                    "social_valence": 0.0,
-                    "mention_count": 1,
-                }
                 try:
                     from titan_hcl.logic.cgn_consumer_client import (
                         CGNConsumerClient,
@@ -1011,7 +824,17 @@ class PostDispatchOrchestrator:
                     cgn_client = CGNConsumerClient(
                         "social", state_dir="data/cgn")
                     cgn_action = cgn_client.infer_action(
-                        sensory_ctx=_social_sctx, features=_social_feats)
+                        sensory_ctx={
+                            "epoch": 0,  # epoch from PostContext build
+                            "neuromods": neuromods,
+                        },
+                        features={
+                            "familiarity": min(
+                                1.0, m.get("relevance_score", 0.3)),
+                            "interaction_count": 0,
+                            "social_valence": 0.0,
+                            "mention_count": 1,
+                        })
                 except Exception:
                     pass
                 rctx = ReplyContext(
@@ -1036,28 +859,6 @@ class PostDispatchOrchestrator:
                     self._gateway.mark_mention_replied(
                         m["tweet_id"], rr.tweet_id)
                     reply_count += 1
-                    # §7.D-A2: close the social CGN-IQL loop — social INFERRED an
-                    # engage action above but never recorded the outcome, so its
-                    # consumer learned nothing (formed=0, fed=0). Record the
-                    # (perception state, inferred action, reward) as a single-shot
-                    # experience (state built identically to inference via the
-                    # shared helper). ⚠ Reward here is PROXIMAL — relevance-weighted
-                    # successful engagement; the TRUE reward is the delayed
-                    # `engagement_reciprocity` (replies/likes), which needs a
-                    # tweet_id-keyed deferred-reward path (documented refinement,
-                    # RFP §7.D-A2 social). This first wire gives the social IQL real
-                    # state→action coverage; the delayed reward sharpens the policy.
-                    if cgn_client is not None:
-                        try:
-                            _rel = float(m.get("relevance_score", 0.3) or 0.3)
-                            cgn_client.record_experience(
-                                _social_sctx, _social_feats,
-                                action=int(cgn_action.get("action_index", 1)),
-                                reward=0.2 + 0.5 * _rel,
-                                concept_id="social_"
-                                + str(m.get("author_handle", ""))[:30])
-                        except Exception:
-                            pass
                     logger.info(
                         "[PostDispatch] Replied to @%s (score=%.2f): %s",
                         m["author_handle"], m["relevance_score"],
@@ -1125,29 +926,6 @@ class PostDispatchOrchestrator:
 
     # ── Main tick entrypoint ──
 
-    def _maybe_auto_follow(self, *, ctx) -> None:
-        """rFP PART B4: periodic organic auto-follow, gated + OFF by default.
-
-        Cheap no-op unless `[social_x.auto_follow].enabled` is true; then runs at
-        most once per `check_interval_s` (default 1h). Never raises into the tick.
-        """
-        try:
-            sx_cfg = self._gateway._load_config()
-            af = sx_cfg.get("auto_follow", {}) or {}
-            if not af.get("enabled", False):
-                return
-            now = time.time()
-            interval = float(af.get("check_interval_s", 3600))
-            if now - self._last_auto_follow_ts < interval:
-                return
-            self._last_auto_follow_ts = now
-            n = self._auto_follow.run(
-                titan_id=ctx.titan_id, context=ctx, config=sx_cfg)
-            if n:
-                logger.info("[PostDispatch] auto-follow: %d new follow(s)", n)
-        except Exception as _err:
-            logger.warning("[PostDispatch] auto-follow tick failed: %s", _err)
-
     def run_tick(self) -> None:
         """One post-dispatch orchestration tick.
 
@@ -1165,19 +943,12 @@ class PostDispatchOrchestrator:
           9. Mention discovery + reply cycle (30-min cooldown).
         """
         try:
-            full_config = load_titan_params()
+            full_config = load_titan_config()
         except Exception as _err:
             logger.warning(
                 "[PostDispatch] config load failed — skipping tick: %s",
                 _err)
             return
-
-        # FX.5.D — credit-floor safeguard (throttled internally to
-        # credit_check_interval_seconds; free /oapi/my/info). Runs before any spend.
-        try:
-            self._check_credit_floor(time.time())
-        except Exception as _cf_err:  # noqa: BLE001
-            logger.debug("[PostDispatch] credit-floor check error: %s", _cf_err)
 
         # Drain catalysts the meter has accumulated since last tick.
         # The meter's drain method clears its internal list and returns
@@ -1189,9 +960,6 @@ class PostDispatchOrchestrator:
             full_config=full_config, catalysts=catalysts)
         if ctx is None:
             return  # config load failed earlier; abort tick
-
-        # ── Organic auto-follow (rFP PART B4) — periodic, gated, OFF by default ──
-        self._maybe_auto_follow(ctx=ctx)
 
         # ── Delegate-first rotation decision ──
         delegate_first = self._delegate_first_check()
@@ -1217,23 +985,6 @@ class PostDispatchOrchestrator:
                     force_ungrounded=force_ungrounded)
                 if err is not None:
                     result = err
-                elif desc is not None and desc.post_type == "amplify":
-                    # AMPLIFY = native retweet, no LLM compose (Maker
-                    # 2026-05-30). The dispatcher picked the amplify archetype;
-                    # short-circuit to a retweet of the target post. The action
-                    # row written by gateway.retweet() feeds the per-author
-                    # cooldown + amplify dedup.
-                    _arc = getattr(ctx, "archetype_candidate", None)
-                    _meta = getattr(_arc, "metadata", {}) or {}
-                    _target = str(_meta.get("retweet_target_id", "") or "")
-                    if not _target:
-                        result = ActionResult(status="failed",
-                                              reason="amplify_no_target")
-                    else:
-                        result = self._gateway.retweet(
-                            _target, ctx, consumer=self._worker_name,
-                            author=str(_meta.get("author", "") or ""),
-                            source_id=str(_meta.get("amplify_source_id", "") or ""))
                 else:
                     ctx.composed_text = self._compose_post_text(desc)
                     if not ctx.composed_text:
@@ -1272,19 +1023,9 @@ class PostDispatchOrchestrator:
                 # post telemetry already feeds mind_worker via
                 # X_POST_PUBLISHED (chunk 9F).
                 self._emit_timechain_commit(result, full_config)
-            elif result is not None and result.status == "unverified":
-                # Soft-failed but the tweet likely landed (twitterapi.io couldn't
-                # parse its own response). NOT a failure — the row is S_UNVERIFIED
-                # and counts toward the daily latch + budget so it cannot re-fire
-                # duplicates. No tweet_id, so we skip the timechain commit. The
-                # min-interval (now unverified-aware) blocks any catalyst re-fire.
-                logger.info(
-                    "[PostDispatch] posted UNVERIFIED via gateway (likely landed,"
-                    " id unparseable): %s", getattr(result, "reason", ""))
             elif result is not None and result.status not in (
                     "disabled", "too_soon", "no_catalyst",
                     "hourly_limit", "daily_limit", "pending_exists",
-                    "must_post_hard_cap",
                     "consumer_blocked", "circuit_breaker"):
                 logger.warning(
                     "[PostDispatch] post failed: %s — %s",

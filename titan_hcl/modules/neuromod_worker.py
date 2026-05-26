@@ -71,8 +71,6 @@ from queue import Empty
 import numpy as np
 
 from titan_hcl import bus
-from titan_hcl.core.module_error_handler import with_error_envelope
-from titan_hcl.errors import Severity as _phase11_sev
 
 logger = logging.getLogger("neuromod")
 
@@ -383,19 +381,6 @@ def _apply_external_nudge_payload(neuromod_system, payload: dict) -> bool:
         return False
 
 
-# Phase 11 §11.I.3 / §11.I.5 (Chunk 11N) — module-level readiness sentinel.
-# Flipped True after NeuromodulatorSystem init + DNA cache load complete.
-# Gates SHM-slot heartbeat so titan_hcl's 1Hz poll sees real liveness.
-from titan_hcl.modules._heartbeat_grace import (
-    boot_deadline_from_now, shm_heartbeat_allowed,
-)
-from titan_hcl.params import get_params
-
-_WORKER_READY: bool = False
-_BOOT_DEADLINE = None  # boot-grace deadline (monotonic); None=no grace
-
-
-@with_error_envelope(module_name="neuromod_module", subsystem="entry", severity=_phase11_sev.FATAL)
 def neuromod_worker_main(
     recv_queue,
     send_queue,
@@ -411,43 +396,17 @@ def neuromod_worker_main(
         config: full config dict — used for titan_id, neuromodulator config,
             and the microkernel.shm_neuromod_enabled flag.
     """
-    # Phase 11 §11.I.5 (Chunk 11N) — readiness flag reset per entry.
-    global _WORKER_READY, _BOOT_DEADLINE
-    _WORKER_READY = False
-    _BOOT_DEADLINE = boot_deadline_from_now()
-
     project_root = os.path.normpath(
         os.path.join(os.path.dirname(__file__), "..", ".."))
     if project_root not in sys.path:
         sys.path.insert(0, project_root)
-
-    # ── Phase 11 §11.I.5 / Chunk 11N — SHM state-slot writer (G21 per worker) ──
-    # Constructed BEFORE slow NeuromodulatorSystem init so the slot publishes
-    # state="starting" immediately. In-loop heartbeat calls
-    # _state_writer.heartbeat() so guardian_hcl staleness detector survives boot.
-    _state_writer = None
-    try:
-        from titan_hcl.core.module_state import (
-            BootPriority,
-            ModuleStateWriter,
-        )
-        _state_writer = ModuleStateWriter(
-            module_name="neuromod_module",
-            layer="L2",
-            boot_priority=BootPriority.OPTIONAL_POST_BOOT,
-        )
-        _state_writer.write_state("starting")
-    except Exception as _sw_err:  # noqa: BLE001
-        logger.warning(
-            "[NeuromodWorker] Phase 11 ModuleStateWriter init failed "
-            "(continuing on legacy path): %s", _sw_err)
 
     full_config = config or {}
     # rFP_trinity_130d_phase2_5_closure §4 (2026-05-08): use canonical
     # resolve_titan_id() — see hormonal_worker.py for full rationale.
     from titan_hcl.core.state_registry import resolve_titan_id
     titan_id = (
-        (get_params("info_banner") or {}).get("titan_id")
+        (full_config.get("info_banner", {}) or {}).get("titan_id")
         or resolve_titan_id()
     )
 
@@ -461,18 +420,9 @@ def neuromod_worker_main(
         logger.error("[NeuromodWorker] NeuromodulatorSystem init failed: %s — exiting", e)
         return
 
-    # RFP_supervision_lifecycle §7.D / Phase D.1 — bus-INDEPENDENT save of the
-    # neuromodulator learned state on any shutdown (SIGTERM/control-group/
-    # PDEATHSIG). Guarded: not every system build exposes _save_state.
-    from titan_hcl.core.worker_shutdown import register_shutdown_save
-    register_shutdown_save(
-        name,
-        lambda: neuromod_system._save_state() if hasattr(neuromod_system, "_save_state") else None,
-    )
-
     # Lazy slot writer — None if flag-off or shm setup fails.
     flag_on = bool(
-        (get_params("microkernel") or {}).get("shm_neuromod_enabled", False))
+        (full_config.get("microkernel") or {}).get("shm_neuromod_enabled", False))
     writer = None
     inputs_reader = None
     if flag_on:
@@ -488,14 +438,13 @@ def neuromod_worker_main(
     # cross-coupling weights (set by compute_emergent_inputs in cognitive_worker
     # builder, but movement clearance reads movement_<MOD> keys here too).
     try:
-        # RFP_config_as_shm_state §7.C/C.3b: read [neuromodulator_dna] from the
-        # SHM slot (config-as-state, INV-CFG-7). get_params is module-level
-        # (line 392) — a function-local re-import here shadowed it, making the
-        # earlier get_params("info_banner") use an UnboundLocalError that
-        # crashed the worker on every boot (no neuromod data in Observatory);
-        # fixed C.6 2026-06-18.
-        neuromod_system._dna_cache = get_params("neuromodulator_dna")
-        if neuromod_system._dna_cache:
+        import tomllib
+        _params_path = os.path.join(
+            os.path.dirname(os.path.dirname(__file__)), "titan_params.toml")
+        if os.path.exists(_params_path):
+            with open(_params_path, "rb") as f:
+                _dna_full = tomllib.load(f)
+            neuromod_system._dna_cache = _dna_full.get("neuromodulator_dna", {})
             logger.info("[NeuromodWorker] DNA cache loaded (%d keys)",
                         len(neuromod_system._dna_cache))
     except Exception as e:
@@ -504,19 +453,14 @@ def neuromod_worker_main(
 
     # Boot signals (per reflex_worker.py + hormonal_worker.py pattern).
     boot_ts = time.time()
-    # Phase 11 §11.I.2 — slot transition: starting → booted (D-SPEC-141 / v1.65.0).
-    # MODULE_READY bus emit DELETED per locked D2 (no shim, no dual-publish).
-    _WORKER_READY = True
-    if _state_writer is not None:
-        try:
-            _state_writer.write_state("booted")
-            logger.info(
-                "[NeuromodWorker] Phase 11 §11.I.2 — SHM slot state=booted "
-                "(awaiting MODULE_PROBE_REQUEST from titan_hcl)")
-        except Exception as _swb_err:  # noqa: BLE001
-            logger.warning(
-                "[NeuromodWorker] Phase 11 write_state(booted) failed: %s",
-                _swb_err)
+    try:
+        send_queue.put({
+            "type": bus.MODULE_READY, "src": name, "dst": "guardian",
+            "payload": {"titan_id": titan_id, "ts": boot_ts},
+            "ts": boot_ts,
+        })
+    except Exception:
+        pass
     if hasattr(bus, "NEUROMOD_READY"):
         try:
             send_queue.put({
@@ -564,12 +508,6 @@ def neuromod_worker_main(
                 })
             except Exception:
                 pass
-            # Phase 11 §11.I.5 — SHM-slot heartbeat sidecar.
-            if _state_writer is not None and shm_heartbeat_allowed(_WORKER_READY, _BOOT_DEADLINE):
-                try:
-                    _state_writer.heartbeat()
-                except Exception:  # noqa: BLE001
-                    pass
             last_heartbeat_ts = now
 
         # §4.Q chunk Q12 — 2.5s coalesced NEUROMOD_STATS_UPDATED publish.
@@ -640,25 +578,6 @@ def neuromod_worker_main(
             continue
 
         msg_type = msg.get("type")
-
-        # ── Phase 11 §11.I.3 — MODULE_PROBE_REQUEST handler ─────────────
-        if msg_type == bus.MODULE_PROBE_REQUEST and _state_writer is not None:
-            try:
-                from titan_hcl.core.probe_dispatcher import (
-                    handle_module_probe_request,
-                )
-                handle_module_probe_request(
-                    msg,
-                    probe_fn=None,
-                    send_queue=send_queue,
-                    module_name=name,
-                    state_writer=_state_writer,
-                )
-            except Exception as _probe_err:  # noqa: BLE001
-                logger.warning(
-                    "[NeuromodWorker] MODULE_PROBE_REQUEST handler failed: %s",
-                    _probe_err)
-            continue
 
         # B.2.1 supervision-transfer dispatch (mirrors reflex_worker).
         try:

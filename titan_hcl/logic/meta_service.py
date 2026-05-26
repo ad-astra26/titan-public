@@ -30,10 +30,11 @@ import collections
 import hashlib
 import inspect
 import logging
-import os
 import threading
 import time
+import tomllib
 import uuid
+from pathlib import Path
 from typing import Any, Callable, Dict, Optional
 
 from ..bus import (
@@ -196,12 +197,12 @@ def _default_sub_mode_for(primitive: str) -> Optional[str]:
 
 
 def _load_config() -> dict:
-    """Read [meta_service_interface] from the SHM config slot (fail-safe).
-
-    RFP_config_as_shm_state §7.C/C.3b: config-as-state (INV-CFG-7)."""
+    """Read [meta_service_interface] from titan_params.toml (fail-safe)."""
     try:
-        from titan_hcl.params import get_params
-        return get_params("meta_service_interface") or {}
+        path = Path(__file__).parent.parent / "titan_params.toml"
+        with open(path, "rb") as f:
+            cfg = tomllib.load(f)
+        return cfg.get("meta_service_interface", {}) or {}
     except Exception as e:
         logger.warning(
             "[MetaService] config read failed (%s), using defaults", e)
@@ -393,13 +394,6 @@ class MetaService:
 
         self._response_emitter = response_emitter
         self._recruitment = recruitment
-        # Phase A (RFP_cgn_enhancements §9.1) — optional callback that receives
-        # concept-grounding requests (those carrying a grounding_payload) and
-        # appends them to the MetaReasoningEngine's _pending_groundings queue
-        # (drained by should_trigger_meta Path #0). Wired by cognitive_worker
-        # after both MetaService and the engine exist. None → grounding
-        # requests fall through to the normal one-shot resolver (back-compat).
-        self._grounding_sink: Optional[Callable] = None
         self._lock = threading.Lock()
 
         # ── Session 3 live-dispatch infrastructure ─────────────────────
@@ -440,17 +434,6 @@ class MetaService:
             from .meta_dynamic_rewards import DynamicRewardAccumulator
             # RFP_meta-reasoning_CGN_FIX.md §4.4 — gentler 5-tier schedule
             # with α=0.10 warm-up + time-escape hatch.
-            # INV-PERSIST (RFP_cgn_loop_closure §7.A) — persist the emergent
-            # accumulator to data/reasoning/meta_dynamic_rewards.json, the same
-            # dir the engine writes meta_stats.json (TITAN_DATA_DIR-aware).
-            _data_dir = cfg.get("dynamic_rewards_save_dir") or os.path.join(
-                os.environ.get("TITAN_DATA_DIR", "data"), "reasoning")
-            _rewards_path = os.path.join(_data_dir, "meta_dynamic_rewards.json")
-            # AUDIT_cgn_trigger_wiring_design_20260610 M6 — disk-persist the
-            # request/loss counters so the producer→chain pipeline loss is
-            # measurable off-box (the /meta-service/* endpoints read the dead
-            # API-process copy). cgn_loop_soak.py reads this each checkpoint.
-            self._stats_save_path = os.path.join(_data_dir, "meta_service_stats.json")
             self._rewards = DynamicRewardAccumulator(
                 alpha_ramp_enabled=self._alpha_ramp_enabled,
                 phase_warmup_end=int(cfg.get("alpha_phase_warmup_end", 500)),
@@ -467,14 +450,7 @@ class MetaService:
                     cfg.get("alpha_time_escape_increment", 0.10)),
                 time_escape_cap=float(
                     cfg.get("alpha_time_escape_cap", 1.0)),
-                save_path=_rewards_path,
             )
-            # Resume warm — load persisted outcomes/means/α-count on boot.
-            try:
-                self._rewards.load()
-            except Exception as _ld_err:
-                logger.warning(
-                    "[MetaService] rewards load on boot failed: %s", _ld_err)
         except Exception as e:
             logger.warning("[MetaService] DynamicRewardAccumulator init: %s", e)
             self._rewards = None
@@ -954,42 +930,6 @@ class MetaService:
         self._rate.record(f"c:{consumer_id}")
         self._rate.record("global")
 
-        # Phase A (RFP_cgn_enhancements §9.1) — concept-grounding route.
-        # If the request carries a grounding_payload and a sink is wired, hand
-        # it to the chain-trigger queue (should_trigger_meta Path #0) instead
-        # of the one-shot resolver, and ack the consumer. This is the learning-
-        # event → Level-A chain trigger. Skips the thought-cache (each grounding
-        # is a unique trigger, not a re-answerable query).
-        grounding = payload.get("grounding_payload")
-        if grounding and self._grounding_sink is not None:
-            try:
-                self._grounding_sink({
-                    "consumer": consumer_id,
-                    "concept_id": str(grounding.get("concept_id", ""))[:128],
-                    "felt_state_ref": grounding.get("felt_state_ref"),
-                    "context_vector": list(context_vector),
-                    "question_type": question_type,
-                    "entry_primitive": QUESTION_TYPE_TO_PRIMITIVE.get(
-                        question_type, ""),
-                    "request_id": request_id,
-                })
-                self._stats["grounding_enqueued"] = (
-                    self._stats.get("grounding_enqueued", 0) + 1)
-            except Exception as _gs_err:
-                logger.warning(
-                    "[MetaService] grounding_sink failed for %s.%s: %s",
-                    consumer_id, question_type, _gs_err)
-            # Ack — the chain runs async; the consumer does not block on it.
-            self._emit_response(
-                request_id=request_id,
-                consumer_id=consumer_id,
-                src=src,
-                failure_mode=None,
-                insight={"grounding_queued": True},
-                reason="grounding_enqueued",
-            )
-            return None
-
         # Cache lookup
         if self._cache_enabled:
             cached = self._cache.lookup(consumer_id, question_type,
@@ -1149,11 +1089,6 @@ class MetaService:
             "actual_primitive_used":
                 payload.get("actual_primitive_used"),
             "context": str(payload.get("context", ""))[:256],
-            # RFP_cgn_loop_closure §7.A — full chain → multi-step credit in
-            # the accumulator (ingest_outcome_record dispatches to
-            # record_outcome when this is present).
-            "primitive_sequence": payload.get("primitive_sequence"),
-            "sub_modes": payload.get("sub_modes"),
         }
         with self._lock:
             self._outcomes.append(record)
@@ -1169,66 +1104,6 @@ class MetaService:
                     "[MetaService] outcome_sink error: %s (consumer=%s)",
                     e, consumer_id)
         return True
-
-    # ── Persistence (INV-PERSIST — RFP_cgn_loop_closure §7.A / G10) ──────
-
-    def save_all(self) -> bool:
-        """Persist the emergent-reward accumulator. Registered in
-        cognitive_worker._persist_engine_state (every 100 epochs + SAVE_NOW)
-        so the CGN-loop learning state survives restart. No-op when the
-        accumulator is disabled."""
-        ok = False
-        if self._rewards is not None:
-            try:
-                ok = bool(self._rewards.save_all())
-            except Exception as e:
-                logger.warning("[MetaService] rewards save_all failed: %s", e)
-        # AUDIT_cgn_trigger_wiring_design_20260610 M6 — persist the request/loss
-        # counters so the producer→chain pipeline loss is MEASURABLE (the
-        # /v6/.../meta-service/* endpoints read the dead API-process copy; these
-        # live counters were never observable → the loss hid for weeks).
-        try:
-            self._persist_stats()
-        except Exception as e:
-            logger.warning("[MetaService] stats persist failed: %s", e)
-        return ok
-
-    def _persist_stats(self) -> None:
-        """M6 — atomic-write the live request/outcome/loss counters so the
-        producer→chain loss is observable off-box (cgn_loop_soak.py reads it
-        via SSH each checkpoint)."""
-        import json as _json
-        path = getattr(self, "_stats_save_path", None)
-        if not path:
-            return
-        with self._lock:
-            st = self._stats
-            snap = {
-                "requests_received": int(st.get("requests_received", 0)),
-                "requests_failed": int(st.get("requests_failed", 0)),
-                "requests_completed": int(st.get("requests_completed", 0)),
-                "grounding_enqueued": int(st.get("grounding_enqueued", 0)),
-                "rate_limited": int(st.get("rate_limited", 0)),
-                "backpressure_events": int(st.get("backpressure_events", 0)),
-                "queue_overflows": int(st.get("queue_overflows", 0)),
-                "outcomes_received": int(st.get("outcomes_received", 0)),
-                "outcomes_invalid": int(st.get("outcomes_invalid", 0)),
-                "dispatches_scheduled": int(st.get("dispatches_scheduled", 0)),
-                "dispatches_timed_out": int(st.get("dispatches_timed_out", 0)),
-                "per_consumer_received": dict(st.get("per_consumer_received", {})),
-                "per_question_type_received": dict(
-                    st.get("per_question_type_received", {})),
-                "queue_depth": len(self._queue),
-                "pending_dispatch": len(self._pending),
-                "ts": time.time(),
-            }
-        tmp = path + ".tmp"
-        _dir = os.path.dirname(path)
-        if _dir:
-            os.makedirs(_dir, exist_ok=True)
-        with open(tmp, "w") as f:
-            _json.dump(snap, f)
-        os.replace(tmp, path)
 
     # ── Status export (for /v4/meta-service) ────────────────────────
 

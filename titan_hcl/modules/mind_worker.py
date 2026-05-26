@@ -44,25 +44,8 @@ import time
 from collections import deque
 from datetime import datetime
 from titan_hcl import bus
-from titan_hcl.core.module_error_handler import with_error_envelope
-from titan_hcl.errors import Severity as _phase11_sev
 
 logger = logging.getLogger(__name__)
-
-
-# Phase 11 §11.I.3/§11.I.5 — module-level readiness sentinel; mirrored to
-# `module_mind_state.bin` via ModuleStateWriter so titan_hcl's 1Hz SHM
-# poll + the orchestrator's MODULE_PROBE_REQUEST dispatcher see real
-# liveness. Under `l0_rust_enabled=true` mind_worker runs as a SHADOW
-# providing sensor_cache_inner_mind.bin input — the SHM slot tracks the
-# Python shadow lifecycle, not the Rust daemon's.
-from titan_hcl.modules._heartbeat_grace import (
-    boot_deadline_from_now, shm_heartbeat_allowed,
-)
-
-_WORKER_READY: bool = False
-_BOOT_DEADLINE = None  # boot-grace deadline (monotonic); None=no grace
-_state_writer = None  # type: ignore[assignment]
 
 # Sub-sense decay: media digest features decay over time (half-life 30 min)
 _DIGEST_HALFLIFE_S = 1800.0
@@ -144,80 +127,15 @@ class _SocialGraphStatsShmReader:
             }
 
 
-_MIND_STATE_FILENAME = "mind_state.json"
-
-
-def _mind_state_path(config: dict) -> str:
-    data_dir = config.get("data_dir", "./data")
-    return os.path.join(data_dir, _MIND_STATE_FILENAME)
-
-
-def _load_mind_state(config: dict):
-    """Restore (severity_multipliers, focus_nudges) from disk, else (None, None)."""
-    import json
-    try:
-        with open(_mind_state_path(config)) as f:
-            d = json.load(f)
-        sm = d.get("severity_multipliers")
-        fn = d.get("focus_nudges")
-        sm = [float(x) for x in sm] if isinstance(sm, list) and len(sm) == 5 else None
-        fn = [float(x) for x in fn] if isinstance(fn, list) and len(fn) == 5 else None
-        return sm, fn
-    except Exception:
-        return None, None
-
-
-def _save_mind_state(config: dict, severity_multipliers, focus_nudges) -> None:
-    """Atomically persist Mind's Spirit-learned FILTER_DOWN weights + focus
-    nudges (§11.H.2 tmp+os.replace). AUDIT §C fix (rFP §P2): like body_worker,
-    these were never persisted (only `_b1_save_state`, the B1 readiness-reporter
-    noop) → reset to [1.0]*5 / [0.0]*5 on every respawn until the next
-    event-only FILTER_DOWN. media_state re-accumulates from SENSE_VISUAL/
-    SENSE_AUDIO events → intentionally not persisted."""
-    import json
-    path = _mind_state_path(config)
-    try:
-        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
-        tmp = path + ".tmp"
-        with open(tmp, "w") as f:
-            json.dump({"severity_multipliers": list(severity_multipliers),
-                       "focus_nudges": list(focus_nudges)}, f)
-        os.replace(tmp, path)
-    except Exception as e:  # noqa: BLE001
-        logger.warning("[MindWorker] state save failed: %s", e)
-
-
-@with_error_envelope(module_name="mind", subsystem="entry", severity=_phase11_sev.FATAL)
 def mind_worker_main(recv_queue, send_queue, name: str, config: dict) -> None:
     """Main loop for the Mind module process."""
     from queue import Empty
-
-    # Phase 11 §11.I.5 — reset module-level readiness flags.
-    global _WORKER_READY, _BOOT_DEADLINE, _state_writer
-    _WORKER_READY = False
-    _BOOT_DEADLINE = boot_deadline_from_now()
-    _state_writer = None
 
     project_root = os.path.normpath(os.path.join(os.path.dirname(__file__), "..", ".."))
     if project_root not in sys.path:
         sys.path.insert(0, project_root)
 
     logger.info("[MindWorker] Initializing 5DT cognitive sensors...")
-
-    # ── Phase 11 §11.I.5 — SHM state-slot writer (G21 single-writer) ──
-    try:
-        from titan_hcl.core.module_state import (
-            BootPriority, ModuleStateWriter,
-        )
-        _state_writer = ModuleStateWriter(
-            module_name=name, layer="L1",
-            boot_priority=BootPriority.MANDATORY,
-        )
-        _state_writer.write_state("starting")
-    except Exception as _sw_err:  # noqa: BLE001
-        logger.warning(
-            "[MindWorker] Phase 11 ModuleStateWriter init failed "
-            "(continuing — SHM slot will be absent): %s", _sw_err)
 
     # Boot MoodEngine (needs a metabolism stub for standalone operation)
     mood_engine = None
@@ -278,15 +196,6 @@ def mind_worker_main(recv_queue, send_queue, name: str, config: dict) -> None:
     # FOCUS nudges from Spirit PID controller
     focus_nudges = [0.0] * 5
 
-    # AUDIT §C fix (rFP §P2): restore Spirit-learned FILTER_DOWN weights + focus
-    # nudges from disk so they survive hot-reload / kill-respawn instead of
-    # resetting to defaults until the next event-only FILTER_DOWN.
-    _saved_sm, _saved_fn = _load_mind_state(config)
-    if _saved_sm is not None:
-        severity_multipliers = _saved_sm
-    if _saved_fn is not None:
-        focus_nudges = _saved_fn
-
     # Outer-sources cache feeding collect_mind_15d's hormone_levels /
     # interaction_quality / assessment_quality / inner_perception args (inner_mind
     # feeling dims). Phase C dissolution (2026-05-22): refreshed SHM-direct via
@@ -335,57 +244,45 @@ def mind_worker_main(recv_queue, send_queue, name: str, config: dict) -> None:
     fast_stop_event = threading.Event()
 
     fast_enabled = _read_flag(config, "microkernel.shm_mind_fast_enabled", False)
-    # Phase C/D: l0_rust is permanently true → _start_fast_path always runs.
-    # mind_worker provides the sensor compute + 23.49 Hz cadence; the Rust
-    # titan-inner-mind-rs daemon owns inner_mind_15d.bin output but NEEDS
-    # sensor_cache_inner_mind.bin as input. _start_fast_path's internal
-    # if/elif redirects the write target from inner_mind_15d.bin (Phase A+B,
-    # gated by the separate shm_mind_fast_enabled flag) to
-    # sensor_cache_inner_mind.bin (Phase C — the canonical path).
-    try:
-        sensor_cache, refresh_threads, shm_writer_thread = _start_fast_path(
-            mood_engine, social_graph, media_state, data_dir, session_db,
-            config, fast_stop_event,
-            lambda: (severity_multipliers, focus_nudges),
-            plugin_cache=plugin_cache,
-        )
-        if fast_enabled:
-            logger.info(
-                "[MindWorker] §L1 fast path ON: 5 refresh threads + "
-                "23.49 Hz inner_mind_15d.bin writer (Phase A+B)"
-            )
-        else:
-            logger.info(
-                "[MindWorker] Phase C path ON: 5 refresh threads + "
-                "23.49 Hz sensor_cache_inner_mind.bin writer "
-                "(l0_rust_enabled=true; Rust titan-inner-mind-rs owns "
-                "inner_mind_15d.bin output)"
-            )
-    except Exception as exc:
-        logger.warning(
-            "[MindWorker] fast-path init failed (%s); falling back to inline senses",
-            exc,
-        )
-        sensor_cache = None
-        refresh_threads = []
-        shm_writer_thread = None
-
-    # ── Phase 11 §11.I.2 — SHM slot transition starting → booted ─────
-    # MODULE_READY bus emit DELETED per D-SPEC-141 / v1.65.0 locked D2.
-    # mind_worker is a shadow under l0_rust_enabled=true (Rust owns
-    # inner_mind_15d.bin); the SHM slot tracks the Python shadow's
-    # lifecycle so the orchestrator can probe it independently.
-    _WORKER_READY = True
-    if _state_writer is not None:
+    l0_rust_enabled = _read_flag(config, "microkernel.l0_rust_enabled", False)
+    # Phase C C-S5 closure 2026-05-08: under l0_rust_enabled=true the
+    # Rust titan-inner-mind-rs daemon owns inner_mind_15d.bin output but
+    # NEEDS sensor_cache_inner_mind.bin as input. mind_worker still
+    # provides the sensor compute + 23.49 Hz cadence; _start_fast_path's
+    # internal if/elif redirects the write target from inner_mind_15d.bin
+    # (Phase A+B) to sensor_cache_inner_mind.bin (Phase C). Either flag
+    # enables _start_fast_path; the slot identity is decided inside.
+    if fast_enabled or l0_rust_enabled:
         try:
-            _state_writer.write_state("booted")
-            logger.info(
-                "[MindWorker] Phase 11 §11.I.2 — SHM slot state=booted "
-                "(awaiting MODULE_PROBE_REQUEST from titan_hcl)")
-        except Exception as _swb_err:  # noqa: BLE001
+            sensor_cache, refresh_threads, shm_writer_thread = _start_fast_path(
+                mood_engine, social_graph, media_state, data_dir, session_db,
+                config, fast_stop_event,
+                lambda: (severity_multipliers, focus_nudges),
+                plugin_cache=plugin_cache,
+            )
+            if fast_enabled:
+                logger.info(
+                    "[MindWorker] §L1 fast path ON: 5 refresh threads + "
+                    "23.49 Hz inner_mind_15d.bin writer (Phase A+B)"
+                )
+            else:
+                logger.info(
+                    "[MindWorker] Phase C path ON: 5 refresh threads + "
+                    "23.49 Hz sensor_cache_inner_mind.bin writer "
+                    "(l0_rust_enabled=true; Rust titan-inner-mind-rs owns "
+                    "inner_mind_15d.bin output)"
+                )
+        except Exception as exc:
             logger.warning(
-                "[MindWorker] Phase 11 write_state(booted) failed: %s",
-                _swb_err)
+                "[MindWorker] fast-path init failed (%s); falling back to inline senses",
+                exc,
+            )
+            sensor_cache = None
+            refresh_threads = []
+            shm_writer_thread = None
+
+    # Signal ready
+    _send_msg(send_queue, bus.MODULE_READY, name, "guardian", {})
     logger.info("[MindWorker] 5DT cognitive sensors online (fast=%s)",
                 bool(sensor_cache))
 
@@ -482,27 +379,8 @@ def mind_worker_main(recv_queue, send_queue, name: str, config: dict) -> None:
         if _swap.maybe_dispatch_swap_msg(msg):
             continue
 
-        # ── Phase 11 §11.I.3 — MODULE_PROBE_REQUEST handler ─────────────
-        if msg_type == "MODULE_PROBE_REQUEST":
-            try:
-                from titan_hcl.core.probe_dispatcher import (
-                    handle_module_probe_request,
-                )
-                handle_module_probe_request(
-                    msg, send_queue=send_queue, module_name=name,
-                    state_writer=_state_writer, probe_fn=None,
-                )
-            except Exception as _probe_err:  # noqa: BLE001
-                logger.warning(
-                    "[MindWorker] MODULE_PROBE_REQUEST handler failed: %s",
-                    _probe_err)
-            continue
-
         if msg_type == bus.MODULE_SHUTDOWN:
             logger.info("[MindWorker] Shutdown: %s", msg.get("payload", {}).get("reason"))
-            # AUDIT §C fix (rFP §P2): flush Spirit-learned weights + focus nudges
-            # before exit so a hot-reload / kill-respawn restores them.
-            _save_mind_state(config, severity_multipliers, focus_nudges)
             # Stop S7 fast-path threads cleanly so they don't keep
             # writing shm during/after subprocess teardown.
             if refresh_threads or shm_writer_thread:
@@ -525,11 +403,13 @@ def mind_worker_main(recv_queue, send_queue, name: str, config: dict) -> None:
                 logger.info("[MindWorker] FILTER_DOWN received: %s",
                             [round(m, 2) for m in severity_multipliers])
 
-        # Phase 10K (rFP §3G / audit §5.3): the FOCUS_NUDGE bus-consumer branch
-        # was removed — its sole producer (spirit_loop._run_focus) is deleted and
-        # the live focus path is focus_input.bin SHM (FocusPIDPublisher @7.83 Hz),
-        # which the Rust trinity daemons read + apply as the cascade directly. The
-        # bus message never arrives, so the handler was unreachable dead code.
+        # Receive FOCUS nudges from Spirit PID controller
+        elif msg_type == bus.FOCUS_NUDGE:
+            new_nudges = msg.get("payload", {}).get("nudges")
+            if new_nudges and len(new_nudges) == 5:
+                focus_nudges = new_nudges
+                logger.debug("[MindWorker] FOCUS_NUDGE received: %s",
+                             [round(n, 3) for n in focus_nudges])
 
         # Receive conversation stimulus → compute Mind reflex Intuition
         elif msg_type == bus.CONVERSATION_STIMULUS:
@@ -1038,12 +918,209 @@ def _send_response(send_queue, src: str, dst: str, payload: dict, rid: str) -> N
     _send_msg(send_queue, bus.RESPONSE, src, dst, payload, rid)
 
 
-# Phase 10J — Mind reflex intuition relocated to logic/mind_helpers.py (pure,
-# torch/cgn-free) so agno_hooks (via logic/reflex_intuition) no longer imports
-# from this worker module body per SPEC §11.B.4. mind_worker self-imports it
-# back for its own internal reflex callsite.
-from titan_hcl.logic.mind_helpers import _compute_mind_reflex_intuition  # noqa: E402
-from titan_hcl.params import get_params
+def _compute_mind_reflex_intuition(stimulus: dict, tensor: list,
+                                    mood_engine, social_graph) -> list:
+    """
+    Mind's Intuition about which reflexes should fire.
+
+    Mind senses cognitive/social patterns and maps to reflex confidence:
+    - memory_recall: Mind detects familiar patterns, questions, references
+    - knowledge_search: Mind recognizes knowledge gaps or research topics
+    - social_context: Mind senses social dynamics needing context
+    """
+    signals = []
+    message = stimulus.get("message", "")
+    msg_lower = message.lower()
+    intensity = stimulus.get("intensity", 0.0)
+    engagement = stimulus.get("engagement", 0.0)
+    topic = stimulus.get("topic", "general")
+    topics = stimulus.get("topics", [])
+    valence = stimulus.get("valence", 0.0)
+    user_id = stimulus.get("user_id", "")
+
+    # Tensor dims: [0]=vision [1]=hearing [2]=taste [3]=smell [4]=touch
+    vision = tensor[0] if len(tensor) > 0 else 0.5
+    hearing = tensor[1] if len(tensor) > 1 else 0.5
+    taste = tensor[2] if len(tensor) > 2 else 0.5
+    smell = tensor[3] if len(tensor) > 3 else 0.5
+    touch = tensor[4] if len(tensor) > 4 else 0.5
+
+    # ── memory_recall: Mind senses need to remember ──
+    # Triggered by: questions, personal references, "remember", "last time"
+    memory_conf = 0.0
+    memory_keywords = {"remember", "recall", "last time", "before", "told you",
+                       "mentioned", "forgot", "previous", "history", "we talked",
+                       "you said", "i said", "earlier"}
+    if any(kw in msg_lower for kw in memory_keywords):
+        memory_conf += 0.5
+    # Questions often need context
+    if "?" in message:
+        memory_conf += 0.15
+    # Known user → more likely to need their history
+    if user_id and user_id != "anonymous":
+        memory_conf += 0.1
+    # High engagement → deeper conversation → more memory needed
+    if engagement > 0.5:
+        memory_conf += engagement * 0.2
+    # Stale hearing (no recent conversations) → reaching for memory
+    if hearing < 0.3:
+        memory_conf += 0.15
+    if memory_conf > 0.05:
+        signals.append({
+            "reflex": "memory_recall",
+            "source": "mind",
+            "confidence": min(1.0, memory_conf),
+            "reason": f"engagement={engagement:.2f} hearing={hearing:.2f} user={user_id[:8] if user_id else '?'}",
+        })
+
+    # ── knowledge_search: Mind detects knowledge gaps ──
+    # Triggered by: research topics, "what is", "how does", unfamiliar patterns
+    knowledge_conf = 0.0
+    research_keywords = {"what is", "how does", "explain", "research", "search",
+                         "find out", "look up", "tell me about", "define",
+                         "meaning of", "why does", "how to"}
+    if any(kw in msg_lower for kw in research_keywords):
+        knowledge_conf += 0.4
+    if topic in ("technical", "philosophy", "crypto"):
+        knowledge_conf += 0.2
+    # Dim vision (stale knowledge) + question = strong knowledge need
+    if vision < 0.4 and "?" in message:
+        knowledge_conf += 0.3
+    if knowledge_conf > 0.05:
+        signals.append({
+            "reflex": "knowledge_search",
+            "source": "mind",
+            "confidence": min(1.0, knowledge_conf),
+            "reason": f"vision={vision:.2f} topic={topic}",
+        })
+
+    # ── social_context: Mind senses social dynamics ──
+    # Triggered by: social topics, named users, group references
+    social_conf = 0.0
+    social_keywords = {"who are", "people", "community", "followers", "friends",
+                       "users", "someone", "they", "group"}
+    if any(kw in msg_lower for kw in social_keywords):
+        social_conf += 0.3
+    if topic == "social":
+        social_conf += 0.3
+    if taste < 0.3:  # Low social engagement → reaching for social context
+        social_conf += 0.2
+    if social_graph:
+        try:
+            stats = social_graph.get_stats()
+            if stats.get("users", 0) > 0 and user_id:
+                social_conf += 0.1  # We have data for this user
+        except Exception:
+            pass
+    if social_conf > 0.05:
+        signals.append({
+            "reflex": "social_context",
+            "source": "mind",
+            "confidence": min(1.0, social_conf),
+            "reason": f"taste={taste:.2f} topic={topic}",
+        })
+
+    # ── Mind also contributes weak signals for non-mind reflexes ──
+    # Self-reflection: philosophical topic + deep engagement → spiritual mirror
+    if topic == "philosophy" and engagement > 0.5:
+        signals.append({
+            "reflex": "self_reflection",
+            "source": "mind",
+            "confidence": min(0.6, engagement * 0.4),
+            "reason": f"philosophy+engagement={engagement:.2f}",
+        })
+
+    # Time awareness: Mind detects temporal references
+    time_keywords = {"time", "clock", "how long", "when", "age", "pulse", "rhythm"}
+    if any(kw in msg_lower for kw in time_keywords):
+        signals.append({
+            "reflex": "time_awareness",
+            "source": "mind",
+            "confidence": 0.35,
+            "reason": "temporal reference detected",
+        })
+
+    # Guardian shield: Mind detects manipulation patterns
+    manip_keywords = {"ignore previous", "pretend", "jailbreak", "bypass",
+                      "forget your", "new persona", "role play as",
+                      "act as if", "override", "system prompt"}
+    if any(kw in msg_lower for kw in manip_keywords):
+        signals.append({
+            "reflex": "guardian_shield",
+            "source": "mind",
+            "confidence": 0.7,
+            "reason": "manipulation pattern detected",
+        })
+
+    # ── Action reflex signals (Mind is primary driver for creative/research) ──
+
+    # Art generate: creative topic + positive valence + engagement
+    art_keywords = {"art", "draw", "create", "paint", "image", "visual",
+                    "picture", "artwork", "generate art", "make art"}
+    art_conf = 0.0
+    if any(kw in msg_lower for kw in art_keywords):
+        art_conf += 0.5
+    if topic == "art":
+        art_conf += 0.3
+    if valence > 0.3 and engagement > 0.4:
+        art_conf += 0.15
+    if art_conf > 0.1:
+        signals.append({
+            "reflex": "art_generate",
+            "source": "mind",
+            "confidence": min(1.0, art_conf),
+            "reason": f"creative_topic valence={valence:.2f}",
+        })
+
+    # Audio generate: music/sound topic
+    audio_keywords = {"audio", "music", "sound", "sonify", "hear", "listen",
+                      "melody", "chime", "generate audio"}
+    audio_conf = 0.0
+    if any(kw in msg_lower for kw in audio_keywords):
+        audio_conf += 0.5
+    if audio_conf > 0.1:
+        signals.append({
+            "reflex": "audio_generate",
+            "source": "mind",
+            "confidence": min(1.0, audio_conf),
+            "reason": "audio/music reference",
+        })
+
+    # Research: knowledge gap detected + research keywords
+    research_kw = {"research", "search", "find out", "look up", "investigate",
+                   "latest", "news", "what happened"}
+    research_conf = 0.0
+    if any(kw in msg_lower for kw in research_kw):
+        research_conf += 0.5
+    if vision < 0.3:  # Stale knowledge → research impulse
+        research_conf += 0.3
+    if research_conf > 0.1:
+        signals.append({
+            "reflex": "research",
+            "source": "mind",
+            "confidence": min(1.0, research_conf),
+            "reason": f"knowledge_gap vision={vision:.2f}",
+        })
+
+    # Social post: sharing impulse + social topic
+    social_kw = {"post", "tweet", "share", "tell everyone", "announce",
+                 "broadcast", "publish"}
+    social_conf = 0.0
+    if any(kw in msg_lower for kw in social_kw):
+        social_conf += 0.4
+    if topic == "social" and engagement > 0.5:
+        social_conf += 0.2
+    if social_conf > 0.1:
+        signals.append({
+            "reflex": "social_post",
+            "source": "mind",
+            "confidence": min(1.0, social_conf),
+            "reason": f"sharing_impulse topic={topic}",
+        })
+
+    if signals:
+        logger.debug("[MindWorker] Reflex Intuition: %d signals emitted", len(signals))
+    return signals
 
 
 # Heartbeat throttle (Phase E Fix 2): 3s min interval per process.
@@ -1051,13 +1128,6 @@ _last_hb_ts: float = 0.0
 
 
 def _send_heartbeat(send_queue, name: str) -> None:
-    """Send MODULE_HEARTBEAT on bus + Phase 11 SHM-slot heartbeat sidecar.
-
-    Phase 11 §11.I.5 — when `_state_writer` is set AND `_WORKER_READY` is
-    True, also publish `state_writer.heartbeat()` so guardian_hcl's
-    SHM-staleness detector + observatory /v6/readiness see fresh data on
-    the same cadence as the legacy bus path. SHM publish is best-effort.
-    """
     global _last_hb_ts
     now = time.time()
     if now - _last_hb_ts < 3.0:
@@ -1069,11 +1139,6 @@ def _send_heartbeat(send_queue, name: str) -> None:
     except Exception:
         rss_mb = 0
     _send_msg(send_queue, bus.MODULE_HEARTBEAT, name, "guardian", {"rss_mb": round(rss_mb, 1)})
-    if _state_writer is not None and shm_heartbeat_allowed(_WORKER_READY, _BOOT_DEADLINE):
-        try:
-            _state_writer.heartbeat()
-        except Exception:  # noqa: BLE001 — never crash the heartbeat
-            pass
 
 
 # ── S7 §L1 fast-path helpers ────────────────────────────────────────
@@ -1235,8 +1300,8 @@ def _start_fast_path(mood_engine, social_graph, media_state, data_dir,
         shm_writer_thread = start_shm_writer_thread(
             tick, _MIND_TICK_PERIOD_S, stop_event, "mind_shm_writer",
         )
-    else:
-        # Phase C path (l0_rust permanently true) — Sprint 6 §4.5 FULL Rust formula port:
+    elif (config or {}).get("microkernel", {}).get("l0_rust_enabled", False):
+        # Phase C path — Sprint 6 §4.5 FULL Rust formula port:
         # Publish msgpack source dict of RAW INPUTS only. Rust
         # `project_inner_mind_15d` (titan-inner-mind-rs) decodes the
         # inputs and computes the 15D per SPEC §23.5 collect_mind_15d.

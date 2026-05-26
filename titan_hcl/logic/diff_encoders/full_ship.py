@@ -40,72 +40,9 @@ import logging
 import os
 import shutil
 import tempfile
-import time
 from typing import Optional
 
 logger = logging.getLogger(__name__)
-
-
-# Marker substring on every backup snapshot path. Recognized by the
-# backup-scope skip-lists (titan_hcl/logic/backup.py: _tier_specs_from_paths
-# IGNORE_SUFFIXES + _BACKUP_SKIP_PATTERNS) and by sweep_orphan_snapshots().
-BKSNAP_MARKER = ".bksnap."
-# SQLite online-backup images are named `<db>.snap.<rand>` by
-# backup_sqlite_snapshot.snapshot_dest_for — a DISTINCT marker from `.bksnap.`
-# (".bksnap." does not contain ".snap." as a substring). The scratch sweep must
-# match it too, else leaked baseline DB snapshots (e.g. a 3.3 GB
-# consciousness.db.snap.*) accumulate in .bksnap_scratch (AUDIT_bksnap_legacy_
-# orphans_20260610). NOT reaped in-tree (SQLite snaps only ever live in scratch).
-_SQLITE_SNAP_MARKER = ".snap."
-# Dedicated out-of-source-tree scratch dir name (a child of the data root).
-# CRITICAL: snapshots must NOT live inside a backed-up source dir, or the
-# next event's rglob re-snapshots them (.bksnap.X.bksnap.Y …) and the
-# orphan set grows exponentially — the cause of the 340,445-orphan /
-# 358 GB-phantom-scope incident (2026-05-29). A child of data/ stays on
-# the same filesystem (so os.link still works) but is outside every
-# PERSONALITY_PATHS / WEEKLY_EXTRA_PATHS entry (those are data/<subdir>/),
-# so rglob never walks into it.
-_SCRATCH_DIRNAME = ".bksnap_scratch"
-
-
-def _scratch_dir_for(current_path: str) -> str:
-    """Resolve a same-filesystem scratch dir for `current_path`'s snapshot.
-
-    Anchors on the nearest ancestor named `data` (the Titan data root) and
-    returns `<data_root>/.bksnap_scratch`, created if absent. Falls back to
-    the source dir's parent if no `data` ancestor exists (keeps same fs).
-    """
-    p = os.path.abspath(current_path)
-    parts = p.split(os.sep)
-    if "data" in parts:
-        # last 'data' component is the data root for this path
-        i = len(parts) - 1 - parts[::-1].index("data")
-        data_root = os.sep.join(parts[: i + 1]) or os.sep
-    else:
-        data_root = os.path.dirname(os.path.dirname(p)) or os.path.dirname(p)
-    scratch = os.path.join(data_root, _SCRATCH_DIRNAME)
-    os.makedirs(scratch, exist_ok=True)
-    return scratch
-
-
-# Files at/below this size are copy-snapshotted (point-in-time, truncation-immune)
-# rather than hardlinked. Covers the rotating .json/.jsonl logs + small state
-# files; big binary DBs above this stay zero-copy hardlinks (they're page-updated,
-# not truncated-to-zero, and copying multi-GB on a baseline is disk-heavy).
-_COPY_SNAPSHOT_MAX_BYTES = 64 * 1024 * 1024  # 64 MB
-
-
-def _should_copy_snapshot(current_path: str) -> bool:
-    """True → use a real copy (separate inode, truncation-immune); False →
-    hardlink (zero-copy). Copy the truncation-prone files: rotating text logs
-    (.json/.jsonl, rewritten/truncated in place by live workers) and anything
-    small enough that a copy is cheap."""
-    if current_path.endswith((".json", ".jsonl")):
-        return True
-    try:
-        return os.path.getsize(current_path) <= _COPY_SNAPSHOT_MAX_BYTES
-    except OSError:
-        return False
 
 
 def _race_safe_snapshot(current_path: str) -> tuple[str, bool]:
@@ -127,44 +64,16 @@ def _race_safe_snapshot(current_path: str) -> tuple[str, bool]:
       3. On any other OSError, fall back to returning the source path
          directly (preserving prior behavior — the race-window failure
          was already rare; better to ship the file than degrade backup).
-
-    Snapshots live in `<data_root>/.bksnap_scratch` — OUT of the source
-    tree (2026-05-29 fix) so a leaked snapshot can never be re-snapshotted
-    by the next event's directory walk.
     """
+    # Place the snapshot beside the source so we stay on the same
+    # filesystem (avoids EXDEV in practice). Suffix marks it as backup-
+    # owned so a sweeper would recognize the intent.
+    src_dir = os.path.dirname(current_path) or "."
     src_base = os.path.basename(current_path)
-    scratch_dir = _scratch_dir_for(current_path)
     fd, snap_path = tempfile.mkstemp(
-        prefix=f"{src_base}{BKSNAP_MARKER}", dir=scratch_dir)
+        prefix=f".{src_base}.bksnap.", dir=src_dir)
     os.close(fd)
     os.unlink(snap_path)   # mkstemp leaves an empty file; remove before link
-
-    # 2026-05-31 truncation-race fix (Maker): a hardlink SHARES the source inode,
-    # so it survives unlink/rename but NOT in-place TRUNCATION — a fast-changing
-    # log rotated via open("w")/ftruncate shrinks the shared inode, and pack-time
-    # tar then reads fewer bytes than the encode-time size → tarfile
-    # "unexpected end of data" (observed packing data/meta_cgn/*.jsonl etc.). A
-    # real COPY is a SEPARATE inode: a point-in-time, internally-consistent
-    # snapshot immune to truncation. Copy the truncation-prone files (rotating
-    # .json/.jsonl + anything small); keep zero-copy hardlinks for big binary DBs
-    # (sqlite is page-updated, not truncated-to-zero; a full copy would be
-    # disk-heavy on a monthly baseline of multi-GB DBs).
-    if _should_copy_snapshot(current_path):
-        try:
-            shutil.copy2(current_path, snap_path)
-            return snap_path, True
-        except OSError as ce:
-            logger.warning(
-                "[full_ship] copy snapshot failed for %s: %s — falling back to "
-                "hardlink (truncation-race window reopens)", current_path, ce)
-            try:
-                os.unlink(snap_path)
-            except OSError:
-                pass
-            fd2, snap_path = tempfile.mkstemp(
-                prefix=f"{src_base}{BKSNAP_MARKER}", dir=scratch_dir)
-            os.close(fd2)
-            os.unlink(snap_path)
 
     try:
         os.link(current_path, snap_path)
@@ -196,74 +105,6 @@ def _race_safe_snapshot(current_path: str) -> tuple[str, bool]:
         except OSError:
             pass
         raise
-
-
-def sweep_orphan_snapshots(data_root: str = "data",
-                           max_age_s: float = 3600.0) -> int:
-    """Remove leaked backup snapshots — from the out-of-tree scratch dir AND any
-    stray in-tree LEGACY `.bksnap.` orphans. Best-effort; never raises.
-
-    TWO passes (called at backup_worker boot → self-cleans fleet-wide):
-
-      1. SCRATCH pass — `<data_root>/.bksnap_scratch`: reap `.bksnap.` (copy/
-         hardlink snaps) AND `.snap.` (SQLite online-backup images, named
-         `<db>.snap.<rand>`) older than `max_age_s` (so it never races a live
-         event's in-flight snapshot). The `.snap.` coverage closes the
-         leaked-baseline-DB-snapshot space leak (AUDIT_bksnap_legacy_orphans
-         _20260610 — a 3.3 GB consciousness.db.snap.* observed on T3).
-
-      2. IN-TREE LEGACY pass — the docstring's long-promised reap that the body
-         never did (the bug): walk `data_root` and remove stray `.bksnap.` files
-         left INSIDE the source dirs by the pre-2026-05-29 in-source-dir
-         placement (the 340k-orphan-incident residue — 346k inert chained
-         hardlinks on T3). The fixed creation path writes ONLY to
-         `.bksnap_scratch`, so ANY in-tree `.bksnap.` is legacy → safe to reap
-         (no age-gate needed). PRUNES `.bksnap_scratch` (pass 1 owns it) + the
-         orchestrator's active `.orch_drip_*` drip dirs (live disk-persisted
-         artifacts the BackupOrchestrator owns). Hardlink removal only drops the
-         extra name; the canonical source inode is untouched → cannot lose data,
-         frees file-count / directory entries.
-
-    Returns the number of orphans removed.
-    """
-    removed = 0
-    now = time.time()
-    scratch = os.path.join(data_root, _SCRATCH_DIRNAME)
-    # ── Pass 1: scratch dir (age-gated — never race an in-flight snapshot) ──
-    try:
-        if os.path.isdir(scratch):
-            for name in os.listdir(scratch):
-                if BKSNAP_MARKER not in name and _SQLITE_SNAP_MARKER not in name:
-                    continue
-                fp = os.path.join(scratch, name)
-                try:
-                    if now - os.path.getmtime(fp) < max_age_s:
-                        continue
-                    os.unlink(fp)
-                    removed += 1
-                except OSError:
-                    pass
-    except OSError:
-        pass
-    # ── Pass 2: in-tree legacy `.bksnap.` orphans (the never-reaped residue) ──
-    try:
-        for dirpath, dirnames, filenames in os.walk(data_root):
-            # Prune the scratch dir (pass 1 owns it) + the orchestrator's active
-            # drip dirs (live artifacts — not orphans).
-            dirnames[:] = [d for d in dirnames
-                           if d != _SCRATCH_DIRNAME
-                           and not d.startswith(".orch_drip_")]
-            for name in filenames:
-                if BKSNAP_MARKER not in name:
-                    continue
-                try:
-                    os.unlink(os.path.join(dirpath, name))
-                    removed += 1
-                except OSError:
-                    pass
-    except OSError:
-        pass
-    return removed
 
 
 def _sha256_file(path: str) -> str:
@@ -326,7 +167,7 @@ def encode_diff(current_path: str, baseline_path: Optional[str] = None,
 
 
 def apply_diff(baseline_path: Optional[str], diff_dict: dict,
-               output_path: str, verify_output: bool = True) -> None:
+               output_path: str) -> None:
     """Write the full content + verify.
 
     Accepts either `patch_bytes` (restore-side path: tarball member extracted
@@ -354,17 +195,13 @@ def apply_diff(baseline_path: Optional[str], diff_dict: dict,
     expected_size = diff_dict["size_bytes"]
     actual_size = os.path.getsize(output_path)
     if actual_size != expected_size:
-        msg = (f"full_ship apply size mismatch: expected {expected_size}, "
-               f"got {actual_size} at {output_path}")
-        if verify_output:
-            raise ValueError(msg)
-        logger.warning("[full_ship] %s — proceeding: source tarball "
-                       "on-chain-arc-verified; post-apply check advisory.", msg)
+        raise ValueError(
+            f"full_ship apply size mismatch: expected {expected_size}, "
+            f"got {actual_size} at {output_path}"
+        )
     actual_root = _sha256_file(output_path)
     if actual_root != diff_dict["merkle_root"]:
-        msg = (f"full_ship apply merkle_root mismatch: expected "
-               f"{diff_dict['merkle_root']}, got {actual_root} at {output_path}")
-        if verify_output:
-            raise ValueError(msg)
-        logger.warning("[full_ship] %s — proceeding: source tarball "
-                       "on-chain-arc-verified; post-apply check advisory.", msg)
+        raise ValueError(
+            f"full_ship apply merkle_root mismatch: expected "
+            f"{diff_dict['merkle_root']}, got {actual_root} at {output_path}"
+        )

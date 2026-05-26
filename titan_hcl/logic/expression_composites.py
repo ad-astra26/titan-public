@@ -148,15 +148,10 @@ class ExpressionComposite:
         for hormone, weight in self.hormone_weights.items():
             consumption[hormone] = weight * self.consumption_rate
 
-        # DEBUG, not INFO: this is the real per-composite-fire spammer (high
-        # frequency). The 2026-06-09 fix downgraded the sibling at
-        # expression_worker.py but missed THIS one — the actual live emitter —
-        # leaving INFO spam on the fleet (caught by the 2026-06-13 T2 deploy test).
-        # (BUG-EXPRESSION-OUTER-INFO-LOG-VERBOSITY-20260530)
-        logger.debug("[EXPRESSION.%s] FIRED — urge=%.3f, threshold=%.3f, intensity=%.2f, "
-                     "consuming: %s",
-                     self.name, self._last_urge, self.threshold, intensity,
-                     {k: round(v, 3) for k, v in consumption.items()})
+        logger.info("[EXPRESSION.%s] FIRED — urge=%.3f, threshold=%.3f, intensity=%.2f, "
+                    "consuming: %s",
+                    self.name, self._last_urge, self.threshold, intensity,
+                    {k: round(v, 3) for k, v in consumption.items()})
 
         return {
             "intensity": intensity,
@@ -437,12 +432,6 @@ class ExpressionManager:
                     "dominant_hormone": result["dominant_hormone"],
                     "action_helper": comp.action_helper,
                     "total_consumption": round(sum(fire_result.get("consumption", {}).values()), 4),
-                    # Per-hormone consumption dict so a cross-process caller
-                    # (expression_worker, hormonal_system=None) can publish
-                    # HORMONE_CONSUME and deplete the hormone owner's levels —
-                    # the in-proc depletion below only runs when hormonal_system
-                    # is provided (legacy monolith path).
-                    "consumption": dict(fire_result.get("consumption", {})),
                 })
 
                 # Apply hormone consumption + refractory — the natural cooldown

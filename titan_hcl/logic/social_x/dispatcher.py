@@ -19,7 +19,6 @@ from typing import Any
 from .archetypes import (
     ArchetypeCandidate,
     ProofDayArchetype,
-    SoulDiaryArchetype,
     WorldMirrorArchetype,
     OuterRuminationArchetype,
     OuterInnerBridgeArchetype,
@@ -28,7 +27,6 @@ from .archetypes import (
     ReflectionArchetype,
     ComposedThoughtArchetype,
     SelfWatchingArchetype,
-    AmplifyArchetype,
 )
 from .pool_scoring import record_pending_post, reap_pending
 
@@ -40,11 +38,9 @@ logger = logging.getLogger(__name__)
 # external signal isn't shadowed by a recent inner crystallization.
 PRIORITY_ORDER = (
     "proof_day",
-    "soul_diary",
     "world_mirror",
     "outer_inner_bridge",
     "outer_rumination",
-    "amplify",
     "grounded_today",
     "composed_thought",
     "practiced_response",
@@ -85,7 +81,6 @@ class ArchetypeDispatcher:
 
         self.archetypes: dict[str, Any] = {
             "proof_day": ProofDayArchetype(**common),
-            "soul_diary": SoulDiaryArchetype(**common),
             "world_mirror": WorldMirrorArchetype(
                 **common, events_teacher_db=events_teacher_db,
                 social_graph_db=social_graph_db,
@@ -116,10 +111,6 @@ class ArchetypeDispatcher:
             ),
             "self_watching": SelfWatchingArchetype(
                 **common, inner_memory_db=inner_memory_db,
-            ),
-            "amplify": AmplifyArchetype(
-                **common, events_teacher_db=events_teacher_db,
-                social_graph_db=social_graph_db,
             ),
         }
 

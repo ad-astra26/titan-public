@@ -174,29 +174,6 @@ def test_timechain_tail_apply_detects_merkle_mismatch(tmp_path):
         timechain_tail.apply_diff(str(baseline), diff, str(tmp_path / "out.bin"))
 
 
-def test_apply_diff_verify_output_false_downgrades_post_apply_to_advisory(tmp_path):
-    """verify_output=False (source tarball already on-chain-arc-verified): a stale
-    post-apply size/merkle_root mismatch is logged, NOT raised — the written bytes
-    are still the authentic (arc-committed) content. Covers full_ship + tail; the
-    incremental BASELINE check stays strict (tested separately)."""
-    # full_ship: result == patch_bytes (the arc-authenticated member); stale merkle.
-    out = tmp_path / "fs.bin"
-    fs_diff = {"diff_mode": "full", "patch_bytes": b"AUTHENTIC", "encoder": "full_ship",
-               "size_bytes": len(b"AUTHENTIC"), "merkle_root": "ee" * 32}  # stale
-    with pytest.raises(ValueError, match="merkle_root mismatch"):
-        full_ship.apply_diff(None, fs_diff, str(out))             # strict default
-    full_ship.apply_diff(None, fs_diff, str(out), verify_output=False)  # advisory
-    assert out.read_bytes() == b"AUTHENTIC"                       # authentic bytes written
-
-    # timechain_tail: baseline[:offset] + tail; stale merkle → advisory proceeds.
-    baseline = tmp_path / "tc_base.bin"; baseline.write_bytes(b"X" * 50)
-    tc_diff = {"diff_mode": "tail", "patch_bytes": b"Y" * 25, "prev_offset_bytes": 50,
-               "size_bytes": 75, "merkle_root": "ff" * 32}        # stale
-    tc_out = tmp_path / "tc_out.bin"
-    timechain_tail.apply_diff(str(baseline), tc_diff, str(tc_out), verify_output=False)
-    assert tc_out.read_bytes() == b"X" * 50 + b"Y" * 25
-
-
 # ── timechain_tail round-trip property test (N incrementals) ─────────────
 
 
@@ -263,35 +240,9 @@ def test_xdelta3_full_event_no_baseline(tmp_path):
     src.write_bytes(b"SQLITE_DATA" * 100)
     diff = xdelta3.encode_diff(str(src), baseline_path=None)
     assert diff["diff_mode"] == "full"
-    # §24.5.a fix (2026-06-11): the full-ship fallback now ships a STABLE,
-    # OWNED snapshot — NEVER the live source path — so the encode→pack size
-    # race (OSError "unexpected end of data" on a large live JSON that shrank
-    # mid-pack) is structurally impossible.
-    assert diff["patch_owned"] is True
-    assert diff["patch_path"] != str(src), "must be a snapshot, not the live source"
     # Phase 5 — bytes live on disk at patch_path (streaming refactor)
     with open(diff["patch_path"], "rb") as f:
         assert f.read() == b"SQLITE_DATA" * 100
-    # The snapshot is immune to a concurrent source mutation between encode + pack.
-    src.write_bytes(b"X")                       # source shrinks 1100B → 1B
-    with open(diff["patch_path"], "rb") as f:
-        assert f.read() == b"SQLITE_DATA" * 100, "snapshot must not track the source"
-
-
-def test_xdelta3_large_json_no_baseline_snapshots(tmp_path):
-    """The captured pack-OSError culprit class: a large (≥10KB) live JSON routes
-    to xdelta3; with no baseline it full-ships — and MUST snapshot (owned), not
-    read the live path, so a mid-pack rewrite can't truncate the tar source."""
-    src = tmp_path / "filter_down_v5_buffer.json"
-    src.write_text("[" + ",".join(str(i) for i in range(5000)) + "]")  # >10KB
-    original = src.read_bytes()
-    diff = xdelta3.encode_diff(str(src), baseline_path=None)
-    assert diff["diff_mode"] == "full"
-    assert diff["patch_owned"] is True and diff["patch_path"] != str(src)
-    src.write_text("[]")                        # live rewrite (shrink) after encode
-    with open(diff["patch_path"], "rb") as f:
-        assert f.read() == original             # snapshot holds the encode-time bytes
-    assert diff["patch_size_bytes"] == len(original)  # recorded size matches the snapshot
 
 
 @pytest.mark.skipif(not xdelta3._xdelta3_available(),
