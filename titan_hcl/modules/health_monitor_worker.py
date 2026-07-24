@@ -397,6 +397,32 @@ def _heartbeat_loop(send_queue, name: str,
 # ── Heal escalation logic ────────────────────────────────────────────
 
 
+def _maker_alert_heal_failed(rt: "_PluginRuntime", reason: str,
+                             attempts_today: int) -> None:
+    """2026-07-24 (PLAN_meditation_supervision_selfheal, claim C1) — wire the
+    documented-but-MISSING P1 Maker path. HEALTH_HEAL_FAILED was broadcast on
+    the bus but NO subscriber turned it into a Maker alert, so a subsystem a
+    plugin cannot auto-heal (e.g. a dead/DISABLED worker) escalated into a VOID
+    — the same 'nobody was told' failure mode as the 73h meditation stall. Alert
+    the Maker directly from the emitter, deduped per titan+plugin+reason so a
+    wedged subsystem cannot spam. Must never raise into the worker loop."""
+    try:
+        from titan_hcl.core.state_registry import resolve_titan_id
+        from titan_hcl.utils.maker_alert import send_maker_alert
+        tid = resolve_titan_id()
+        last_reason = getattr(rt.last_result, "reason", "?")
+        send_maker_alert(
+            f"🩺 *Titan {tid} health — auto-heal FAILED*\n"
+            f"Subsystem `{rt.plugin.name}` could not be auto-healed "
+            f"({reason}); {rt.consecutive_failures} consecutive failure(s), "
+            f"{attempts_today} attempt(s) today.\n"
+            f"Last health status: {last_reason}.",
+            alert_key=f"health.{tid}.{rt.plugin.name}.{reason}")
+    except Exception as e:  # noqa: BLE001 — an alert must never crash the worker
+        logger.debug(
+            "[HealthMonitor] heal-failed Maker alert error: %s", e)
+
+
 def _record_heal_outcome(rt: _PluginRuntime, *, action: str,
                           result: str, reason: str,
                           send_queue, name: str) -> None:
@@ -454,6 +480,7 @@ def _record_heal_outcome(rt: _PluginRuntime, *, action: str,
             "attempts_today=%d consecutive_failures=%d",
             rt.plugin.name, escalation_reason, attempts_today,
             rt.consecutive_failures)
+        _maker_alert_heal_failed(rt, escalation_reason, attempts_today)
 
 
 def _maybe_emit_heal_request(rt: _PluginRuntime,
@@ -483,6 +510,7 @@ def _maybe_emit_heal_request(rt: _PluginRuntime,
                 "consecutive_failures": rt.consecutive_failures,
                 "ts": now,
             })
+            _maker_alert_heal_failed(rt, "daily_cap_exhausted", attempts_today)
         return False
 
     if not rt.cooldown_ok(now):
