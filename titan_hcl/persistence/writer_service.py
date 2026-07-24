@@ -63,6 +63,11 @@ class IMWDaemon:
         self._commit_task: Optional[asyncio.Task] = None
         self._stop_event = asyncio.Event()
         self._last_committed_wal_offset = 0
+        self._last_wal_warn_ts = 0.0  # B: throttle the "wal backing up" warning
+        # WAL-hygiene: monotonic ts of the last SQLite wal_checkpoint(TRUNCATE).
+        # 0.0 forces a truncate on (or shortly after) the first commit so a WAL
+        # inherited at a high-water mark (e.g. 2.3GB) is reclaimed promptly.
+        self._last_wal_truncate = 0.0
         # dedup cache size — keep last 50k req_ids
         self._dedup_cap = 50_000
 
@@ -74,7 +79,15 @@ class IMWDaemon:
     # ── lifecycle ────────────────────────────────────────────────────
 
     async def start(self) -> None:
-        self._wal = ServiceWAL(self._cfg.wal_path, max_mb=self._cfg.service_wal_max_mb)
+        # BOOT RESILIENCE (V+C): `ServiceWAL.__init__` runs `_scan_last_checkpoint`,
+        # a SYNCHRONOUS full-wal scan (read + msgpack-unpack every record). On a large
+        # wal that blocks the event-loop thread → starves the supervision threads.
+        # Build it in an executor so the scan runs off the loop thread (the heartbeat +
+        # bus-watcher threads keep running via GIL time-slicing). The replay itself is
+        # made cooperative in _replay_service_wal.
+        _loop = asyncio.get_running_loop()
+        self._wal = await _loop.run_in_executor(
+            None, ServiceWAL, self._cfg.wal_path, self._cfg.service_wal_max_mb)
         self._conn = self._open_db(self._cfg.db_path)
         # Optional shadow connection — needed by any mode that fires shadow
         # writes (Phase 1 shadow mode + Phase 3 hybrid mode for non-canonical
@@ -187,7 +200,7 @@ class IMWDaemon:
 
     def _open_db(self, db_path: str) -> sqlite3.Connection:
         Path(db_path).parent.mkdir(parents=True, exist_ok=True)
-        conn = sqlite3.connect(
+        conn = sqlite3.connect(  # noqa: async-block — boot-time one-shot in IMW dedicated-process loop; opened once before serving
             db_path,
             timeout=self._cfg.busy_timeout_sec,
             isolation_level=None,   # manage transactions manually
@@ -199,12 +212,80 @@ class IMWDaemon:
         conn.execute("PRAGMA wal_autocheckpoint=1000")
         return conn
 
+    def _online_backup_to(self, dest_path: str) -> int:
+        """Write a transactionally-consistent point-in-time snapshot of the owned
+        (primary) DB to `dest_path` via `VACUUM INTO` (RFP_backup_redesign_spine
+        A.0; §24.5.a v0.4.1).
+
+        Runs in a worker thread (via `asyncio.to_thread` in `_handle_request`) on
+        its OWN connection — NOT `self._conn` — so the daemon's commit loop is
+        untouched (INV: IMW write path untouched). `VACUUM INTO` is one atomic
+        statement = one consistent read transaction: it converges in a SINGLE pass
+        regardless of concurrent writes, and in WAL mode the read transaction never
+        blocks the writer (verified: 256 commits landed during a 609 ms vacuum of a
+        123 MB DB). It SUPERSEDES the stepped `conn.backup(pages,sleep)` online
+        backup, which restarted from page 1 on every external commit and so
+        LIVELOCKED on a continuously-written DB (never converged → ~50% CPU spin +
+        300 s IPC timeout + GB of partial `.snap.` litter). Bonus: a defragmented,
+        often-smaller image.
+
+        Returns the snapshot's size in bytes.
+        """
+        src_db = self._cfg.db_path
+        dest = Path(dest_path)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        # Fresh dest each time — VACUUM INTO REQUIRES the target not exist, and a
+        # partial prior image must never survive.
+        for suffix in ("", "-wal", "-shm"):
+            p = Path(str(dest) + suffix)
+            if p.exists():
+                try:
+                    p.unlink()
+                except OSError as e:
+                    swallow_warn("[imw] snapshot dest unlink failed", e,
+                                 key="persistence.writer_service.snapshot_unlink", throttle=100)
+        # NOTE: query_only=1 is intentionally NOT set — VACUUM is write-classed
+        # (SQLITE_READONLY otherwise); it writes ONLY the new `dest` image, never
+        # the source. WAL keeps the writer unblocked for the copy's duration.
+        src = sqlite3.connect(src_db, timeout=self._cfg.busy_timeout_sec)
+        try:
+            src.execute("VACUUM INTO ?", (str(dest),))
+        finally:
+            src.close()
+        return dest.stat().st_size if dest.exists() else 0
+
     # ── replay on boot ───────────────────────────────────────────────
 
     async def _replay_service_wal(self) -> None:
         if self._wal is None or self._conn is None:
             return
+        # BOOT RESILIENCE (V+C): the OLD path did per-record BEGIN/COMMIT inside an
+        # `async` loop that NEVER `await`ed. For a large uncommitted wal (e.g. 61MB
+        # after an unclean shutdown) that is tens of thousands of one-row txns run as
+        # ONE synchronous GIL-holding block → it starves the heartbeat + bus-watcher
+        # threads (persistence_entry.py) → guardian's hb_timeout fires mid-replay →
+        # imw is killed and restarts the replay from scratch → an infinite boot loop
+        # (observed live on T1, 2026-06-18). Fix: chunk into batched transactions
+        # (one COMMIT per _REPLAY_BATCH records) AND `await asyncio.sleep(0)` at each
+        # batch boundary so the GIL is released and the supervision threads run. Same
+        # work, applied cooperatively + far fewer commits → boots regardless of size.
+        _REPLAY_BATCH = 1000
         count = 0
+        in_batch = 0
+        open_conns: dict = {}  # id(conn) -> conn with an OPEN replay transaction
+
+        def _commit_open() -> None:
+            for conn in list(open_conns.values()):
+                try:
+                    conn.execute("COMMIT")
+                except sqlite3.Error:
+                    try:
+                        conn.execute("ROLLBACK")
+                    except Exception as _se:
+                        swallow_warn("[persistence.writer_service] _replay_service_wal commit/rollback",
+                                     _se, key='persistence.writer_service._replay.commit', throttle=100)
+            open_conns.clear()
+
         for offset, rec in self._wal.iter_uncommitted():
             req_id = rec.get("req_id")
             sql = rec.get("sql")
@@ -219,20 +300,26 @@ class IMWDaemon:
                 # e.g., shadow record but no shadow_conn configured this boot
                 continue
             try:
-                conn.execute("BEGIN")
+                if id(conn) not in open_conns:
+                    conn.execute("BEGIN")
+                    open_conns[id(conn)] = conn
                 conn.execute(sql, params or ())
-                conn.execute("COMMIT")
                 self._seen_req_ids.add(req_id)
                 count += 1
             except sqlite3.Error as e:
-                try:
-                    conn.execute("ROLLBACK")
-                except Exception as _swallow_exc:
-                    swallow_warn("[persistence.writer_service] IMWDaemon._replay_service_wal: conn.execute('ROLLBACK')", _swallow_exc,
-                                 key='persistence.writer_service.IMWDaemon._replay_service_wal.line223', throttle=100)
+                # Skip the bad record; the failed statement did NOT apply (binding/
+                # constraint errors don't abort the open txn) → the batch's good
+                # records still commit. Matches the robustness of _commit_per_write.
                 logger.warning("[imw] WAL replay of %s failed: %s", req_id, e)
+            in_batch += 1
+            if in_batch >= _REPLAY_BATCH:
+                _commit_open()
+                in_batch = 0
+                await asyncio.sleep(0)  # release GIL → heartbeat + bus threads run
+        _commit_open()  # flush the final partial batch
         if count:
-            logger.info("[imw] service-WAL replay applied %d uncommitted writes", count)
+            logger.info("[imw] service-WAL replay applied %d uncommitted writes "
+                        "(batched, cooperative)", count)
             self._wal.checkpoint(self._wal._last_ckpt_offset)
 
     async def _replay_orphan_caller_journals(self) -> None:
@@ -367,6 +454,31 @@ class IMWDaemon:
                 req_id=req.req_id, ok=True, committed_at=time.time()
             ))
             return
+        if req.op == "snapshot":
+            # RFP_backup_redesign_spine A.0 (ARCHITECTURE_backup_restore §24.5.a):
+            # write a transactionally-consistent online backup of the owned DB to
+            # req.dest_path. Runs OFF the event loop (to_thread) on a SEPARATE
+            # read-only connection so the commit loop / write latency are unchanged.
+            # NOT journaled (a snapshot must never be replayed on reconnect).
+            if not req.dest_path:
+                await ack_queue.put(WriteResponse(
+                    req_id=req.req_id, ok=False,
+                    error={"type": "BadRequest", "msg": "dest_path required for snapshot"}
+                ))
+                return
+            try:
+                nbytes = await asyncio.to_thread(self._online_backup_to, req.dest_path)
+                await ack_queue.put(WriteResponse(
+                    req_id=req.req_id, ok=True, rowcount=nbytes, committed_at=time.time()
+                ))
+            except Exception as e:
+                logger.error("[imw] snapshot to %s failed: %s", req.dest_path, e)
+                self._metrics.incr_errors(f"snapshot: {e}")
+                await ack_queue.put(WriteResponse(
+                    req_id=req.req_id, ok=False,
+                    error={"type": type(e).__name__, "msg": str(e)}
+                ))
+            return
         if req.op not in ("write", "writemany"):
             await ack_queue.put(WriteResponse(
                 req_id=req.req_id, ok=False,
@@ -405,33 +517,113 @@ class IMWDaemon:
 
     # ── commit loop ──────────────────────────────────────────────────
 
+    def _warn_if_wal_backing_up(self) -> None:
+        """B (observability): if the service-wal is filling while commits aren't
+        draining it, surface a LOUD throttled warning BEFORE it silently approaches
+        the rotation cap (the 61MB silent-stall condition that boot-looped T1). Names
+        the failure so the guardian/operator sees it early instead of only on the next
+        restart. Soft — never raises into the commit loop."""
+        try:
+            if self._wal is None:
+                return
+            # Use the UNCOMMITTED backlog (records past the durable checkpoint), NOT
+            # the raw file size — the file stays large until rotation even when fully
+            # committed, so file size over-warns. Backlog growing = real commit stall.
+            backlog_mb = self._wal.uncommitted_mb()
+            if backlog_mb >= self._cfg.service_wal_max_mb * 0.6:
+                now = time.time()
+                if now - self._last_wal_warn_ts >= 30.0:
+                    self._last_wal_warn_ts = now
+                    logger.warning(
+                        "[imw] service-WAL backlog %.1fMB uncommitted / %dMB cap "
+                        "(queue_depth=%d) — commits are not draining the wal",
+                        backlog_mb, self._cfg.service_wal_max_mb, self._queue.qsize())
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _maybe_truncate_sqlite_wal(self) -> None:
+        """Periodically TRUNCATE-checkpoint the owned SQLite WAL file(s).
+
+        `_open_db` sets wal_autocheckpoint=1000 so the WAL's LIVE content stays
+        tiny (passive checkpoint, in-place), but passive autocheckpoint never
+        shrinks the *file* — only close() did. A long-lived writer therefore pins
+        `.db-wal` at a historical high-water mark (consciousness.db-wal reached
+        2.3GB, 2026-07-07). This bounds the file. Runs INLINE on the commit-loop
+        task → serialized with commits on these exact connections (no cross-thread
+        race). Best-effort: any error is swallowed so it can NEVER break the write
+        path. Cheap: the live backlog is already checkpointed by autocheckpoint,
+        so TRUNCATE just flushes the small tail + ftruncates the file.
+        """
+        interval = self._cfg.wal_truncate_interval_s
+        if interval <= 0:   # kill-switch → old behavior (only close() truncates)
+            return
+        now = time.monotonic()
+        if (now - self._last_wal_truncate) < interval:
+            return
+        self._last_wal_truncate = now
+        for conn in (self._conn, self._shadow_conn):
+            if conn is None:
+                continue
+            try:
+                conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            except sqlite3.Error as e:
+                swallow_warn("[imw] periodic wal_checkpoint(TRUNCATE) failed", e,
+                             key="persistence.writer_service.wal_truncate",
+                             throttle=100)
+
     async def _commit_loop(self) -> None:
         batch_window = self._cfg.batch_window_ms / 1000.0
         max_batch = self._cfg.max_batch_size
+        # B (boot-resilience guard): the per-iteration body is wrapped so an
+        # UNEXPECTED exception (anything _commit_batch / acks / metrics could raise)
+        # can NEVER terminate the commit loop. Before this guard, a single unguarded
+        # exception silently killed the loop → commits stopped → the wal accumulated
+        # unbounded (the 61MB → boot-loop root condition, T1 2026-06-18). On error we
+        # log (throttled) + continue; the offending batch's writes stay in the wal and
+        # are replayed on the next pass/boot — never lost.
+        _consecutive_errors = 0
         while not self._stop_event.is_set():
             try:
                 first = await asyncio.wait_for(self._queue.get(), timeout=batch_window)
             except asyncio.TimeoutError:
+                self._warn_if_wal_backing_up()
                 continue
-            batch: list[_PendingRequest] = [first]
-            # Fast-path: if alone and fast-path enabled, commit immediately
-            # Otherwise, drain up to max_batch from queue
-            if self._cfg.fast_path_enabled and self._queue.empty():
-                pass  # commit single write
-            else:
-                while len(batch) < max_batch:
-                    try:
-                        batch.append(self._queue.get_nowait())
-                    except asyncio.QueueEmpty:
-                        break
-            self._metrics.set_queue_depth(self._queue.qsize())
-            self._metrics.set_in_flight(len(batch))
-            t0 = time.time()
-            await self._commit_batch(batch)
-            dt_ms = (time.time() - t0) * 1000.0
-            self._metrics.record_commit(len(batch), dt_ms)
-            self._metrics.incr_batches()
-            self._metrics.set_in_flight(0)
+            try:
+                batch: list[_PendingRequest] = [first]
+                # Fast-path: if alone and fast-path enabled, commit immediately
+                # Otherwise, drain up to max_batch from queue
+                if self._cfg.fast_path_enabled and self._queue.empty():
+                    pass  # commit single write
+                else:
+                    while len(batch) < max_batch:
+                        try:
+                            batch.append(self._queue.get_nowait())
+                        except asyncio.QueueEmpty:
+                            break
+                self._metrics.set_queue_depth(self._queue.qsize())
+                self._metrics.set_in_flight(len(batch))
+                t0 = time.time()
+                await self._commit_batch(batch)
+                dt_ms = (time.time() - t0) * 1000.0
+                self._metrics.record_commit(len(batch), dt_ms)
+                self._metrics.incr_batches()
+                self._metrics.set_in_flight(0)
+                self._warn_if_wal_backing_up()
+                # WAL-hygiene: bound the owned SQLite WAL file (cadence-gated,
+                # best-effort). After a successful commit so it never delays a write.
+                self._maybe_truncate_sqlite_wal()
+                _consecutive_errors = 0
+            except Exception as e:  # noqa: BLE001 — the commit loop must NEVER die
+                _consecutive_errors += 1
+                try:
+                    self._metrics.incr_errors(f"commit_loop: {e}")
+                except Exception:  # noqa: BLE001
+                    pass
+                logger.error("[imw] commit-loop iteration error (#%d, loop survives): "
+                             "%s", _consecutive_errors, e,
+                             exc_info=(_consecutive_errors <= 3))
+                # Back off so a persistent fault can't hot-spin the CPU.
+                await asyncio.sleep(min(0.5 * _consecutive_errors, 5.0))
 
     async def _commit_batch(self, batch: list[_PendingRequest]) -> None:
         """Try transactional commit; on failure, fall back to per-write."""

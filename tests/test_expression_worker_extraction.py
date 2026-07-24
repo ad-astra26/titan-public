@@ -218,6 +218,54 @@ def test_expression_worker_init_expression_manager_registers_six_composites():
     }
 
 
+def test_consume_overlay_optimistic_depletion_and_reconcile():
+    """Option 2 (2026-06-01): on fire, expression_worker subtracts the in-flight
+    consumption LOCALLY (so it doesn't re-fire during the HORMONE_CONSUME
+    round-trip to the NNS) and reconciles the overlay against the NNS's actual
+    SHM drops — no clock, NNS remains source of truth."""
+    import queue
+    from titan_hcl.modules.expression_worker import (
+        _init_expression_manager, _drive_evaluate_all,
+        _CompositeMetaCgnEdgeHolder,
+    )
+    em = _init_expression_manager()
+    edge = _CompositeMetaCgnEdgeHolder()
+    q = queue.Queue()
+    overlay: dict = {}
+    levels = {"EMPATHY": 2.0, "CURIOSITY": 2.0, "IMPULSE": 2.0}
+
+    # Fire 1 — SOCIAL fires (high drive); overlay records the local spend.
+    _drive_evaluate_all(em, dict(levels), edge, q, "expression_worker",
+                        vocabulary_confidence=1.0, consume_overlay=overlay)
+    consumed = dict(overlay.get("consumed", {}))
+    assert consumed.get("EMPATHY", 0.0) > 0.0, "local depletion not recorded"
+    assert overlay.get("prev_shm", {}).get("EMPATHY") == 2.0  # raw shm tracked
+
+    # Reconcile — NNS applied the consume, so SHM dropped. Overlay shrinks by
+    # the observed drop (cancels cleanly once the real depletion lands).
+    dropped = {h: v - 0.5 for h, v in levels.items()}
+    _drive_evaluate_all(em, dropped, edge, q, "expression_worker",
+                        vocabulary_confidence=1.0, consume_overlay=overlay)
+    assert overlay["consumed"]["EMPATHY"] < consumed["EMPATHY"], \
+        "overlay must reconcile down against the NNS SHM drop"
+
+
+def test_consume_overlay_none_is_backward_compatible():
+    """Without an overlay (consume_overlay=None) behaviour is unchanged — the
+    KERNEL_EPOCH_TICK / legacy callers still work."""
+    import queue
+    from titan_hcl.modules.expression_worker import (
+        _init_expression_manager, _drive_evaluate_all,
+        _CompositeMetaCgnEdgeHolder,
+    )
+    em = _init_expression_manager()
+    res = _drive_evaluate_all(
+        em, {"EMPATHY": 2.0, "CURIOSITY": 2.0, "IMPULSE": 2.0},
+        _CompositeMetaCgnEdgeHolder(), queue.Queue(), "expression_worker",
+        vocabulary_confidence=1.0)  # no consume_overlay
+    assert "tier2_fired" in res and "speak_pending" in res
+
+
 def test_expression_worker_strong_composition_thresholds_match_spec():
     """The catalyst-site #8 closure (D8-3 prereq) gates `strong_composition`
     SOCIAL_CATALYST emit on `level ≥ 7` AND `confidence ≥ 0.8`. Both
@@ -234,10 +282,14 @@ def test_expression_worker_strong_composition_thresholds_match_spec():
 
 
 PLUGIN_PATH = REPO_ROOT / "titan_hcl" / "core" / "plugin.py"
+# ModuleSpec catalog moved plugin.py → module_catalog.py in the legacy_core
+# retirement (Phase 6 / D-SPEC-135); worker registrations live there now.
+MODULE_CATALOG_PATH = REPO_ROOT / "titan_hcl" / "module_catalog.py"
 
 
 def test_plugin_registers_expression_worker_module_spec():
-    text = PLUGIN_PATH.read_text()
+    # Registration moved to module_catalog.py (legacy_core retirement).
+    text = MODULE_CATALOG_PATH.read_text()
     assert "from titan_hcl.modules.expression_worker import" in text
     assert "expression_worker_main" in text
     assert 'name="expression_worker"' in text
@@ -245,18 +297,22 @@ def test_plugin_registers_expression_worker_module_spec():
     assert "rss_limit_mb=400" in text
 
 
-def test_plugin_gates_off_expression_state_publisher_under_l0_rust_true():
-    """G21 single-writer ownership transfer — main plugin's
-    `_expression_state_publish_loop` thread MUST be gated off when
-    `l0_rust_enabled=true` (expression_worker owns the slot)."""
+def test_plugin_does_not_run_expression_state_publisher_loop():
+    """G21 single-writer ownership transfer — expression_worker owns the
+    expression_state.bin slot. With l0_rust permanently true (Phase C
+    canonical), the main plugin's legacy `_expression_state_publish_loop`
+    parent publisher was RETIRED entirely (config-shm Phase D): the parent
+    never instantiates ExpressionStatePublisher and never writes the slot —
+    it keeps only the low-rate translator-stats bridge to expression_worker."""
     text = PLUGIN_PATH.read_text()
-    # String is split across a logger.info call; check the load-bearing
-    # phrases on both sides of the split.
-    assert "SKIPPED under l0_rust_enabled=true" in text, (
-        "Parent's expression_state_publish_loop must be gated off "
-        "under l0_rust_enabled=true to preserve G21 single-writer")
-    assert "ownership transferred " in text
-    assert "expression_worker per §4.B" in text
+    # Legacy parent publisher loop is gone (slot is solely expression_worker's).
+    assert "_expression_state_publish_loop" not in text, (
+        "legacy parent expression_state.bin publisher must be retired "
+        "(expression_worker owns the slot, G21 single-writer)")
+    # Parent never owns the slot.
+    assert "self._expression_state_pub = None" in text
+    # The parent keeps only the low-rate translator-stats bridge.
+    assert "expression-translator-stats-bridge" in text
 
 
 # ─── 7. Catalyst-site #8 closure marker ──────────────────────────────

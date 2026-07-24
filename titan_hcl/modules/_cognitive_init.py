@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import logging
 import os
+from titan_hcl.params import get_params
 
 logger = logging.getLogger(__name__)
 
@@ -45,15 +46,11 @@ def _init_observable_engine():
 def _init_neural_nervous_system(config: dict):
     """Initialize V5 Neural Nervous System (config-driven, learned reflexes)."""
     try:
-        # Load neural NS config from titan_params.toml
+        # RFP_config_as_shm_state §7.C/C.3b: read [neural_nervous_system] from
+        # the SHM slot (config-as-state, INV-CFG-7).
         params_config = {}
         try:
-            import tomllib
-            params_path = os.path.join(os.path.dirname(__file__), "..", "titan_params.toml")
-            if os.path.exists(params_path):
-                with open(params_path, "rb") as f:
-                    all_params = tomllib.load(f)
-                params_config = all_params.get("neural_nervous_system", {})
+            params_config = get_params("neural_nervous_system")
         except Exception:
             pass
 
@@ -65,7 +62,7 @@ def _init_neural_nervous_system(config: dict):
         vm_ns = None
         try:
             from titan_hcl.logic.nervous_system import NervousSystem
-            vm_ns = NervousSystem(config=config.get("titan_vm", {}))
+            vm_ns = NervousSystem(config=get_params("titan_vm"))
         except Exception:
             pass
 
@@ -98,7 +95,7 @@ def _init_coordinator(inner_state, spirit_state, observable_engine,
         nervous_system = None
         try:
             from titan_hcl.logic.nervous_system import NervousSystem
-            vm_cfg = (config or {}).get("titan_vm", {})
+            vm_cfg = get_params("titan_vm")
             nervous_system = NervousSystem(config=vm_cfg)
         except Exception as e:
             logger.warning("[SpiritWorker] NervousSystem init failed: %s", e)

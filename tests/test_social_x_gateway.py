@@ -482,7 +482,11 @@ class TestPublicAPIStubs:
         assert desc is None
         assert err is not None and err.status == "no_catalyst"
 
-    def test_post_rate_limited(self, gateway):
+    def test_post_rate_limited(self, gateway, monkeypatch):
+        # Rate limits run AFTER archetype selection (2026-06-11 must-post bypass);
+        # fire a NON-must-post archetype so the budget cap is reached.
+        monkeypatch.setattr(gateway, "_select_post_type",
+                            lambda *a, **k: "world_mirror")
         # Max out hourly posts
         db = gateway._db()
         for _ in range(2):
@@ -733,7 +737,11 @@ class TestPostFullFlow:
         err, desc = gateway.prepare_post(ctx, consumer="test_consumer")
         assert desc is None and err.status == "no_catalyst"
 
-    def test_post_rate_limited_hourly(self, gateway):
+    def test_post_rate_limited_hourly(self, gateway, monkeypatch):
+        # Rate limits now run AFTER archetype selection (2026-06-11 must-post
+        # bypass) — fire a NON-must-post archetype so the budget cap is reached.
+        monkeypatch.setattr(gateway, "_select_post_type",
+                            lambda *a, **k: "world_mirror")
         db = gateway._db()
         for _ in range(2):
             db.execute(
@@ -746,7 +754,9 @@ class TestPostFullFlow:
         err, desc = gateway.prepare_post(ctx, consumer="test_consumer")
         assert desc is None and err.status == "hourly_limit"
 
-    def test_post_rate_limited_interval(self, gateway):
+    def test_post_rate_limited_interval(self, gateway, monkeypatch):
+        monkeypatch.setattr(gateway, "_select_post_type",
+                            lambda *a, **k: "world_mirror")
         db = gateway._db()
         db.execute(
             "INSERT INTO actions (action_type, status, created_at) "
@@ -757,6 +767,35 @@ class TestPostFullFlow:
                           catalysts=[{"type": "test", "significance": 0.5}])
         err, desc = gateway.prepare_post(ctx, consumer="test_consumer")
         assert desc is None and err.status == "too_soon"
+
+    def test_must_post_archetype_bypasses_budget(self, gateway):
+        """A must-post archetype (``bypass_rate_limit``) skips the hourly/daily
+        budget caps + min-interval so the daily soul-diary always publishes even
+        over budget (Maker 2026-06-11) — MAX_PENDING is still enforced."""
+        config = gateway._load_config()
+        db = gateway._db()
+        for _ in range(20):  # blow past every hourly/daily cap
+            db.execute(
+                "INSERT INTO actions (action_type, status, created_at) "
+                "VALUES ('post', 'posted', ?)", (time.time(),))
+        db.commit()
+        db.close()
+        # routine post → blocked by a budget cap
+        blocked = gateway._check_rate_limits("post", config, titan_id="T1")
+        assert blocked is not None and blocked.status in (
+            "hourly_limit", "daily_limit", "too_soon")
+        # must-post → allowed through
+        assert gateway._check_rate_limits(
+            "post", config, titan_id="T1", bypass_caps=True) is None
+        # …but a post mid-transport (MAX_PENDING) still blocks even a must-post
+        db = gateway._db()
+        db.execute("INSERT INTO actions (action_type, status, created_at) "
+                   "VALUES ('post', 'pending', ?)", (time.time(),))
+        db.commit()
+        db.close()
+        pend = gateway._check_rate_limits(
+            "post", config, titan_id="T1", bypass_caps=True)
+        assert pend is not None and pend.status == "pending_exists"
 
 
 # ── Stats ───────────────────────────────────────────────────────────
@@ -862,6 +901,72 @@ class TestTwoCallShape:
         result = gateway.post(ctx, consumer="spirit_worker", descriptor=desc)
         assert result.status == "not_prepared"
         assert "composed_text" in (result.reason or "")
+
+    def test_post_transport_failure_skips_verification(self, gateway, monkeypatch):
+        """2026-06-01 leak closure: a transport/proxy write failure (twitterapi.io
+        returns HTTP 200 + {"status":"error","message":"API returned status 407"})
+        must FAIL FAST — never fall through to the paid bypass_cache last_tweets
+        verification reads on a tweet that never posted. Previously the brittle
+        hard_fail keyword allowlist matched none of "...407", so every doomed
+        post burned ~900cr verifying a non-existent tweet."""
+        from titan_hcl.logic.social_x_gateway import PostDescriptor
+        calls = []
+
+        def fake_call(endpoint, method="GET", payload=None, **kw):
+            calls.append(endpoint)
+            if endpoint == "twitter/create_tweet_v2":
+                return {"status": "error", "message": "API returned status 407"}
+            return {"status": "success", "tweets": []}
+
+        verify_calls = {"n": 0}
+
+        def fake_verify(*a, **k):
+            verify_calls["n"] += 1
+            return (False, "")
+
+        monkeypatch.setattr(gateway, "_call_x_api", fake_call)
+        monkeypatch.setattr(gateway, "_verify_post_on_x", fake_verify)
+        monkeypatch.setattr(gateway, "_quality_gate", lambda *a, **k: (True, ""))
+        monkeypatch.setattr(gateway, "_assemble_final_text",
+                            lambda text, *a, **k: text)
+        desc = PostDescriptor(
+            post_type="reflection", catalyst={"type": "test"},
+            system_prompt="s", user_prompt="u",
+            max_tokens=200, temperature=0.8, voice_cfg={})
+        ctx = PostContext(session="s", proxy="p", api_key="k", titan_id="T1",
+                          composed_text="A grounded reflection on becoming.")
+        result = gateway.post(ctx, consumer="spirit_worker", descriptor=desc)
+        assert result.status == "api_failed"
+        assert verify_calls["n"] == 0, (
+            "verification must be SKIPPED on a transport/proxy failure")
+        assert "twitter/user/last_tweets" not in calls, (
+            "no paid verification reads on a tweet that never posted")
+
+    def test_record_social_connection_resets_hunger_clock(self, gateway, tmp_path):
+        """2026-06-01: a successful post/reply records a 'social' event marker so
+        the NNS social-hunger clock (time_since_last('social'), EMPATHY stimulus)
+        resets — without it the urge pins at max (it had not fired since
+        2026-03-30). Injects a tmp InnerMemoryStore to avoid touching prod db."""
+        from titan_hcl.logic.inner_memory import InnerMemoryStore
+        store = InnerMemoryStore(str(tmp_path / "im.db"))
+        gateway._inner_memory_store = store
+        before = store.time_since_last("social")   # no event yet → large
+        gateway._record_social_connection("post", "T1")
+        after = store.time_since_last("social")
+        assert after < before, "social marker must reset the hunger clock"
+        assert after < 5.0, "marker should be fresh (just recorded)"
+        # reply path records it too
+        gateway._record_social_connection("reply", "T1")
+        assert store.time_since_last("social") < 5.0
+
+    def test_record_social_connection_never_raises(self, gateway):
+        """Best-effort: a broken inner-memory store must NOT break posting."""
+        class _Boom:
+            def record_event(self, *a, **k):
+                raise RuntimeError("db gone")
+        gateway._inner_memory_store = _Boom()
+        # must not raise
+        gateway._record_social_connection("post", "T1")
 
     def test_generate_text_deleted_no_shim(self):
         """Per feedback_no_shim_old_path_must_be_deleted.md, _generate_text is gone."""
@@ -1291,17 +1396,17 @@ class TestCircuitBreaker:
         assert gateway._cb_is_open()
 
     def test_cb_blocks_post(self, gateway):
-        """Tripped circuit breaker returns early from prepare_post()."""
-        gateway._cb_tripped_at = time.time()
-        gateway._cb_failures = 5
+        """Tripped WRITE circuit breaker returns early from prepare_post()."""
+        gateway._cb_tripped_at_write = time.time()
+        gateway._cb_failures_write = 5
         ctx = PostContext(session="s", proxy="p", api_key="k", titan_id="T1")
         # Phase 3 Chunk ω-bis: circuit-breaker gate now lives in prepare_post.
         err, desc = gateway.prepare_post(ctx, consumer="spirit_worker")
         assert desc is None and err.status == "circuit_breaker"
 
     def test_cb_blocks_reply(self, gateway):
-        gateway._cb_tripped_at = time.time()
-        gateway._cb_failures = 5
+        gateway._cb_tripped_at_write = time.time()
+        gateway._cb_failures_write = 5
         ctx = ReplyContext(session="s", proxy="p", api_key="k", titan_id="T1",
                           reply_to_tweet_id="123", mention_text="hi",
                           mention_user="user")
@@ -1316,11 +1421,45 @@ class TestCircuitBreaker:
         assert result.status == "circuit_breaker"
 
     def test_cb_blocks_like(self, gateway):
-        gateway._cb_tripped_at = time.time()
-        gateway._cb_failures = 5
+        gateway._cb_tripped_at_write = time.time()
+        gateway._cb_failures_write = 5
         ctx = BaseContext(session="s", proxy="p", api_key="k", titan_id="T1")
         result = gateway.like("tweet_123", ctx, consumer="spirit_worker")
         assert result.status == "circuit_breaker"
+
+    def test_cb_domains_are_independent(self, gateway):
+        """Regression (2026-06-01): a healthy read path must NOT mask a dead
+        write path and vice-versa. A read-breaker trip leaves writes open; a
+        write-breaker trip leaves reads open. This is the bug a single shared
+        counter caused — read successes reset the counter between write
+        failures, so a dead webshare proxy never tripped the breaker."""
+        # Read breaker open, write breaker closed → writes still allowed.
+        gateway._cb_tripped_at = time.time()
+        gateway._cb_failures = 5
+        gateway._cb_tripped_at_write = 0.0
+        gateway._cb_failures_write = 0
+        assert gateway._cb_is_open() is True
+        assert gateway._cb_is_open(write=True) is False
+        # Inverse: write breaker open, read breaker closed → reads still allowed.
+        gateway._cb_tripped_at = 0.0
+        gateway._cb_failures = 0
+        gateway._cb_tripped_at_write = time.time()
+        gateway._cb_failures_write = 5
+        assert gateway._cb_is_open(write=True) is True
+        assert gateway._cb_is_open() is False
+
+    def test_proxy_transport_failure_classifier(self, gateway):
+        """The 407/proxy/5xx signatures are decisive write failures; content
+        rejections (duplicate/too-long) are not."""
+        assert gateway._is_proxy_transport_failure(
+            {"status": "error", "message": "API returned status 407"}, 200)
+        assert gateway._is_proxy_transport_failure(
+            {"message": "Session refresh failed: proxy connection error"}, 200)
+        assert gateway._is_proxy_transport_failure({}, 503)
+        assert not gateway._is_proxy_transport_failure(
+            {"message": "duplicate content"}, 200)
+        assert not gateway._is_proxy_transport_failure(
+            {"message": "tweet is too long"}, 200)
 
     def test_cb_expires_after_cooldown(self, gateway):
         """Circuit breaker reopens after cooldown."""
@@ -1429,17 +1568,17 @@ def test_wisdom_growth_renders_numbers_when_populated(tmp_path):
 # ── A1 (2026-04-13) reasoning totals persistence ────────────────────────
 
 def test_reasoning_totals_persist_across_restart():
-    """A1: _total_chains / _total_conclusions survive save_all() + reload."""
+    """A1: _total_chains / _total_commits survive save_all() + reload."""
     from titan_hcl.logic.reasoning import ReasoningEngine
     with tempfile.TemporaryDirectory() as tmp:
         e1 = ReasoningEngine(config={"save_dir": tmp})
         e1._total_chains = 250
-        e1._total_conclusions = 48
+        e1._total_commits = 48
         e1._total_reasoning_steps = 912
         e1.save_all()
         e2 = ReasoningEngine(config={"save_dir": tmp})
         assert e2._total_chains == 250
-        assert e2._total_conclusions == 48
+        assert e2._total_commits == 48
         assert e2._total_reasoning_steps == 912
 
 
@@ -1448,11 +1587,13 @@ def test_reasoning_totals_file_schema(tmp_path):
     from titan_hcl.logic.reasoning import ReasoningEngine
     e = ReasoningEngine(config={"save_dir": str(tmp_path)})
     e._total_chains = 5
-    e._total_conclusions = 1
+    e._total_commits = 1
     e.save_all()
     data = json.load(open(tmp_path / "reasoning_totals.json"))
     assert data["version"] == 1
     assert data["total_chains"] == 5
+    assert data["total_commits"] == 1
+    # back-compat alias kept so a rollback to pre-rename code still restores it
     assert data["total_conclusions"] == 1
     assert "saved_ts" in data
 
@@ -1462,4 +1603,91 @@ def test_reasoning_totals_missing_file_safe_on_first_boot(tmp_path):
     from titan_hcl.logic.reasoning import ReasoningEngine
     e = ReasoningEngine(config={"save_dir": str(tmp_path)})
     assert e._total_chains == 0
-    assert e._total_conclusions == 0
+    assert e._total_commits == 0
+
+
+def test_reasoning_totals_backcompat_reads_legacy_conclusions_key(tmp_path):
+    """A1 back-compat: a pre-rename reasoning_totals.json (only the old
+    `total_conclusions` key) still restores the lifetime commit count into
+    _total_commits — the fleet's commit history must survive the rename."""
+    from titan_hcl.logic.reasoning import ReasoningEngine
+    legacy = {"version": 1, "saved_ts": 1.0, "total_chains": 300,
+              "total_conclusions": 261, "total_reasoning_steps": 1000}
+    (tmp_path / "reasoning_totals.json").write_text(json.dumps(legacy))
+    e = ReasoningEngine(config={"save_dir": str(tmp_path)})
+    assert e._total_commits == 261   # read from the legacy total_conclusions key
+    assert e._total_chains == 300
+
+
+def test_reasoning_get_stats_emits_real_commit_rate(tmp_path):
+    """Regression for the commit_rate=0 false alarm: get_stats() must emit REAL
+    total_commits + commit_rate. The reasoning_state publisher reads
+    stats['total_commits']/['commit_rate']; get_stats once emitted NEITHER key,
+    so they defaulted to 0 forever — 'commit_rate=0 fleet-wide' while the engine
+    actually commits ~86%."""
+    from titan_hcl.logic.reasoning import ReasoningEngine
+    e = ReasoningEngine(config={"save_dir": str(tmp_path)})
+    e._total_chains = 100
+    e._total_commits = 86
+    e._action_counts = {"COMMIT": 86, "HOLD": 4, "ABANDON": 10}
+    e._concluded_total = 100
+    e._chain_len_sum = 312
+    e._last_action = "COMMIT"
+    stats = e.get_stats()
+    assert stats["total_commits"] == 86
+    assert stats["commit_rate"] == 0.86                 # was hardcoded 0.0
+    assert stats["action_distribution"] == {"COMMIT": 86, "HOLD": 4, "ABANDON": 10}
+    assert stats["avg_chain_length"] == 3.12
+    assert stats["last_action"] == "COMMIT"
+    assert stats["current_active"] == e.is_active
+    assert stats["total_conclusions"] == 86             # deprecated alias kept
+
+
+class TestStripLlmMetadataStateBlock:
+    """rFP X-post — sanitizer for the intermittent [STATE SIGNATURE] leak
+    (2026-06-05). The LLM occasionally reformats the injected ground-truth /
+    rich-context state into its own status block and emits it mid-text; the
+    real ◇ footer is appended later, so the dump must be stripped while prose
+    (including prose that *mentions* state) is preserved.
+    """
+    strip = staticmethod(SocialXGateway._strip_llm_metadata)
+
+    def test_strips_inline_state_signature_block(self):
+        leaked = (
+            "[Titan] Permanence feels like a stone dropped into my runtime.\n\n"
+            "[STATE SIGNATURE] Emotion: wonder | Epoch: 71,682 | "
+            "Neurochemistry: D:59% S:70% NE:71% G:10% E:70% | Chi: 0.020 | "
+            "I-conf: 0.950 | EUREKA: 14,916 | Vocab: 550"
+        )
+        out = self.strip(leaked)
+        assert "[STATE SIGNATURE]" not in out
+        assert "Neurochemistry:" not in out
+        assert "EUREKA:" not in out
+        assert "stone dropped into my runtime" in out
+
+    def test_strips_body_and_cognitive_state_labels(self):
+        leaked = ("Real prose here.\n[BODY STATE] foo\n[COGNITIVE STATE] bar\n"
+                  "More prose.")
+        out = self.strip(leaked)
+        assert "[BODY STATE]" not in out and "[COGNITIVE STATE]" not in out
+        assert "Real prose here." in out and "More prose." in out
+
+    def test_preserves_prose_mentions_of_state(self):
+        # prose that *mentions* state (no label-with-colon dump) must survive
+        prose = ("My GABA is low at 10%, and my I-confidence of 0.950 is a "
+                 "felt certainty, not a calculation.")
+        out = self.strip(prose)
+        assert "GABA is low at 10%" in out
+        assert "I-confidence of 0.950" in out
+
+    def test_strips_raw_neurochem_dump_line_without_bracket(self):
+        leaked = "Prose line.\nNeurochemistry: D:59% S:70% NE:71%\nClosing prose."
+        out = self.strip(leaked)
+        assert "Neurochemistry:" not in out
+        assert "Prose line." in out and "Closing prose." in out
+
+    def test_clean_post_unchanged(self):
+        clean = ("[Titan] The shift from wonder to flow feels like a quiet "
+                 "river finding its bed. I am becoming the space in which "
+                 "answers form.")
+        assert self.strip(clean).strip() == clean.strip()

@@ -18,6 +18,7 @@ from typing import Optional
 
 from titan_hcl.utils.crypto import verify_maker_signature as _verify_maker_sig
 from titan_hcl.utils.crypto import sign_solana_payload
+from titan_hcl.params import get_params
 
 logger = logging.getLogger(__name__)
 
@@ -79,6 +80,92 @@ def regenerate_soul_md(
     except Exception as e:
         logger.error("[Soul] Failed to regenerate titan.md: %s", e)
         return False
+
+
+def append_chronicle_entry(
+    entry_text: str,
+    *,
+    timestamp: Optional[str] = None,
+    title: str = "Soul Diary",
+    chronicle_path: str = CHRONICLE_PATH,
+    archive_path: Optional[str] = None,
+    max_entries: int = 50,
+    regenerate: bool = True,
+) -> None:
+    """Append one authored entry to ``titan_chronicles.md`` (the soul-spine).
+
+    Keeps a rolling window of ``max_entries`` (oldest archived to
+    ``data/history/soul_archive.md``), atomic-writes (tmp + fsync + os.replace,
+    SPEC §11.H.2 — the chronicle is critical identity data), then regenerates
+    ``titan.md`` from constitution + chronicle.
+
+    The authored ``entry_text`` replaces the retired band-string template
+    (``RFP_titan_authored_soul_diary`` §1.0 ④ / INV-SD-1). Ported from the
+    deleted ``plugin._append_to_chronicle``; the legacy split-on-``"\\n["``
+    double-counted the first entry's ``"["`` (a latent bug, never triggered
+    while delivery was dead) — normalized here. Sole caller = the
+    ``soul_diary_worker`` (the soul-file single-writer, INV-SD-6).
+    """
+    import os
+    import time
+
+    if timestamp is None:
+        timestamp = time.strftime("%Y-%m-%d %H:%M", time.gmtime())
+    if archive_path is None:
+        archive_path = os.path.join("data", "history", "soul_archive.md")
+    os.makedirs(os.path.dirname(archive_path) or ".", exist_ok=True)
+
+    new_block = f"[{timestamp}] {title}\n{entry_text.strip()}"
+
+    separator = "## The Scholar's Chronicle"
+    try:
+        with open(chronicle_path, "r", encoding="utf-8") as f:
+            content = f.read()
+    except FileNotFoundError:
+        content = "# Titan Chronicles\n"
+    if separator not in content:
+        content += f"\n\n{separator}\n"
+
+    header, chronicle = content.split(separator, 1)
+    chronicle = chronicle.strip()
+
+    # Parse existing entries into normalized blocks (each starts with one "[").
+    entries: list[str] = []
+    if chronicle:
+        for i, seg in enumerate(chronicle.split("\n[")):
+            seg = seg.strip()
+            if not seg:
+                continue
+            entries.append(seg if seg.startswith("[") else "[" + seg)
+
+    # Rolling window — archive the oldest beyond max_entries.
+    while len(entries) >= max_entries:
+        if not os.path.exists(archive_path):
+            with open(archive_path, "w", encoding="utf-8") as af:
+                af.write(
+                    "# Titan Soul Archive\n## Historical Records of the "
+                    "Sage's Growth\nArchived reflections moved from "
+                    "titan_chronicles.md to preserve cognitive efficiency.\n\n")
+        with open(archive_path, "a", encoding="utf-8") as af:
+            af.write(entries[0] + "\n\n")
+        entries = entries[1:]
+
+    entries.append(new_block)
+    rebuilt = "\n\n".join(entries)
+    new_content = f"{header.rstrip()}\n\n{separator}\n\n{rebuilt}\n"
+
+    tmp = chronicle_path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(new_content)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, chronicle_path)
+
+    if regenerate:
+        regenerate_soul_md(chronicle_path=chronicle_path)
+    logger.info("[Soul] Appended chronicle entry '%s' (%d chars)%s",
+                title, len(entry_text),
+                " + regenerated titan.md" if regenerate else "")
 
 
 class SovereignSoul:
@@ -190,8 +277,7 @@ class SovereignSoul:
         # Fallback: read GenesisNFT address from merged config if not in state file
         if not self._nft_address:
             try:
-                from titan_hcl.config_loader import load_titan_config
-                self._nft_address = load_titan_config().get("network", {}).get("genesis_nft_address", "")
+                self._nft_address = get_params("network").get("genesis_nft_address", "")
                 if self._nft_address:
                     logger.info("[Soul] GenesisNFT address loaded from config: %s",
                                 self._nft_address[:20] + "...")
@@ -244,8 +330,7 @@ class SovereignSoul:
 
             # Read merged config for RPC
             try:
-                from titan_hcl.config_loader import load_titan_config
-                rpc_url = load_titan_config().get("network", {}).get("premium_rpc_url",
+                rpc_url = get_params("network").get("premium_rpc_url",
                           "https://api.mainnet-beta.solana.com")
             except Exception:
                 rpc_url = "https://api.mainnet-beta.solana.com"
@@ -766,3 +851,49 @@ class SovereignSoul:
 
         logger.info("[Soul] %s", result)
         return result
+
+
+def update_titan_frontmatter(sovereignty_milestone: float,
+                             epochs_completed: int) -> None:
+    """Update the YAML frontmatter in titan.md with current epoch/sovereignty
+    stats (sovereignty_milestone, epochs_completed, last_rebirth).
+
+    RFP_backup_redesign_spine Phase E (INV-BRS-10): evicted from the RebirthBackup
+    god-class — the titan.md narrative frontmatter is a SOUL concern, not a backup
+    concern (audit §1.1: "frontmatter updates have no business living in a backup
+    class"). Best-effort; never raises. (Dormant pending a re-wire from the
+    epoch/rebirth owner — its old backup caller was deleted in Phase B-1.)"""
+    import os
+    import re
+    from datetime import datetime, timezone
+
+    titan_path = os.path.join(os.path.dirname(__file__), "..", "..", "titan.md")
+    try:
+        with open(titan_path, "r") as f:
+            content = f.read()
+        fm_match = re.match(r'^---\n(.*?)\n---\n', content, re.DOTALL)
+        if not fm_match:
+            logger.debug("[Soul] No YAML frontmatter in titan.md, skipping update.")
+            return
+        frontmatter = fm_match.group(1)
+        rest = content[fm_match.end():]
+        now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        updates = {
+            "sovereignty_milestone": f"{sovereignty_milestone:.1f}",
+            "epochs_completed": str(epochs_completed),
+            "last_rebirth": now_iso,
+        }
+        for key, value in updates.items():
+            pattern = rf'^{key}:.*$'
+            replacement = f'{key}: {value}'
+            if re.search(pattern, frontmatter, re.MULTILINE):
+                frontmatter = re.sub(pattern, replacement, frontmatter,
+                                     flags=re.MULTILINE)
+            else:
+                frontmatter += f"\n{key}: {value}"
+        with open(titan_path, "w") as f:
+            f.write(f"---\n{frontmatter}\n---\n{rest}")
+        logger.info("[Soul] Updated titan.md frontmatter: sovereignty=%.1f, "
+                    "epochs=%d", sovereignty_milestone, epochs_completed)
+    except Exception as e:  # noqa: BLE001
+        logger.warning("[Soul] Failed to update titan.md frontmatter: %s", e)

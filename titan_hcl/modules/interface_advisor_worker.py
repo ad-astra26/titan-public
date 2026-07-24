@@ -34,7 +34,8 @@ Bus publications (all non-blocking per §8.0.ter D-SPEC-48):
   • RATE_LIMIT       — on rate exceeded, dst=source from payload; payload =
                        advisor.check() feedback dict
   • MODULE_HEARTBEAT — every 30s (daemon thread)
-  • MODULE_READY     — on first SHM publish complete
+  • (Phase 11 §11.I.2 D2: legacy boot-signal bus emit DELETED — SHM
+     slot `module_<name>_state.bin` state=booted is the contract)
 
 Persisted state: none — sliding-window deques are volatile by design
 (60s rolling window — restart loses ≤60s of rate history; next IMPULSE
@@ -70,7 +71,7 @@ from titan_hcl._phase_c_constants import (
 from titan_hcl.bus import (
     IMPULSE_RECEIVED,
     MODULE_HEARTBEAT,
-    MODULE_READY,
+    MODULE_PROBE_REQUEST,
     MODULE_SHUTDOWN,
     RATE_LIMIT,
     make_msg,
@@ -78,11 +79,25 @@ from titan_hcl.bus import (
 from titan_hcl.logic.interface_advisor_publisher import (
     InterfaceAdvisorStatePublisher,
 )
+from titan_hcl.core.module_error_handler import with_error_envelope
+from titan_hcl.errors import Severity as _phase11_sev
 
 logger = logging.getLogger(__name__)
 
 
 HEARTBEAT_INTERVAL_S = 30.0
+
+
+# Phase 11 §11.I.5 (Chunk 11N) — module-level readiness sentinel; gates
+# SHM-slot heartbeat() (legacy bus heartbeat fires unconditionally for
+# the boot window so guardian_HCL's stale-heartbeat detector doesn't
+# kill a slow boot).
+from titan_hcl.modules._heartbeat_grace import (
+    boot_deadline_from_now, shm_heartbeat_allowed,
+)
+
+_WORKER_READY: bool = False
+_BOOT_DEADLINE = None  # boot-grace deadline (monotonic); None=no grace
 
 
 def _send(send_queue, msg_type: str, src: str, dst: str,
@@ -97,11 +112,51 @@ def _send(send_queue, msg_type: str, src: str, dst: str,
 
 
 def _heartbeat_loop(send_queue, name: str,
-                    stop_event: threading.Event) -> None:
-    """Daemon thread — MODULE_HEARTBEAT every 30s."""
+                    stop_event: threading.Event,
+                    state_writer: Optional[object] = None) -> None:
+    """Daemon thread — MODULE_HEARTBEAT every 30s.
+
+    Phase 11 §11.I.5: also publishes state_writer.heartbeat() on the SHM
+    slot once `_WORKER_READY` is True so guardian_HCL's SHM-staleness
+    detector + observatory `/v6/readiness` see fresh data on the same
+    cadence as the legacy bus path. SHM writes are best-effort.
+    """
     while not stop_event.is_set():
         _send(send_queue, MODULE_HEARTBEAT, name, "guardian", {})
+        if state_writer is not None and shm_heartbeat_allowed(_WORKER_READY, _BOOT_DEADLINE):
+            try:
+                state_writer.heartbeat()
+            except Exception:  # noqa: BLE001 — never crash the heartbeat
+                pass
         stop_event.wait(HEARTBEAT_INTERVAL_S)
+
+
+@with_error_envelope(module_name="interface_advisor", subsystem="entry", severity=_phase11_sev.FATAL)
+def _decay_republish_needed(
+        live_rates: dict, last_pub_rates: dict, pending_unpublished: bool) -> bool:
+    """Decide whether the idle tick must republish the rate snapshot to SHM.
+
+    BUG-IMPULSE-RATE-STUCK (2026-06-20): the sliding window only "slides" when
+    SHM is republished — `get_stats()` lazily prunes expired entries at publish
+    time. Under sparse traffic a STALE non-zero SHM rate makes the PARENT block
+    the next IMPULSE (`current_rate+1 > limit`), so NO IMPULSE_RECEIVED reaches
+    the worker → it never re-prunes → the rate sticks at its last value FOREVER
+    (limit=1 ⇒ exactly one impulse ever passes, then permanent false rate-limit).
+
+    The decision MUST fire on the 1→0 transition (the decaying entry just
+    expired). The first (buggy) fix gated on ``any(live_rates.values())`` — but
+    `get_stats()` already pruned to 0 by the time we check, so the very flush
+    that writes the 0 was skipped → SHM stayed stale at 1. Correct rule:
+    republish whenever the freshly-pruned ``live_rates`` DIFFER from what we
+    last published (including → empty/0), or a throttled record is pending.
+    Idle-at-zero stays silent (live == last == {} ⇒ no write).
+    """
+    if pending_unpublished:
+        return True
+    # Normalize: a key with value 0 is equivalent to absent (both = "no rate").
+    live_nz = {k: v for k, v in (live_rates or {}).items() if v}
+    last_nz = {k: v for k, v in (last_pub_rates or {}).items() if v}
+    return live_nz != last_nz
 
 
 def interface_advisor_worker_main(recv_queue, send_queue, name: str,
@@ -113,8 +168,8 @@ def interface_advisor_worker_main(recv_queue, send_queue, name: str,
          (composes InterfaceAdvisor)
       2. Start heartbeat thread (daemon, 30s cadence)
       3. Cold-boot SHM publish (empty rates dict + INITIAL_LIMITS)
-      4. Emit MODULE_READY (parent's InterfaceAdvisorStateReader can
-         now SHM-read defaults)
+      4. Phase 11 §11.I.2 — SHM slot state=booted (parent's
+         InterfaceAdvisorStateReader can now SHM-read defaults)
       5. Main loop: drain recv_queue, dispatch by msg_type:
            - IMPULSE_RECEIVED  → advisor.check(msg_type, source);
                                  if rate exceeded, emit RATE_LIMIT to
@@ -122,6 +177,10 @@ def interface_advisor_worker_main(recv_queue, send_queue, name: str,
                                  INTERFACE_ADVISOR_RATE_REFRESH_CADENCE_S
            - MODULE_SHUTDOWN   → graceful exit
     """
+    global _WORKER_READY, _BOOT_DEADLINE
+    _WORKER_READY = False
+    _BOOT_DEADLINE = boot_deadline_from_now()
+
     from titan_hcl.core.state_registry import resolve_titan_id
     titan_id = resolve_titan_id(config.get("titan_id") if config else None)
 
@@ -130,52 +189,90 @@ def interface_advisor_worker_main(recv_queue, send_queue, name: str,
         "(SPEC v1.8.5 §9.B / D-SPEC-59 / rFP §4.H)",
         titan_id, name)
 
-    publisher = InterfaceAdvisorStatePublisher(titan_id)
+    # ── Phase 11 §11.I.5 (Chunk 11N) — SHM state-slot writer ──
+    # Construct BEFORE slow init so the slot publishes state="starting"
+    # immediately; titan_hcl's 1Hz SHM poll then sees liveness during the
+    # cold-boot window. Heartbeat thread started immediately below so
+    # last_heartbeat stays fresh during cold-boot window before slot=booted.
+    _state_writer = None
+    try:
+        from titan_hcl.core.module_state import (
+            BootPriority,
+            ModuleStateWriter,
+        )
+        _state_writer = ModuleStateWriter(
+            module_name=name,
+            layer="L2",
+            boot_priority=BootPriority.OPTIONAL_POST_BOOT,
+        )
+        _state_writer.write_state("starting")
+    except Exception as _sw_err:  # noqa: BLE001
+        logger.warning(
+            "[InterfaceAdvisorWorker] Phase 11 ModuleStateWriter init failed: %s",
+            _sw_err)
 
     stop_event = threading.Event()
     hb_thread = threading.Thread(
-        target=_heartbeat_loop, args=(send_queue, name, stop_event),
+        target=_heartbeat_loop,
+        args=(send_queue, name, stop_event, _state_writer),
         daemon=True, name=f"interface-advisor-hb-{name}")
     hb_thread.start()
 
-    # Cold-boot first publish before MODULE_READY — readers can now mmap.
+    publisher = InterfaceAdvisorStatePublisher(titan_id)
+
+    # Cold-boot first SHM publish; readers can now mmap.
     publisher.publish()
 
-    _send(send_queue, MODULE_READY, name, "guardian", {
-        "titan_id": titan_id,
-        "module": "interface_advisor_worker",
-        "version": "1.8.5",
-        "schema_version": 1,
-        "spec_ref": "D-SPEC-59",
-    })
+    # ── Phase 11 §11.I.2 — slot transition: starting → booted ──
+    _WORKER_READY = True
+    if _state_writer is not None:
+        try:
+            _state_writer.write_state("booted")
+        except Exception as _swb_err:  # noqa: BLE001
+            logger.warning(
+                "[InterfaceAdvisorWorker] Phase 11 write_state(booted) failed: %s",
+                _swb_err)
+
     logger.info(
-        "[InterfaceAdvisorWorker] MODULE_READY emitted — "
-        "interface_advisor_state.bin SHM initialized with cold defaults")
+        "[InterfaceAdvisorWorker] boot complete — Phase 11 SHM slot=booted "
+        "(awaiting MODULE_PROBE_REQUEST); interface_advisor_state.bin "
+        "initialized with cold defaults")
 
     # Counters for heartbeat observability.
     impulse_count = 0
     rate_limit_count = 0
     last_publish_ts = time.time()
     pending_unpublished = False  # set when a record was throttled-skip-published
+    last_pub_rates: dict = {}    # last non-zero rate snapshot flushed to SHM
+                                 # (drives the idle decay-flush; see
+                                 # _decay_republish_needed / BUG-IMPULSE-RATE-STUCK)
 
     try:
         while True:
             try:
                 msg = recv_queue.get(timeout=1.0)
             except Empty:
-                # No activity → check if there's pending unpublished state
-                # from a throttled record + the throttle window has elapsed.
-                # This guarantees eventual SHM consistency under sparse
-                # traffic (single IMPULSE_RECEIVED still reaches SHM
-                # within ≤INTERFACE_ADVISOR_RATE_REFRESH_CADENCE_S + 1s
-                # idle-wait).
-                if pending_unpublished and (
-                    time.time() - last_publish_ts
-                    >= INTERFACE_ADVISOR_RATE_REFRESH_CADENCE_S
-                ):
-                    publisher.publish()
-                    last_publish_ts = time.time()
-                    pending_unpublished = False
+                # No activity → on the idle tick, flush the rate snapshot to SHM
+                # whenever the freshly-pruned rates DIFFER from what we last
+                # published (incl. the 1→0 decay transition), or a throttled
+                # record is pending. This is what makes the "sliding" window
+                # actually slide under sparse traffic: get_stats() lazily prunes
+                # expired entries, and we MUST write the resulting 0 to SHM — else
+                # a stale non-zero rate makes the PARENT block every subsequent
+                # IMPULSE forever (BUG-IMPULSE-RATE-STUCK, 2026-06-20; see
+                # _decay_republish_needed for the full mechanic + the prior
+                # any()-gating bug). Idle-at-zero stays silent (no diff → no write).
+                now = time.time()
+                if (now - last_publish_ts
+                        >= INTERFACE_ADVISOR_RATE_REFRESH_CADENCE_S):
+                    live_rates = publisher.advisor.get_stats().get(
+                        "current_rates", {}) or {}
+                    if _decay_republish_needed(
+                            live_rates, last_pub_rates, pending_unpublished):
+                        publisher.publish()
+                        last_pub_rates = dict(live_rates)
+                        last_publish_ts = now
+                        pending_unpublished = False
                 continue
 
             if msg is None:
@@ -185,6 +282,25 @@ def interface_advisor_worker_main(recv_queue, send_queue, name: str,
             payload = msg.get("payload", {}) if isinstance(msg, dict) else {}
             if not isinstance(payload, dict):
                 payload = {}
+
+            # ── Phase 11 §11.I.3 — MODULE_PROBE_REQUEST handler ──
+            if msg_type == MODULE_PROBE_REQUEST and _state_writer is not None:
+                try:
+                    from titan_hcl.core.probe_dispatcher import (
+                        handle_module_probe_request,
+                    )
+                    handle_module_probe_request(
+                        msg,
+                        probe_fn=None,
+                        send_queue=send_queue,
+                        module_name=name,
+                        state_writer=_state_writer,
+                    )
+                except Exception as _probe_err:  # noqa: BLE001
+                    logger.warning(
+                        "[InterfaceAdvisorWorker] MODULE_PROBE_REQUEST handler "
+                        "failed: %s", _probe_err)
+                continue
 
             if msg_type == IMPULSE_RECEIVED:
                 impulse_count += 1

@@ -35,6 +35,7 @@ from titan_hcl.health import (
     HealthCheckPlugin,
     HealthResult,
 )
+from titan_hcl.params import load_titan_params
 
 logger = logging.getLogger("health.social_x")
 
@@ -104,8 +105,7 @@ class SocialXHealthCheck(HealthCheckPlugin):
         # `load_titan_config(force_reload=True)` to get the 3-layer merge.
         # Layer-1+2 fallbacks (user_name, db_path) can come from either.
         try:
-            from titan_hcl.config_loader import load_titan_config
-            full_cfg = load_titan_config(force_reload=True)
+            full_cfg = load_titan_params(force_reload=True)
         except Exception:
             full_cfg = {}
         sx_secrets = (full_cfg.get("social_x") or {}) if full_cfg else {}
@@ -162,6 +162,17 @@ class SocialXHealthCheck(HealthCheckPlugin):
 
     def _check_pipeline(self) -> HealthResult:
         """Hit twitterapi.io with X-API-Key only — no session, no mutation."""
+        # Master switch (2026-06-18): when social_x.enabled=false the whole X
+        # subsystem is off, so don't spend even the user/info probe credit.
+        try:
+            from titan_hcl.params import get_params
+            if not bool((get_params("social_x") or {}).get("enabled", True)):
+                return HealthResult(
+                    plugin=self.name, layer="pipeline", status="OK",
+                    reason="disabled (social_x.enabled=false — probe skipped)",
+                    details={"disabled": True}, heal_recommended=False)
+        except Exception:
+            pass
         if not self._api_key:
             return HealthResult(
                 plugin=self.name, layer="pipeline", status="DOWN",

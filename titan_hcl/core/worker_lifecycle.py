@@ -13,9 +13,11 @@ they're OOM-killed themselves, often taking sibling Titans down with them.
 This module installs two complementary defenses in every worker subprocess:
 
 1. **PR_SET_PDEATHSIG** — Linux kernel-level: when our parent dies (any
-   reason, including SIGKILL), the kernel sends us SIGTERM. Our existing
-   per-worker SIGTERM handlers then perform graceful shutdown (flush WAL,
-   release locks, exit). Survives parent SIGKILL because the kernel is
+   reason, including SIGKILL), the kernel sends us SIGTERM. The worker's
+   SIGTERM handler (the floor handler installed by `_module_wrapper` via
+   `worker_shutdown.install_worker_sigterm_handler()`, or a richer per-worker
+   one such as persistence_entry.py's) then performs graceful shutdown (flush
+   WAL, release locks, exit). Survives parent SIGKILL because the kernel is
    the messenger, not Python.
 
 2. **Parent watcher thread** — backup polling defense. Every `interval`
@@ -24,11 +26,14 @@ This module installs two complementary defenses in every worker subprocess:
    or stripped (e.g., across exec() boundaries) and provides a defense on
    non-Linux platforms (no-op there since prctl is Linux-only).
 
-Both defenses route through SIGTERM, so workers' existing graceful
-shutdown handlers (e.g., persistence_entry.py:62, body_worker, etc.)
-continue to work unchanged. No worker code needs to know about this
-module — Guardian's `_module_wrapper` calls `install_full_protection()`
-at child-process start, before invoking `entry_fn`.
+Both defenses route through SIGTERM. The SIGTERM disposition itself is owned
+by `worker_shutdown` (RFP_supervision_lifecycle §7.D / Phase D.1): Guardian's
+`_module_wrapper` calls `install_full_protection()` (this module) AND
+`install_worker_sigterm_handler()` (worker_shutdown) at child-process start,
+before invoking `entry_fn`. The floor handler converts SIGTERM →
+KeyboardInterrupt so the worker unwinds its recv loop and runs its registered
+bus-independent saves; a worker that installs its own richer SIGTERM handler
+afterward (e.g. persistence_entry.py's asyncio stop_event) overrides the floor.
 
 Phase B.2.1 extension (2026-04-27 mid-day):
 - `clear_parent_death_signal()` / `reset_parent_death_signal()` — workers
@@ -74,8 +79,9 @@ from typing import Optional
 
 logger = logging.getLogger(__name__)
 
-# Linux prctl constant — kernel API stable since 2.6.
+# Linux prctl constants — kernel API stable since 2.6.
 _PR_SET_PDEATHSIG = 1
+_PR_SET_NAME = 15  # sets the thread/process `comm` (≤15 bytes + NUL)
 
 # B.2.1: bus-as-supervision timeout — worker self-SIGTERMs if relaxed-mode
 # AND ppid==1 AND bus has been unreachable for this many seconds. Tunable
@@ -128,6 +134,49 @@ class WatcherState:
     def mark_bus_healthy(self) -> None:
         """Called by worker_swap_handler when bus client reports reconnect."""
         self._bus_unreachable_since = None
+
+
+def set_proc_name(name: str) -> bool:
+    """Set this process's `comm` (the ≤15-char name shown by `top`, `htop`,
+    `/proc/<pid>/comm`, `ps -o comm`) via `prctl(PR_SET_NAME)`.
+
+    Part of INV-PROC-7 (WORKER-SELF-IDENTITY, D-SPEC-143): spawned L2 workers
+    set `comm = "titan:<name>"` truncated to 15 bytes so external probes
+    (RSS/CPU attribution, the synthesis-soak fd-probe, crash diagnosis) read
+    the worker identity directly from `/proc` with zero heuristics — even when
+    the API + SHM slots are down. Complements `setproctitle()` (which sets the
+    longer argv-area title `titan_hcl:<name>` for `ps`/`py-spy`).
+
+    Returns True on success; False on any failure (non-Linux, libc unavailable,
+    prctl rejected) — logged at DEBUG, never raises. Best-effort identity, not
+    load-bearing for correctness.
+    """
+    # Leak-attribution probe (flag-gated, no-op unless TITAN_GC_LEAK_PROBE=1).
+    # Wired here because set_proc_name is the universal per-worker self-identity
+    # call (INV-PROC-7) — every spawned worker hits it exactly once at startup,
+    # so one hook covers the whole fleet (optional allowlist narrows it). See
+    # titan_hcl/core/gc_leak_probe.py + PROFILING.md.
+    try:
+        from titan_hcl.core.gc_leak_probe import start_gc_leak_probe
+        start_gc_leak_probe(name)
+    except Exception:
+        pass
+
+    try:
+        libc = ctypes.CDLL("libc.so.6", use_errno=True)
+    except OSError:
+        logger.debug("[worker_lifecycle] libc.so.6 unavailable — skipping prctl(PR_SET_NAME)")
+        return False
+
+    # comm is capped at 15 bytes + NUL by the kernel; encode then truncate on
+    # a byte boundary (not a char boundary) so multibyte names don't corrupt.
+    comm = (f"titan:{name}").encode("utf-8", "replace")[:15]
+    rc = libc.prctl(_PR_SET_NAME, ctypes.c_char_p(comm), 0, 0, 0)
+    if rc != 0:
+        errno = ctypes.get_errno()
+        logger.debug("[worker_lifecycle] prctl(PR_SET_NAME) rc=%d errno=%d", rc, errno)
+        return False
+    return True
 
 
 def install_parent_death_signal(sig: int = signal.SIGTERM) -> bool:

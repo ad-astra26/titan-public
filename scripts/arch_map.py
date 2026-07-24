@@ -27,6 +27,8 @@ Usage:
   python scripts/arch_map.py health                  # LIVE runtime health checks against API
   python scripts/arch_map.py health --all            # Check ALL 3 Titans (T1+T2+T3)
   python scripts/arch_map.py health --t2             # Also check T2 (203.0.113.10:7777)
+  python scripts/arch_map.py synthesis               # Synthesis SUBSYSTEM deep-check across the fleet (freshness+invariants+divergence)
+  python scripts/arch_map.py synthesis --titan T2    # One box; --json for machine-readable
   python scripts/arch_map.py services                # Teacher + ARC + Persona + Events + X-HEALTH diagnostics (all Titans)
   python scripts/arch_map.py services --json         # Same, JSON output (cron-friendly)
   python scripts/arch_map.py x_check                 # Tail social_x health journal (last 24h on T1, SPEC v1.12.0)
@@ -363,7 +365,7 @@ class TitanASTVisitor(ast.NodeVisitor):
                 "neural_nervous_system", "neuromodulator_system",
                 "dreaming_engine", "consciousness", "expression_manager",
                 "composition_engine", "prediction_engine", "working_mem",
-                "ex_mem", "episodic_mem", "pi_monitor", "chi",
+                "exp_orchestrator", "episodic_mem", "pi_monitor", "chi",
             }
             if obj_name in key_objects or obj_name.startswith("self."):
                 # Determine read vs write
@@ -654,10 +656,66 @@ def build_graph(scan_dirs, scripts_dirs=None):
 
 # ── Query Engine ──────────────────────────────────────────────────────
 
+def _newest_source_mtime() -> float:
+    """Max mtime across every .py file arch_map scans (titan_hcl/ + scripts/).
+
+    Cheap (~tens of ms over ~800 files) compared to the ~30s rebuild, so it is
+    safe to call on every map-reading command as a staleness probe.
+    """
+    newest = 0.0
+    for base in (*SCAN_DIRS, *SCRIPTS_DIRS):
+        if not base.exists():
+            continue
+        for p in base.rglob("*.py"):
+            try:
+                m = p.stat().st_mtime
+            except OSError:
+                continue
+            if m > newest:
+                newest = m
+    return newest
+
+
+def _rebuild_graph() -> dict:
+    """Regenerate + persist architecture_map.json. Returns the fresh graph.
+
+    Single source of truth for both the `scan` command and load_graph()'s
+    auto-freshen path.
+    """
+    graph = build_graph(SCAN_DIRS, SCRIPTS_DIRS)
+    OUTPUT_FILE.write_text(json.dumps(graph, indent=2, default=str))
+    return graph
+
+
 def load_graph() -> dict:
+    """Load the architecture map, auto-rescanning first if it is stale.
+
+    Every map-reading arch_map command funnels through here, so this is the
+    single chokepoint that guarantees analysis always runs against current
+    code. On 2026-05-30 a map that had silently gone 8 days stale produced a
+    spurious profiling conclusion; this auto-freshen closes that trap.
+
+    Staleness = map missing OR any scanned .py newer than the map. Set
+    ARCH_MAP_NO_AUTOSCAN=1 to opt out (CI / callers that manage scanning
+    explicitly and want a hard error on a missing map instead of a rebuild).
+    """
+    if os.environ.get("ARCH_MAP_NO_AUTOSCAN") == "1":
+        if not OUTPUT_FILE.exists():
+            print(f"No architecture map found. Run: python {sys.argv[0]} scan")
+            sys.exit(1)
+        return json.loads(OUTPUT_FILE.read_text())
+
     if not OUTPUT_FILE.exists():
-        print(f"No architecture map found. Run: python {sys.argv[0]} scan")
-        sys.exit(1)
+        print("[arch_map] architecture_map.json missing — scanning "
+              "titan_hcl/ + scripts/ before query ...", file=sys.stderr)
+        _rebuild_graph()
+        print("[arch_map] scan complete.", file=sys.stderr)
+    elif OUTPUT_FILE.stat().st_mtime < _newest_source_mtime():
+        print("[arch_map] architecture_map.json stale (source changed) — "
+              "rescanning titan_hcl/ + scripts/ before query ...",
+              file=sys.stderr)
+        _rebuild_graph()
+        print("[arch_map] rescan complete.", file=sys.stderr)
     return json.loads(OUTPUT_FILE.read_text())
 
 
@@ -2354,82 +2412,87 @@ def run_health_checks(base_url: str = "http://127.0.0.1:7777", label: str = "T1 
     else:
         fail(f"Chi crashed or unavailable (total={chi_total})")
 
-    # ── 8. No Guardian module crashes ─────────────────────────────────
-    # 2026-04-08 (later) audit fix: replaced "still booting (likely)" warning
-    # which masked real crash loops on T3 (cgn/knowledge crash-looping for 1h+
-    # were reported as "still booting"). New logic uses Guardian's restart_count
-    # and uptime to distinguish three cases:
-    #   1. STARTING + low restart_count → genuine boot, WAIT and re-check
-    #   2. DISABLED with restart_count ≥ 5 → CRASH LOOP, FAIL with diagnosis
-    #   3. DISABLED with low restart count → cooldown after few crashes, WARN
-    # Heavy boot modules have larger boot windows but the same crash detection.
-    HEAVY_BOOT_MODULES = {"cgn", "knowledge", "memory"}
-    HEAVY_BOOT_GRACE_S = 600     # 10 min for heavy modules to come online
-    LIGHT_BOOT_GRACE_S = 60      # 1 min for light modules
+    # ── 8. No module crashes (Phase 11 §11.I.2 authoritative source) ──────
+    # Module lifecycle state lives in module_<name>_state.bin (SPEC §11.I.2,
+    # locked D1/D2) and is exposed authoritatively at /v6/readiness (the API
+    # reads those slots server-side via ModuleStateReaderBank). The legacy
+    # /health → v3.guardian_status field is the vestigial monolith-era guardian
+    # view; under Phase 11 it reports every module "stopped" (the guardian peer
+    # no longer owns module lifecycle), so reading it gave a false 0/N running.
+    # Lifecycle states: starting → booted → probing → running, plus terminal
+    # unhealthy / crashed / disabled and the never-spawned not_booted (lazy).
     CRASH_LOOP_THRESHOLD = 5     # restart_count ≥ 5 = definite crash loop
 
-    v3_data = health_data.get("v3", {})
-    guardian_status = v3_data.get("guardian_status", {})
-    if guardian_status:
-        active = 0
-        starting = []          # genuinely booting
-        crash_loops = []       # disabled with high restart_count
-        cooldown = []          # disabled with low restart_count (transient)
-        unhealthy = []         # heartbeat-overdue but not yet disabled
+    readiness = _unwrap(_health_get(base_url, "/v6/readiness"))
+    modules = (readiness or {}).get("modules", [])
+    if modules:
+        summary = readiness.get("module_state_summary", {}) or {}
+        fleet = readiness.get("fleet", {}) or {}
+        boot_phase = fleet.get("boot_phase", "?")
+        active = 0             # modules in state=running
+        total = 0              # modules expected up (excludes lazy/disabled)
+        starting = []          # booting (starting/booted/probing)
+        crash_loops = []       # crashed/unhealthy with high restart_count
+        unhealthy = []         # crashed/unhealthy, low restart_count
         recently_unstable = [] # running but with recent restarts
-        total = 0
-        for mod_name, mod_info in guardian_status.items():
-            state = mod_info.get("state", "unknown")
-            # rl and llm are intentionally stopped — skip them
-            if state == "stopped" and mod_name in ("rl", "llm"):
+        missing = []           # mandatory/post_boot in roster but not_booted
+        lazy_down = 0          # boot_priority=lazy, intentionally unspawned
+        for m in modules:
+            name = m.get("name", "?")
+            state = (m.get("state") or "unknown").lower()
+            restart_count = m.get("restart_count", 0) or 0
+            bp = (m.get("boot_priority") or "").lower()
+            # not_booted / disabled = down. Under the §11.I.5 roster contract a
+            # not_booted entry is a genuine roster module with no live slot:
+            # lazy = expected down (informational); mandatory/post_boot = it
+            # SHOULD be running → surface it.
+            if state in ("not_booted", "disabled", "stopped"):
+                if bp == "lazy":
+                    lazy_down += 1
+                else:
+                    missing.append(f"{name}({bp or 'expected'})")
                 continue
             total += 1
-            restart_count = mod_info.get("restart_count", 0)
-            uptime = mod_info.get("uptime", 0)
-            grace = HEAVY_BOOT_GRACE_S if mod_name in HEAVY_BOOT_MODULES else LIGHT_BOOT_GRACE_S
-
             if state == "running":
                 active += 1
-                # Recent restarts on a running module = warning sign
                 if restart_count >= 3:
-                    recently_unstable.append(f"{mod_name}(restarts={restart_count})")
-            elif state == "starting":
-                # Distinguish: genuine boot vs stuck-in-starting
-                if uptime < grace:
-                    starting.append(mod_name)
-                else:
-                    # Stuck in STARTING for longer than grace = crash loop pattern
-                    crash_loops.append(f"{mod_name}(stuck_starting={uptime:.0f}s)")
-            elif state == "disabled":
+                    recently_unstable.append(f"{name}(restarts={restart_count})")
+            elif state in ("starting", "booted", "probing"):
+                starting.append(f"{name}({state})")
+            elif state in ("crashed", "unhealthy"):
                 if restart_count >= CRASH_LOOP_THRESHOLD:
-                    crash_loops.append(f"{mod_name}(restarts={restart_count})")
+                    crash_loops.append(f"{name}(restarts={restart_count})")
                 else:
-                    cooldown.append(f"{mod_name}(restarts={restart_count})")
-            elif state == "unhealthy":
-                unhealthy.append(mod_name)
+                    err = m.get("last_error")
+                    tag = f",err={err}" if err else ""
+                    unhealthy.append(f"{name}({state},restarts={restart_count}{tag})")
 
+        lazy_note = f", {lazy_down} lazy (on-demand)" if lazy_down else ""
         # Decide overall status (worst-case wins)
         if crash_loops:
             fail(f"CRASH LOOP detected: {', '.join(crash_loops)} "
-                 f"({active}/{total} running) — check logs for stop reason "
-                 f"(rss limit, heartbeat timeout, exception)")
-        elif cooldown:
-            fail(f"Modules DISABLED in cooldown: {', '.join(cooldown)} "
-                 f"({active}/{total} running) — Guardian will retry, but recent "
-                 f"crashes need investigation")
+                 f"({active}/{total} running{lazy_note}) — check logs for stop "
+                 f"reason (rss limit, heartbeat timeout, exception)")
         elif unhealthy:
-            warn(f"Modules UNHEALTHY: {', '.join(unhealthy)} "
-                 f"({active}/{total} running) — heartbeat overdue but not yet disabled")
+            fail(f"Modules CRASHED/UNHEALTHY: {', '.join(unhealthy)} "
+                 f"({active}/{total} running{lazy_note}) — supervisor will retry, "
+                 f"but recent crashes need investigation")
+        elif missing:
+            fail(f"Modules MISSING (in roster, never booted): "
+                 f"{', '.join(missing)} ({active}/{total} running{lazy_note}) — "
+                 f"mandatory/post_boot module has no live slot")
         elif starting:
-            warn(f"Modules booting: {', '.join(starting)} ({active}/{total} running) — "
-                 f"under grace period, re-run in 30s to verify they reach RUNNING")
+            warn(f"Modules booting: {', '.join(starting)} ({active}/{total} "
+                 f"running{lazy_note}, boot_phase={boot_phase}) — re-run in 30s "
+                 f"to verify they reach RUNNING")
         elif recently_unstable:
             warn(f"Modules running but unstable: {', '.join(recently_unstable)} "
-                 f"({active}/{total} running) — recent restarts, monitor for sustained uptime")
+                 f"({active}/{total} running{lazy_note}) — recent restarts, "
+                 f"monitor for sustained uptime")
         else:
-            ok(f"No module crashes ({active}/{total} active)")
+            ok(f"No module crashes ({active}/{total} running{lazy_note})")
     else:
-        warn("Guardian status not available in /health response")
+        warn("Module readiness unavailable (/v6/readiness returned no modules)")
 
     # ── 9. Dreaming system tracking ───────────────────────────────────
     dreaming = trinity2_resp.get("dreaming", {})
@@ -3297,12 +3360,15 @@ def _check_arc(base_url: str, titan_id: str) -> dict:
         result["details"] = "API unreachable"
         return result
 
-    arc = _svc_unwrap(arc_resp)
+    arc = _svc_unwrap(arc_resp) or {}
     result["active"] = arc.get("active", False)
-    arc_results = arc.get("results", {})
-    games = arc_results.get("games", {})
-    scorecard = arc_results.get("scorecard", {})
-    scorers = arc.get("scorers", {})
+    # `.get(k, {})` returns None when the key EXISTS with a null value (e.g. a
+    # fresh install with no ARC activity sends {"results": null}); `or {}`
+    # coerces that to an empty dict so the chained .get() can't AttributeError.
+    arc_results = arc.get("results", {}) or {}
+    games = arc_results.get("games", {}) or {}
+    scorecard = arc_results.get("scorecard", {}) or {}
+    scorers = arc.get("scorers", {}) or {}
 
     result["total_games"] = len(games)
     if scorecard:
@@ -5887,7 +5953,7 @@ def run_preflight():
     """Comprehensive pre-session-start test — mandatory step 0.
 
     Built 2026-04-14 after Phase E session where 6 audits passed while
-    T1 was in a multi-day crash-loop. Runs 9 checks in sequence and
+    T1 was in a multi-day crash-loop. Runs 10 checks in sequence and
     produces one unified PASS/WARN/FAIL verdict. Any HARD-FAIL halts
     further work until resolved.
 
@@ -5900,7 +5966,8 @@ def run_preflight():
       5. bus-health     — API endpoint reports state=healthy (WARN)
       6. timechain      — fork integrity (HARD)
       7. cgn            — consumers registered + HAOV forming (WARN)
-      8. known-issues   — no new CRITICAL entries (WARN)
+      8. bugs-index     — active CRITICAL/HIGH within baseline (WARN)
+      9. errors         — cross-Titan runtime error/traceback scan (WARN)
 
     HARD failures set exit code 1 and print HALT banner.
     WARN failures print orange triangles but allow continuation.
@@ -5931,7 +5998,7 @@ def run_preflight():
     print("╚" + "═" * 88 + "╝")
 
     # ── 0. Stability ──
-    print("\n[0/9] STABILITY — 24h watchdog restart density")
+    print("\n[0/10] STABILITY — 24h watchdog restart density")
     rc, out = _run_cmd([sys.executable, str(Path(__file__)), "stability",
                         "--hours=24"], timeout=45)
     if "CRASH-LOOP DETECTED" in out or "CRASH_LOOP" in out:
@@ -5953,7 +6020,7 @@ def run_preflight():
             print(f"  ✓ {verdict}")
 
     # ── 1. Async-block scanner ──
-    print("\n[1/9] ASYNC-BLOCKS — sync I/O reachable from async")
+    print("\n[1/10] ASYNC-BLOCKS — sync I/O reachable from async")
     rc, out = _run_cmd([sys.executable, str(Path(__file__)), "async-blocks"], timeout=30)
     import re
     m = re.search(r"CRITICAL=(\d+)\s+HIGH=(\d+)", out)
@@ -5970,7 +6037,7 @@ def run_preflight():
         print("  ⚠ scanner output unparseable")
 
     # ── 2. Health per-Titan ──
-    print("\n[2/9] HEALTH — per-Titan system health (23 checks each)")
+    print("\n[2/10] HEALTH — per-Titan system health (23 checks each)")
     rc, out = _run_cmd([sys.executable, str(Path(__file__)), "health", "--all"], timeout=60)
     # Parse "PASSED: X/23  WARNINGS: Y  FAILED: Z"
     titan_results = re.findall(r"TITAN LIVE HEALTH CHECK — (\w+).*?PASSED:\s+(\d+)/23\s+WARNINGS:\s+(\d+)\s+FAILED:\s+(\d+)",
@@ -5988,7 +6055,7 @@ def run_preflight():
             print(f"  ✓ {tid}: {p}/23 passed, {w} warnings")
 
     # ── 3. Endpoint sweep ──
-    print("\n[3/9] ENDPOINTS — /health, /v4/bus-health response time")
+    print("\n[3/10] ENDPOINTS — /health, /v4/bus-health response time")
     t1_endpoints = [
         ("T1 /health", "http://127.0.0.1:7777/health"),
         ("T1 /v4/bus-health", "http://127.0.0.1:7777/v4/bus-health"),
@@ -6019,7 +6086,7 @@ def run_preflight():
                 print(f"  ⚠ {name}: {type(e).__name__}")
 
     # ── 4. Services ──
-    print("\n[4/9] SERVICES — teacher/ARC/persona/events per Titan")
+    print("\n[4/10] SERVICES — teacher/ARC/persona/events per Titan")
     rc, out = _run_cmd([sys.executable, str(Path(__file__)), "services"], timeout=30)
     m = re.search(r"TOTAL:\s+(\d+)/(\d+)\s+OK\s+\|\s+(\d+)\s+warnings\s+\|\s+(\d+)\s+failures", out)
     if m:
@@ -6035,7 +6102,7 @@ def run_preflight():
         print("  ⚠ services diagnostics output unparseable")
 
     # ── 5. Bus health ──
-    print("\n[5/9] BUS HEALTH — /v4/bus-health per Titan")
+    print("\n[5/10] BUS HEALTH — /v4/bus-health per Titan")
     for tid, url in [("T1", "http://127.0.0.1:7777"),
                       ("T2", "http://203.0.113.10:7777"),
                       ("T3", "http://203.0.113.10:7778")]:
@@ -6059,7 +6126,7 @@ def run_preflight():
     # Verify endpoint can 504 under load (in-line walk); not a chain-integrity
     # failure on its own, so don't HALT on its absence — only HALT when the
     # chain itself is unreachable.
-    print("\n[6/9] TIMECHAIN — fork integrity")
+    print("\n[6/10] TIMECHAIN — fork integrity")
     rc, out = _run_cmd([sys.executable, str(Path(__file__)), "timechain", "--all"], timeout=30)
     active_count = out.count("✓ TimeChain active")
     valid_count = out.count("✓ ALL FORKS VALID")
@@ -6075,7 +6142,7 @@ def run_preflight():
         print("  🔴 No active Titans — TimeChain unreachable")
 
     # ── 7. CGN pipeline ──
-    print("\n[7/9] CGN — consumers + HAOV hypothesis testing")
+    print("\n[7/10] CGN — consumers + HAOV hypothesis testing")
     rc, out = _run_cmd([sys.executable, str(Path(__file__)), "verify", "cgn", "--all"], timeout=45)
     healthy = out.count("✓ ALL STAGES HEALTHY")
     if healthy >= 1:
@@ -6089,7 +6156,7 @@ def run_preflight():
     # Rewired 2026-05-14: memory/known_issues.md retired (frozen 2026-04-25). All
     # defect tracking now lives in titan-docs/BUGS.md; the auto-generated
     # titan-docs/BUGS_index.md carries the "Active count by severity" line.
-    print("\n[8/9] BUGS INDEX — active CRITICAL/HIGH scan")
+    print("\n[8/10] BUGS INDEX — active CRITICAL/HIGH scan")
     try:
         bug_idx_path = PROJECT_ROOT / "titan-docs" / "BUGS_index.md"
         if bug_idx_path.exists():
@@ -6116,6 +6183,34 @@ def run_preflight():
     except Exception as e:
         warnings.append(f"bugs index: {e}")
         print(f"  ⚠ BUGS_index scan error: {e}")
+
+    # [9/10] ERRORS — cross-Titan runtime error/traceback scan. Folded into
+    # preflight 2026-05-31 (workflow audit): preflight billed itself as the
+    # single startup sweep but omitted the one check that surfaces fresh
+    # tracebacks — exactly the crash-loop-in-an-unopened-log class the 2026-04-14
+    # incident was about. WARN-only: `errors` reports historical log lines that
+    # may be stale/benign, so a HARD-fail here would create false HALTs. A parse
+    # miss degrades to a warning, never a crash (mirrors the services pattern).
+    print("\n[9/10] ERRORS — cross-Titan runtime error scan")
+    try:
+        rc, out = _run_cmd([sys.executable, str(Path(__file__)), "errors", "--all"], timeout=60)
+        import re as _re_err
+        # run_errors prints "✓ No errors" per clean Titan; an error-bearing Titan
+        # surfaces ERROR/CRITICAL/Traceback lines or a "✗" marker.
+        clean = len(_re_err.findall(r"No errors", out))
+        flagged = len(_re_err.findall(r"^\s*✗|Traceback|\bCRITICAL\b", out, _re_err.M))
+        if flagged > 0:
+            warnings.append(f"errors: {flagged} error/traceback line(s) across the fleet")
+            print(f"  ⚠ {flagged} ERROR/CRITICAL/traceback line(s) — review `arch_map errors --all`")
+        elif clean > 0:
+            passes.append(f"errors: {clean} Titan(s) clean")
+            print(f"  ✓ no recent errors across {clean} Titan(s)")
+        else:
+            warnings.append("errors: output unparsed")
+            print("  ⚠ errors scan output unparsed — run `arch_map errors --all` manually")
+    except Exception as e:
+        warnings.append(f"errors scan: {e}")
+        print(f"  ⚠ errors scan error: {e}")
 
     # ── Final verdict ──
     print()
@@ -8040,6 +8135,396 @@ def run_ns_signals(titan: str = "T1") -> int:
     return 0
 
 
+# ===========================================================================
+# Module Hot-Reload Persistence Scanner
+#   rFP_module_hot_reload_persistence_program §P0  (2026-06-01)
+# ===========================================================================
+# STATIC (AST) enforcement gate for the §11 persistence contract: any module a
+# hot-reload / kill-respawn touches must wire SAVE_NOW + flush-on-
+# MODULE_SHUTDOWN + symmetric boot-restore, OR be genuinely stateless.
+# Reproduces the STRUCTURAL failure classes the 52-agent audit found:
+#   • noop_stub   — a save-named fn whose body is `return []` / `pass`
+#   • no_shutdown — no MODULE_SHUTDOWN handler at all (won't flush on reload)
+#   • never_wired — MODULE_SHUTDOWN handler present but no save call inside it
+#   • asymmetric  — saves state but no boot-restore call (written, never reloaded)
+# It does NOT prove SEMANTIC correctness (right method name, right payload
+# type, checked WriteResult) — those are proven by the §P4 E2E
+# save→kill→respawn→verify test. Use as (a) a pre-promotion gate before
+# allowlisting a module and (b) a regression gate re-run after every §P2 fix.
+#
+# name→worker-file resolution is AUTHORITATIVE: parsed from
+# titan_hcl/module_catalog.py (ModuleSpec name= ↔ entry_fn= ↔ ImportFrom),
+# never convention-guessed. grep-before-write: only run_ns_persistence_check
+# (NS-specific) + run_observables_audit (doc-compliance) existed — this is the
+# general per-module structural gate.
+
+def _persist_func_token(call_node) -> str:
+    """Trailing name token of a Call's func (id, or last attribute)."""
+    f = call_node.func
+    if isinstance(f, ast.Attribute):
+        return f.attr
+    if isinstance(f, ast.Name):
+        return f.id
+    return ""
+
+
+def _persist_is_save_token(tok: str) -> bool:
+    t = (tok or "").lower()
+    return ("save" in t or "persist" in t or "checkpoint" in t
+            or t == "flush" or t.endswith("_flush") or "writeback" in t)
+
+
+def _persist_is_load_token(tok: str) -> bool:
+    # Match load/restore as the CALL func token only — never substrings of
+    # unrelated names like "payload"/"download"/"upload".
+    t = (tok or "").lower()
+    if "restore" in t or t == "from_state":
+        return True
+    return (t == "load" or t.startswith("load_")
+            or t.endswith("_load") or "_load_" in t or t.endswith("_load_state"))
+
+
+def _persist_is_durable_file_call(call_node) -> bool:
+    # File-snapshot durability: os.replace/fsync, json|pickle|yaml.dump,
+    # torch.save / model.save, open(..., "w"/"a"). These REQUIRE an explicit
+    # boot-load to restore (the asymmetric check applies).
+    tok = _persist_func_token(call_node)
+    if tok in {"replace", "fsync", "dump"} or tok == "save":
+        return True
+    if tok == "open":
+        modes = [a for a in call_node.args[1:]
+                 if isinstance(a, ast.Constant) and isinstance(a.value, str)]
+        modes += [kw.value for kw in call_node.keywords
+                  if kw.arg == "mode" and isinstance(kw.value, ast.Constant)
+                  and isinstance(kw.value.value, str)]
+        return any(c in m.value for m in modes for c in ("w", "a"))
+    return False
+
+
+def _persist_is_durable_db_call(call_node) -> bool:
+    # DB durability: .commit() (sqlite/duckdb) or PRAGMA wal_checkpoint via
+    # .execute(). The DB FILE *is* the persistence — reconnect-on-boot restores
+    # it, so the asymmetric (needs-explicit-load) check does NOT apply.
+    tok = _persist_func_token(call_node)
+    if tok == "commit":
+        return True
+    if tok == "execute" and call_node.args:
+        a0 = call_node.args[0]
+        if isinstance(a0, ast.Constant) and isinstance(a0.value, str) \
+                and "wal_checkpoint" in a0.value.lower():
+            return True
+    return False
+
+
+def _persist_is_durable_call(call_node) -> bool:
+    return _persist_is_durable_file_call(call_node) or _persist_is_durable_db_call(call_node)
+
+
+def _persist_call_persists(call_node, noop_names) -> bool:
+    """A call that durably saves: any durable write, or a save-token call that
+    is NOT a resolved noop stub (so `_b1_save_state()` readiness callbacks and
+    other return-[] stubs do not count as a real flush)."""
+    if _persist_is_durable_call(call_node):
+        return True
+    tok = _persist_func_token(call_node)
+    return _persist_is_save_token(tok) and tok not in noop_names
+
+
+def _persist_scan_set(worker_path):
+    """worker file + its 1-level titan_hcl.logic/.modules imports — where the
+    real save/load logic usually lives (the worker only instantiates the class
+    / calls high-level helpers, so worker-file-only scans miss boot-restore)."""
+    files = [Path(worker_path)]
+    seen = {str(worker_path)}
+    try:
+        tree = ast.parse(Path(worker_path).read_text())
+    except Exception:
+        return files
+
+    def _add(dotted):
+        cand = PROJECT_ROOT / (dotted.replace(".", "/") + ".py")
+        if cand.exists() and str(cand) not in seen:
+            files.append(cand)
+            seen.add(str(cand))
+
+    for n in ast.walk(tree):
+        if isinstance(n, ast.ImportFrom) and n.module and \
+                n.module.startswith(("titan_hcl.logic", "titan_hcl.modules")):
+            _add(n.module)
+        elif isinstance(n, ast.Import):
+            for a in n.names:
+                if a.name.startswith(("titan_hcl.logic", "titan_hcl.modules")):
+                    _add(a.name)
+    return files
+
+
+def _persist_collect_union(files):
+    """OR-aggregate save/load/durable signals + noop names across the scan-set."""
+    out = {"save_call": False, "load_call": False, "durable_file": False,
+           "durable_db": False, "real_save_fn": False, "noop_names": set()}
+    for f in files:
+        try:
+            tree = ast.parse(Path(f).read_text())
+        except Exception:
+            continue
+        noop_here = set(_persist_noop_save_fns(tree))
+        out["noop_names"] |= noop_here
+        for n in ast.walk(tree):
+            if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) \
+                    and _persist_is_save_token(n.name) and n.name not in noop_here:
+                out["real_save_fn"] = True
+            elif isinstance(n, ast.Call):
+                tok = _persist_func_token(n)
+                if _persist_is_save_token(tok) and tok not in noop_here:
+                    out["save_call"] = True
+                if _persist_is_load_token(tok):
+                    out["load_call"] = True
+                if _persist_is_durable_file_call(n):
+                    out["durable_file"] = True
+                if _persist_is_durable_db_call(n):
+                    out["durable_db"] = True
+    return out
+
+
+def _persist_shutdown_flush(worker_tree, noop_names):
+    """(has_handler, flushes) for the WORKER file's recv loop. A flush counts if
+    a durable/real-save call is (a) inside a MODULE_SHUTDOWN branch, or (b) in
+    post-loop cleanup (lineno after the recv `while`), or (c) in a `finally` —
+    all three run on the shutdown path (`break`/`return` → cleanup)."""
+    has_handler = flushes = False
+    for fn in ast.walk(worker_tree):
+        if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        sd_ifs = _persist_handler_branches(fn, "MODULE_SHUTDOWN")
+        if not sd_ifs:
+            continue
+        has_handler = True
+        # (a) save directly inside a shutdown branch body
+        for ifn in sd_ifs:
+            for stmt in ifn.body:
+                for c in ast.walk(stmt):
+                    if isinstance(c, ast.Call) and _persist_call_persists(c, noop_names):
+                        flushes = True
+        # (b) post-loop cleanup save (after the recv while loop)
+        whiles = [n for n in ast.walk(fn) if isinstance(n, ast.While)]
+        loop_end = max((getattr(w, "end_lineno", 0) or 0) for w in whiles) if whiles else 0
+        if loop_end:
+            for c in ast.walk(fn):
+                if isinstance(c, ast.Call) and (getattr(c, "lineno", 0) or 0) > loop_end \
+                        and _persist_call_persists(c, noop_names):
+                    flushes = True
+        # (c) finally-block save
+        for t in ast.walk(fn):
+            if isinstance(t, ast.Try):
+                for stmt in t.finalbody:
+                    for c in ast.walk(stmt):
+                        if isinstance(c, ast.Call) and _persist_call_persists(c, noop_names):
+                            flushes = True
+    return has_handler, flushes
+
+
+def _persist_handler_branches(tree, const_name):
+    """If/elif nodes whose test compares `<x> == [bus.]<const_name>`."""
+    out = []
+    for n in ast.walk(tree):
+        if isinstance(n, ast.If) and isinstance(n.test, ast.Compare):
+            for c in [n.test.left] + list(n.test.comparators):
+                nm = (c.attr if isinstance(c, ast.Attribute)
+                      else c.id if isinstance(c, ast.Name) else None)
+                if nm == const_name:
+                    out.append(n)
+                    break
+    return out
+
+
+def _persist_noop_save_fns(tree):
+    out = []
+    for n in ast.walk(tree):
+        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and _persist_is_save_token(n.name):
+            body = list(n.body)
+            if (body and isinstance(body[0], ast.Expr)
+                    and isinstance(getattr(body[0], "value", None), ast.Constant)
+                    and isinstance(body[0].value.value, str)):
+                body = body[1:]  # strip docstring
+            if not body:
+                out.append(n.name)
+                continue
+            if len(body) == 1:
+                s = body[0]
+                if isinstance(s, ast.Pass):
+                    out.append(n.name)
+                elif isinstance(s, ast.Return):
+                    v = s.value
+                    if v is None or (isinstance(v, ast.Constant) and v.value is None):
+                        out.append(n.name)
+                    elif isinstance(v, (ast.List, ast.Tuple, ast.Set)) and not v.elts:
+                        out.append(n.name)
+                    elif isinstance(v, ast.Dict) and not v.keys:
+                        out.append(n.name)
+    return out
+
+
+def _persist_module_file_map():
+    """name -> worker .py Path, parsed authoritatively from module_catalog.py."""
+    cat = PROJECT_ROOT / "titan_hcl" / "module_catalog.py"
+    tree = ast.parse(cat.read_text())
+    sym2mod = {}
+    for n in ast.walk(tree):
+        if isinstance(n, ast.ImportFrom) and n.module:
+            for alias in n.names:
+                sym2mod[alias.asname or alias.name] = n.module
+    name2file = {}
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Call) and _persist_func_token(n) == "ModuleSpec":
+            nm = entry = None
+            for kw in n.keywords:
+                if kw.arg == "name" and isinstance(kw.value, ast.Constant):
+                    nm = kw.value.value
+                elif kw.arg == "entry_fn":
+                    if isinstance(kw.value, ast.Name):
+                        entry = kw.value.id
+                    elif isinstance(kw.value, ast.Attribute):
+                        entry = kw.value.attr
+            if not nm:
+                continue
+            p = None
+            if entry and entry in sym2mod:
+                cand = PROJECT_ROOT / (sym2mod[entry].replace(".", "/") + ".py")
+                if cand.exists():
+                    p = cand
+            name2file[nm] = p  # None = unresolved (entry_fn local or non-modules import)
+    return name2file
+
+
+def _persist_restart_allowlist():
+    dash = PROJECT_ROOT / "titan_hcl" / "api" / "dashboard.py"
+    names = set()
+    tree = ast.parse(dash.read_text())
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Assign) and isinstance(n.value, ast.Set):
+            for t in n.targets:
+                if isinstance(t, ast.Name) and t.id == "_RESTART_MODULE_ALLOWLIST":
+                    for e in n.value.elts:
+                        if isinstance(e, ast.Constant) and isinstance(e.value, str):
+                            names.add(e.value)
+    return names
+
+
+def _persist_analyze_file(path):
+    """Structural persistence verdict for a module (worker file + 1-level
+    titan_hcl.logic/.modules imports). See block header for the failure classes
+    it can / cannot prove."""
+    files = _persist_scan_set(path)
+    try:
+        worker_tree = ast.parse(Path(path).read_text())
+    except Exception as e:
+        return {"verdict": "ERROR", "reasons": [f"parse failed: {e}"], "warns": []}
+
+    u = _persist_collect_union(files)
+    has_handler, flushes = _persist_shutdown_flush(worker_tree, u["noop_names"])
+    savenow_ifs = _persist_handler_branches(worker_tree, "SAVE_NOW")
+
+    intent = (u["save_call"] or u["load_call"] or u["durable_file"]
+              or u["durable_db"] or u["real_save_fn"])
+    if not intent:
+        return {"verdict": "STATELESS", "reasons": [],
+                "warns": ["no persistence intent (stateless / SHM-only / DB-direct)"],
+                "shutdown": has_handler, "savenow": bool(savenow_ifs)}
+
+    reasons, warns = [], []
+    if not has_handler:
+        reasons.append("no MODULE_SHUTDOWN handler (won't flush on hot-reload)")
+    elif not flushes:
+        # Only FILE-SNAPSHOT state (held in memory, written as a periodic/batched
+        # snapshot) needs an explicit shutdown flush. DB-direct persistence
+        # (commit / WAL / autocommit) is durable per-write — no flush required —
+        # so a DB-backed module that only `break`s on shutdown is fine.
+        if u["durable_file"] and not u["durable_db"]:
+            reasons.append("MODULE_SHUTDOWN path does not flush file-snapshot state "
+                           "(no durable save in handler / post-loop / finally)")
+        else:
+            warns.append("MODULE_SHUTDOWN handler does not flush — OK iff persistence "
+                         "is DB-direct/eager (verify: is any in-memory state batched?)")
+    # File-snapshot writes REQUIRE an explicit boot-load to restore; DB-direct
+    # (commit/WAL) self-restores on reconnect. The asymmetric check applies only
+    # when file-snapshot is the PRIMARY persistence (no DB-direct present) — else
+    # stray file writes (caches/exports) on a DB-backed module false-positive.
+    if u["durable_file"] and not u["durable_db"] and not u["load_call"]:
+        reasons.append("file-snapshot saved but no boot-restore call "
+                       "(asymmetric — written, never reloaded)")
+    if not reasons and not savenow_ifs:
+        warns.append("no SAVE_NOW handler (no API/periodic-triggered flush)")
+
+    return {"verdict": "FAIL" if reasons else "PASS", "reasons": reasons, "warns": warns,
+            "shutdown": has_handler, "savenow": bool(savenow_ifs)}
+
+
+def run_module_persistence_scan(scope="allowlist", only=None, strict=False) -> int:
+    """§P0 structural persistence gate. scope: 'allowlist' (default) | 'all'.
+
+    Report-only by default (exit 0) — the verdicts are a pre-filter; the
+    authoritative gate is the §P4 runtime save→respawn→diff E2E. Exit-1
+    enforcement is opt-in:
+      --strict        → exit 1 if any allowlisted module FAILs
+      --module=NAME    → exit 1 if THAT module FAILs (dev-loop fix verification)
+    """
+    name2file = _persist_module_file_map()
+    allow = _persist_restart_allowlist()
+    if only:
+        targets = [only]
+    elif scope == "all":
+        targets = sorted(name2file)
+    else:
+        targets = sorted(allow)
+
+    print("\nMODULE PERSISTENCE SCAN — §11 hot-reload contract (structural / AST)")
+    print("=" * 84)
+    print("  STRUCTURAL gate only — proves handler-wiring + boot-restore symmetry.")
+    print("  Semantic correctness (method names, payload types, WriteResult) → §P4 E2E.")
+    print("-" * 84)
+    print(f"  {'module':<30} {'allow':<6} {'verdict':<10} detail")
+    print("-" * 84)
+
+    enforce_fail = 0
+    counts = defaultdict(int)
+    for name in targets:
+        path = name2file.get(name)
+        allowed = "yes" if name in allow else "—"
+        if path is None:
+            print(f"  {name:<30} {allowed:<6} {'UNRESOLVED':<10} "
+                  f"entry_fn not in titan_hcl.modules (skipped)")
+            counts["UNRESOLVED"] += 1
+            continue
+        r = _persist_analyze_file(path)
+        v = r["verdict"]
+        counts[v] += 1
+        color = {"PASS": "32", "STATELESS": "36", "FAIL": "31;1",
+                 "ERROR": "33", "UNRESOLVED": "33"}.get(v, "0")
+        detail = "; ".join(r.get("reasons") or r.get("warns") or ["ok"])
+        print(f"  {name:<30} {allowed:<6} {_ns_color(v, color):<19} {detail}")
+        for w in (r.get("warns") or []):
+            if r.get("reasons"):  # show warns separately only when there were also fails
+                print(f"  {'':<30} {'':<6} {'':<10} ⚠ {w}")
+        # --module gates on that one module; --strict gates on the allowlist.
+        if v in ("FAIL", "ERROR") and (only or (strict and name in allow)):
+            enforce_fail += 1
+
+    print("-" * 84)
+    summary = "  ".join(f"{k}={counts[k]}" for k in
+                        ("PASS", "STATELESS", "FAIL", "ERROR", "UNRESOLVED") if counts[k])
+    print(f"  {summary}")
+    gated = bool(only or strict)
+    gate = f"module '{only}'" if only else "allowlisted module(s)"
+    if enforce_fail:
+        print(f"  {_ns_color(f'ENFORCEMENT: {enforce_fail} {gate} FAIL the structural §11.H.9 contract — verify before hot-reload', '31;1')}")
+        return 1
+    if gated:
+        print(f"  {_ns_color(f'ENFORCEMENT: {gate} pass the structural contract', '32')}")
+    else:
+        print(f"  {_ns_color('(report-only — use --strict to gate on allowlisted FAILs, or --module=NAME for one)', '36')}")
+    return 0
+
+
 def run_ns_persistence_check(titan: str = "T1") -> int:
     """Verify all 11 programs have weights + buffer on disk + training state."""
     print(f"\nNS PERSISTENCE CHECK — {titan}")
@@ -8496,7 +8981,7 @@ def _acquire_backup_verify_fetchers(titan_id: str):
     """Return (arweave_fetch_async, memo_fetch_async) or None.
 
     Wires:
-      - ArweaveStore.download_file as arweave_fetch
+      - ArweaveStore.fetch as arweave_fetch
       - SolanaClient.get_memo_for_tx as memo_fetch (Phase 11 will land
         this helper on the network client; for now this returns None if
         the helper isn't present and the caller halts cleanly with a
@@ -8521,9 +9006,13 @@ def _acquire_backup_verify_fetchers(titan_id: str):
         store = ArweaveStore(keypair_path=kp, network="mainnet")
 
         async def _arweave_fetch(tx_id: str) -> bytes:
-            data = await store.download_file(tx_id)
+            # ArweaveStore exposes `fetch()` (HTTP GET from the gateway →
+            # bytes), NOT `download_file` — the prior name was a phantom that
+            # made every `verify --allbackups` / restore fetch raise
+            # AttributeError (producer/consumer name mismatch, 2026-05-29).
+            data = await store.fetch(tx_id)
             if data is None:
-                raise RuntimeError(f"Arweave download returned None for {tx_id}")
+                raise RuntimeError(f"Arweave fetch returned None for {tx_id}")
             return data
 
         async def _memo_fetch(sig: str) -> str:
@@ -8888,6 +9377,14 @@ def _dim_live_classify_v2(record: dict,
     working when it was actually running on all-default inputs; PARTIAL
     more honestly captures that state. Strict-gate acceptance is now
     ALIVE-only (no @def credit).
+
+    SPEC §2.6.A refinement (added with the L4 housekeeping closure):
+    if the record carries a ``dim_inputs_state`` field (the subset of the
+    block's inputs_state that this *specific* dim actually consumes, per
+    ``dim_registry.filter_inputs_state_for_dim``), the PARTIAL verdict
+    splits diagnostically by setting an ``inputs_diag`` field on
+    ``record`` for callers that want the reason. The returned state
+    string is still one of the five — additive, never collapses ALIVE.
     """
     import math as _m
     val = record.get("last_value")
@@ -8912,6 +9409,35 @@ def _dim_live_classify_v2(record: dict,
             or float(seconds_since) > firing_window_s):
         return "SILENT"
     return "PARTIAL"
+
+
+def _dim_live_partial_reason(record: dict) -> str:
+    """Diagnostic refinement (SPEC §2.6.A) for PARTIAL classifications.
+
+    Reads ``dim_inputs_state`` if the caller pre-filtered the block's
+    ``inputs_state`` to only the inputs THIS dim consumes (via
+    ``dim_registry.filter_inputs_state_for_dim``). Returns:
+
+      "inputs_absent"    ← at least one of THIS dim's specific inputs is
+                            'absent' or 'default' — partiality is upstream
+                            wiring or a producer not yet populating data
+      "formula_collapse" ← all of THIS dim's specific inputs are 'real'
+                            yet the formula returns the SPEC default —
+                            issue is in the formula or composition, not
+                            upstream inputs
+      ""                 ← no per-dim subset available; classifier had
+                            to fall back to block-level
+
+    This eliminates the SPEC line 5852 false-positive class where a single
+    absent input was flagging up to 45 dims as PARTIAL.
+    """
+    diag_inputs = record.get("dim_inputs_state")
+    if not diag_inputs:
+        return ""
+    has_degraded = any(
+        state in ("absent", "default") for state in diag_inputs.values()
+    )
+    return "inputs_absent" if has_degraded else "formula_collapse"
 
 
 def _dim_live_state_marker(state: str) -> str:
@@ -9025,23 +9551,32 @@ def _dim_live_render_verbose(label: str, tensor: list[float],
     print(f"  {label}")
     if using_v2:
         print(f"  {'idx':>4s}  {'block':<13s}  {'name':<28s}  "
-              f"{'value':>7s}  {'default':>7s}  {'age_s':>7s}  state")
+              f"{'value':>7s}  {'default':>7s}  {'age_s':>7s}  "
+              f"state               reason")
     else:
         print(f"  {'idx':>4s}  {'block':<13s}  {'name':<28s}  "
               f"{'value':>7s}  {'default':>7s}  state")
-    print("  " + "-" * 90)
+    print("  " + "-" * 110)
     for entry in iter_registry():
         if using_v2:
             rec = sources[entry.full_index]
             v = rec.get("last_value")
             state = _dim_live_classify_v2(rec)
+            # SPEC §2.6.A: diagnose PARTIAL with per-dim input filter
+            # (eliminates the false-positive class where one absent block
+            # input flags up to 45 dims as PARTIAL).
+            reason = ""
+            if state == "PARTIAL":
+                reason = _dim_live_partial_reason(rec)
             age = rec.get("seconds_since_last_write")
             age_str = f"{float(age):>7.1f}" if age is not None else "      –"
             v_str = f"{float(v):>7.4f}" if isinstance(v, (int, float)) else "      –"
             marker = _dim_live_state_marker(state)
+            state_field = f"{marker} {state:<10s}"
             print(f"  {entry.full_index:>4d}  {entry.block:<13s}  "
                   f"{entry.name[:28]:<28s}  {v_str}  "
-                  f"{entry.default_value:>7.2f}  {age_str}  {marker} {state}")
+                  f"{entry.default_value:>7.2f}  {age_str}  {state_field}  "
+                  f"{reason}")
         else:
             v = tensor[entry.full_index]
             state = _dim_live_classify(v, entry.default_value)
@@ -9274,8 +9809,7 @@ def main():
 
     if cmd == "scan":
         print("Scanning titan_hcl/ ...")
-        graph = build_graph(SCAN_DIRS, SCRIPTS_DIRS)
-        OUTPUT_FILE.write_text(json.dumps(graph, indent=2, default=str))
+        graph = _rebuild_graph()
         print(f"Written: {rel(OUTPUT_FILE)}")
         print(f"  {graph['total_files']} files, {graph['total_lines']:,} lines")
         msg_count = len([k for k in graph["bus_wiring"] if not k.startswith("_SUB:")])
@@ -9350,17 +9884,43 @@ def main():
         show_params(graph)
 
     elif cmd == "health":
+        _HEALTH_URLS = {
+            "T1": ("http://127.0.0.1:7777", "T1 (localhost:7777)"),
+            "T2": ("http://203.0.113.10:7777", "T2 (203.0.113.10:7777)"),
+            "T3": ("http://203.0.113.10:7778", "T3 (203.0.113.10:7778)"),
+        }
+        # `--titan T1|T2|T3` selects a single Titan; `--t1/--t2/--t3` are
+        # legacy aliases; `--all` runs all three. Bare `health` = T1 only.
+        _sel: list[str] = []
+        if "--titan" in sys.argv:
+            _i = sys.argv.index("--titan")
+            if _i + 1 < len(sys.argv):
+                _sel.append(sys.argv[_i + 1].upper())
+        for _t in ("T1", "T2", "T3"):
+            if f"--{_t.lower()}" in sys.argv:
+                _sel.append(_t)
         if "--all" in sys.argv:
-            # All 3 Titans
-            run_health_checks("http://127.0.0.1:7777", "T1 (localhost:7777)")
-            run_health_checks("http://203.0.113.10:7777", "T2 (203.0.113.10:7777)")
-            run_health_checks("http://203.0.113.10:7778", "T3 (203.0.113.10:7778)")
-        else:
-            run_health_checks("http://127.0.0.1:7777", "T1 (localhost:7777)")
-            if "--t2" in sys.argv:
-                run_health_checks("http://203.0.113.10:7777", "T2 (203.0.113.10:7777)")
-            if "--t3" in sys.argv:
-                run_health_checks("http://203.0.113.10:7778", "T3 (203.0.113.10:7778)")
+            _sel = ["T1", "T2", "T3"]
+        if not _sel:
+            _sel = ["T1"]
+        for _t in dict.fromkeys(_sel):  # de-dup, preserve order
+            if _t not in _HEALTH_URLS:
+                print(f"  ✗ Unknown Titan '{_t}' (expected T1|T2|T3)")
+                continue
+            _url, _label = _HEALTH_URLS[_t]
+            run_health_checks(_url, _label)
+
+    elif cmd == "synthesis":
+        # Synthesis subsystem deep-check across the fleet — the synthesis
+        # analogue of `health`. Thin wrapper over scripts/synthesis_fleet_health.py
+        # (read-only snapshot GETs; cadence-aware freshness + invariant gates +
+        # per-box fleet-divergence). Pass-through args: --titan T1|T2|T3, --json.
+        import os as _os
+        import subprocess as _sp
+        _script = _os.path.join(_os.path.dirname(_os.path.abspath(__file__)),
+                                "synthesis_fleet_health.py")
+        _rc = _sp.call([sys.executable, _script, *sys.argv[2:]])
+        sys.exit(_rc)
 
     elif cmd == "dim-live":
         run_dim_live(sys.argv[2:])
@@ -9787,6 +10347,19 @@ def main():
     elif cmd == "ns-persistence-check":
         # 2026-04-16 rFP β Stage 0: all 11 programs have weights + buffer + state?
         sys.exit(run_ns_persistence_check())
+
+    elif cmd == "persistence":
+        # rFP_module_hot_reload_persistence_program §P0 (2026-06-01): structural
+        # (AST) gate for the §11 hot-reload persistence contract. Default scans
+        # the _RESTART_MODULE_ALLOWLIST; --all scans every registered module;
+        # --module=NAME scans one. Exit 1 if any allowlisted module FAILs.
+        _scope = "all" if "--all" in sys.argv else "allowlist"
+        _only = None
+        for a in sys.argv[2:]:
+            if a.startswith("--module="):
+                _only = a.split("=", 1)[1].strip()
+        sys.exit(run_module_persistence_scan(
+            scope=_scope, only=_only, strict="--strict" in sys.argv))
 
     elif cmd == "thread-pool":
         # 2026-04-14: thread-pool saturation snapshot (asyncio default executor)
@@ -13346,20 +13919,39 @@ def run_session_close(title: str = "", commit: bool = True,
     date_str = now.strftime("%Y%m%d")
     date_human = now.strftime("%Y-%m-%d")
 
-    # ── 1. Find the most recent JSONL session file ──
+    # ── 1. Resolve THIS session's JSONL DETERMINISTICALLY (not by mtime) ──
+    # The harness sets CLAUDE_CODE_SESSION_ID and the JSONL filename == that
+    # sessionId. mtime-based selection was the long-standing parser bug: with
+    # many parallel + historical session files (and git worktree checkouts
+    # touching mtimes), "latest mtime" frequently picked the WRONG / shorter
+    # session → cross-session bleed AND "only ~10% parsed". Deterministic id
+    # targeting fixes both. (Verified 2026-06-01: one file per session,
+    # filename == sessionId, no session spans >1 file.)
     jsonl_dir = os.path.expanduser(
         "~/.claude/projects/-home-youruser-projects-titan")
-    jsonl_files = sorted(
-        _glob.glob(os.path.join(jsonl_dir, "*.jsonl")),
-        key=os.path.getmtime, reverse=True)
+    env_sid = os.environ.get("CLAUDE_CODE_SESSION_ID", "").strip()
+    jsonl_path = ""
+    if env_sid:
+        cand = os.path.join(jsonl_dir, f"{env_sid}.jsonl")
+        if os.path.exists(cand):
+            jsonl_path = cand
+        else:
+            print(f"  ⚠ CLAUDE_CODE_SESSION_ID={env_sid[:8]} set but {cand} "
+                  f"missing — falling back to latest-mtime guess")
+    if not jsonl_path:
+        jsonl_files = sorted(
+            _glob.glob(os.path.join(jsonl_dir, "*.jsonl")),
+            key=os.path.getmtime, reverse=True)
+        if not jsonl_files:
+            print("ERROR: No JSONL session files found in", jsonl_dir)
+            return
+        jsonl_path = jsonl_files[0]
+        print("  ⚠ session id not in env — used latest-mtime guess; VERIFY "
+              "this transcript is THIS session before relying on it")
 
-    if not jsonl_files:
-        print("ERROR: No JSONL session files found in", jsonl_dir)
-        return
-
-    jsonl_path = jsonl_files[0]
     session_id = os.path.basename(jsonl_path).replace(".jsonl", "")
     short_id = session_id[:8]
+    _target_sid = session_id  # defensive per-entry sessionId filter (below)
 
     print(f"\n  SESSION CLOSE — {date_human}")
     print("=" * 70)
@@ -13389,12 +13981,23 @@ def run_session_close(title: str = "", commit: bool = True,
     pending_decisions: dict = {}
     decisions: list[dict] = []
 
+    _lines_total = 0
+    _entries_kept = 0
     with open(jsonl_path) as f:
         for line in f:
             try:
                 obj = json.loads(line)
             except json.JSONDecodeError:
                 continue
+            _lines_total += 1
+            # Defensive completeness/purity guards (belt-and-suspenders on top
+            # of deterministic file targeting): never let a subagent sidechain
+            # or a stray other-session entry bleed into THIS transcript.
+            if obj.get("isSidechain"):
+                continue
+            if obj.get("sessionId") and obj.get("sessionId") != _target_sid:
+                continue
+            _entries_kept += 1
 
             msg_type = obj.get("type")
             if msg_type not in ("user", "assistant"):
@@ -13690,12 +14293,27 @@ def run_session_close(title: str = "", commit: bool = True,
             decision_candidates.append(f"- [{role} {idx}] {first_line}")
 
     with open(sess_path, "w") as f:
-        f.write(f"# Session Log: {date_human} — {title or 'TODO: add title'}\n\n")
-        f.write(f"> **Duration:** ~TODO UTC — ~{now.strftime('%H:%M')} UTC\n")
-        f.write(f"> **Branch:** titan-v6\n")
-        f.write(f"> **Significance:** TODO: one-line summary\n\n")
+        # The session log is auto-generated CONTEXT for a future Claude
+        # instance (Maker points to it for context) — NOT a hand-filled report.
+        # So it is ALL-AUTO: zero TODO placeholders. (Maker 2026-06-01: "kill
+        # the TODOs — it just costs you time; the log is for you.")
+        f.write(f"# Session Log: {date_human} — {title or slug}\n\n")
+        f.write(f"> **Branch:** titan-v6 · **Session:** {short_id} · "
+                f"**Closed:** {now.strftime('%H:%M')} UTC\n")
+        f.write(f"> **Transcript:** `CONVERSATION_{date_str}_{slug}.md` (full) · "
+                f"`HIGHLIGHTS_{date_str}_{slug}.md` (design dialogue)\n\n")
         f.write("---\n\n")
-        f.write("## Summary\n\nTODO: 2-3 sentence summary of session.\n\n---\n\n")
+        # ── Handoff: the lean replacement for the TODO march ──
+        # Done = this session's commit subjects (objective record of what
+        # shipped); Next = one line carrying the arc forward.
+        f.write("## Handoff\n\n**Done this session** (commits):\n\n")
+        if git_log:
+            for _l in git_log.split("\n")[:15]:
+                f.write(f"- `{_l}`\n")
+        else:
+            f.write("- (no commits in window)\n")
+        f.write("\n**Next:** _(one line — what continues this arc; mirror into "
+                "`titan-docs/CURRENT_ARC.md`)_\n\n---\n\n")
 
         # Dead-wiring pre-close validation scan — runs on every session-close
         # as a signal for "did this session introduce any new silent-wiring
@@ -13747,16 +14365,12 @@ def run_session_close(title: str = "", commit: bool = True,
             f.write("*No automated candidates detected (no AskUserQuestion / "
                     "ExitPlanMode events + no marker hits). Hand-fill below "
                     "if any architectural decisions were made.*\n\n")
-        f.write("TODO: hand-curate the above into a clean decision list — "
-                "drop noise, add SPEC §refs / D-SPEC-NN / memory pointers.\n\n")
         f.write("---\n\n")
 
-        # Design Discussions (links to message numbers)
-        f.write("## Design Discussions\n\n")
-        f.write(f"See `HIGHLIGHTS_{date_str}_{slug}.md` for auto-extracted "
-                f"architectural dialogue ({len(highlight_pairs)} messages).\n\n")
-        f.write("TODO: if any key design conversation isn't in HIGHLIGHTS, "
-                "link it here by message number.\n\n---\n\n")
+        # Design dialogue pointer (auto — no hand-fill)
+        f.write("## Design Dialogue\n\n")
+        f.write(f"Full: `HIGHLIGHTS_{date_str}_{slug}.md` "
+                f"({len(highlight_pairs)} msgs) + `CONVERSATION_{date_str}_{slug}.md`.\n\n---\n\n")
 
         # rFPs / Tasks Touched
         f.write("## rFPs / Tasks Touched\n\n")
@@ -13777,13 +14391,6 @@ def run_session_close(title: str = "", commit: bool = True,
                 f.write("\n")
         except Exception:
             pass
-        f.write("TODO: note task state changes (completed, deferred, new tasks created).\n\n---\n\n")
-
-        f.write("## Work Done\n\nTODO: fill in from conversation\n\n---\n\n")
-        f.write("## Commits\n\n")
-        if git_log:
-            for line in git_log.split('\n')[:15]:
-                f.write(f"- `{line}`\n")
         f.write("\n---\n\n")
 
         # META-CGN primitive grounding snapshot (auto-populated from
@@ -13795,8 +14402,8 @@ def run_session_close(title: str = "", commit: bool = True,
             f.write(_mcgn_snapshot)
             f.write("\n---\n\n")
 
-        f.write("## Next Session Priorities\n\n")
-        f.write("1. TODO\n2. TODO\n3. TODO\n")
+        # (Next-session priority lives in the Handoff section above +
+        # titan-docs/CURRENT_ARC.md — no separate TODO block.)
 
     # Append snapshot row to meta_cgn_trajectory.tsv for time-series tracking
     _append_meta_cgn_trajectory(date_str, title or "")
@@ -14103,6 +14710,26 @@ def run_timechain_diagnostics(all_titans: bool = True):
             if inactive:
                 names = ", ".join(f.get("name", "?") for _, f in inactive)
                 print(f"    Inactive:    {names} (waiting for first block)")
+
+            # ── 1b. Fork completeness + name-resolvability (Phase 14 / INV-Syn-26) ──
+            # Every chain MUST carry all 6 primary forks, each resolvable BY
+            # NAME via fork_registry (fork ids are chain-local). This is the
+            # automated fleet check the Timechain Guardian enforces in-process;
+            # surfaced here for the session-startup sweep. A missing primary is
+            # the BUG-FORK-CONVERSATION-MISSING-T2T3 class.
+            PRIMARY_NAMES = ("main", "declarative", "procedural", "episodic",
+                             "meta", "conversation")
+            name_to_id = {f.get("name"): fid for fid, f in fork_data.items()}
+            missing_primaries = [n for n in PRIMARY_NAMES if n not in name_to_id]
+            if not missing_primaries:
+                conv_id = name_to_id.get("conversation")
+                reloc = "" if str(conv_id) == "5" else f" (conversation@{conv_id} — chain-local)"
+                print(f"    FORK COMPLETENESS: ✓ all 6 primaries name-resolvable"
+                      f"{reloc}")
+            else:
+                print(f"    FORK COMPLETENESS: ⚠ MISSING primaries by name: "
+                      f"{missing_primaries} — INV-Syn-26 violation "
+                      f"(reseed on next boot / guardian heal)")
 
             # ── 2. Chain Integrity ──
             try:
@@ -15779,7 +16406,7 @@ def run_module_methods(all_titans: bool = False) -> int:
         spawn_ref_flag = "?"
         if tid == "T1":
             try:
-                from titan_hcl.config_loader import load_titan_config
+                from titan_hcl.params import load_titan_params as load_titan_config
                 cfg = load_titan_config()
                 spawn_ref_flag = cfg.get("microkernel", {}).get(
                     "spawn_reference_worker_enabled", False)

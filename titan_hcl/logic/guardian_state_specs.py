@@ -12,7 +12,7 @@ Phase A.4. Single source of truth shared by:
         guardian.status bus-cache)
       * StateAccessor.guardian.get_modules_by_layer
       * dashboard /v4/state.guardian section (currently goes through
-        request.app.state.titan_hcl.guardian.get_status which is the
+        request.app.state.titan_hcl.guardian_hcl.get_status which is the
         kernel_rpc proxy path — this slot lets api_subprocess read SHM
         directly, removing the cross-process call)
 
@@ -21,10 +21,12 @@ Slot is variable-size msgpack per the established Phase C Python L2 pattern.
 Payload schema (msgpack):
   {
     "modules":              dict[str→dict],  # per-module {state, pid, rss_mb,
-                                              # uptime, restart_count,
+                                              # cpu_delta_s, uptime,
+                                              # restart_count,
                                               # restarts_in_window,
                                               # last_heartbeat_age, layer,
                                               # start_method, adopted, adopt_ts}
+                                              # (schema v2: + cpu_delta_s, §1339)
     "total_modules":        int,
     "modules_by_layer":     dict[str→list[str]],  # {"L1": [...], "L2": [...], "L3": [...]}
     "escalation_count":     int,

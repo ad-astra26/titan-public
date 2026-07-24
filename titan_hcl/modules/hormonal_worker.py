@@ -70,6 +70,8 @@ import numpy as np
 
 from titan_hcl import bus
 from titan_hcl.logic.emot_bundle_protocol import NS_PROGRAMS
+from titan_hcl.core.module_error_handler import with_error_envelope
+from titan_hcl.errors import Severity as _phase11_sev
 
 logger = logging.getLogger("hormonal")
 
@@ -178,6 +180,19 @@ def _maybe_get_writer(spec, titan_id: str):
         return None
 
 
+# Phase 11 §11.I.3 / §11.I.5 (Chunk 11N) — module-level readiness sentinel.
+# Flipped True after HormonalSystem init + state load + SHM writer ready.
+# Gates SHM-slot heartbeat so titan_hcl's 1Hz poll sees real liveness.
+from titan_hcl.modules._heartbeat_grace import (
+    boot_deadline_from_now, shm_heartbeat_allowed,
+)
+from titan_hcl.params import get_params
+
+_WORKER_READY: bool = False
+_BOOT_DEADLINE = None  # boot-grace deadline (monotonic); None=no grace
+
+
+@with_error_envelope(module_name="hormonal_module", subsystem="entry", severity=_phase11_sev.FATAL)
 def hormonal_worker_main(
     recv_queue,
     send_queue,
@@ -193,10 +208,36 @@ def hormonal_worker_main(
         config: full config dict — used for titan_id, hormonal_pressure config,
             and the microkernel.shm_hormonal_enabled flag.
     """
+    # Phase 11 §11.I.5 (Chunk 11N) — readiness flag reset per entry.
+    global _WORKER_READY, _BOOT_DEADLINE
+    _WORKER_READY = False
+    _BOOT_DEADLINE = boot_deadline_from_now()
+
     project_root = os.path.normpath(
         os.path.join(os.path.dirname(__file__), "..", ".."))
     if project_root not in sys.path:
         sys.path.insert(0, project_root)
+
+    # ── Phase 11 §11.I.5 / Chunk 11N — SHM state-slot writer (G21 per worker) ──
+    # Constructed BEFORE slow HormonalSystem init so the slot publishes
+    # state="starting" immediately. In-loop heartbeat calls
+    # _state_writer.heartbeat() so guardian_hcl staleness detector survives boot.
+    _state_writer = None
+    try:
+        from titan_hcl.core.module_state import (
+            BootPriority,
+            ModuleStateWriter,
+        )
+        _state_writer = ModuleStateWriter(
+            module_name="hormonal_module",
+            layer="L2",
+            boot_priority=BootPriority.OPTIONAL_POST_BOOT,
+        )
+        _state_writer.write_state("starting")
+    except Exception as _sw_err:  # noqa: BLE001
+        logger.warning(
+            "[HormonalWorker] Phase 11 ModuleStateWriter init failed "
+            "(continuing on legacy path): %s", _sw_err)
 
     full_config = config or {}
     # rFP_trinity_130d_phase2_5_closure §4 (2026-05-08): use canonical
@@ -209,7 +250,7 @@ def hormonal_worker_main(
     # PARTIAL classifications on T2's outer_spirit + inner_mind blocks.
     from titan_hcl.core.state_registry import resolve_titan_id
     titan_id = (
-        (full_config.get("info_banner", {}) or {}).get("titan_id")
+        (get_params("info_banner") or {}).get("titan_id")
         or resolve_titan_id()
     )
 
@@ -233,7 +274,7 @@ def hormonal_worker_main(
 
     # Lazy slot writer — None if flag-off or shm setup fails.
     flag_on = bool(
-        (full_config.get("microkernel") or {}).get("shm_hormonal_enabled", False))
+        (get_params("microkernel") or {}).get("shm_hormonal_enabled", False))
     writer = None
     if flag_on:
         from titan_hcl.core.state_registry import HORMONAL_STATE
@@ -241,14 +282,19 @@ def hormonal_worker_main(
 
     # Boot signals (per reflex_worker.py:81-93 pattern).
     boot_ts = time.time()
-    try:
-        send_queue.put({
-            "type": bus.MODULE_READY, "src": name, "dst": "guardian",
-            "payload": {"titan_id": titan_id, "ts": boot_ts},
-            "ts": boot_ts,
-        })
-    except Exception:
-        pass
+    # Phase 11 §11.I.2 — slot transition: starting → booted (D-SPEC-141 / v1.65.0).
+    # MODULE_READY bus emit DELETED per locked D2 (no shim, no dual-publish).
+    _WORKER_READY = True
+    if _state_writer is not None:
+        try:
+            _state_writer.write_state("booted")
+            logger.info(
+                "[HormonalWorker] Phase 11 §11.I.2 — SHM slot state=booted "
+                "(awaiting MODULE_PROBE_REQUEST from titan_hcl)")
+        except Exception as _swb_err:  # noqa: BLE001
+            logger.warning(
+                "[HormonalWorker] Phase 11 write_state(booted) failed: %s",
+                _swb_err)
     if hasattr(bus, "HORMONAL_READY"):
         try:
             send_queue.put({
@@ -322,6 +368,12 @@ def hormonal_worker_main(
                 })
             except Exception:
                 pass
+            # Phase 11 §11.I.5 — SHM-slot heartbeat sidecar.
+            if _state_writer is not None and shm_heartbeat_allowed(_WORKER_READY, _BOOT_DEADLINE):
+                try:
+                    _state_writer.heartbeat()
+                except Exception:  # noqa: BLE001
+                    pass
             last_heartbeat_ts = now
 
         # Pull next bus message (or timeout for heartbeat loop).
@@ -333,6 +385,25 @@ def hormonal_worker_main(
             continue
 
         msg_type = msg.get("type")
+
+        # ── Phase 11 §11.I.3 — MODULE_PROBE_REQUEST handler ─────────────
+        if msg_type == bus.MODULE_PROBE_REQUEST and _state_writer is not None:
+            try:
+                from titan_hcl.core.probe_dispatcher import (
+                    handle_module_probe_request,
+                )
+                handle_module_probe_request(
+                    msg,
+                    probe_fn=None,
+                    send_queue=send_queue,
+                    module_name=name,
+                    state_writer=_state_writer,
+                )
+            except Exception as _probe_err:  # noqa: BLE001
+                logger.warning(
+                    "[HormonalWorker] MODULE_PROBE_REQUEST handler failed: %s",
+                    _probe_err)
+            continue
 
         # B.2.1 supervision-transfer dispatch (mirrors reflex_worker:130-132).
         try:
@@ -426,6 +497,14 @@ def hormonal_worker_main(
                 logger.warning(
                     "[HormonalWorker] HORMONE_STIMULUS handling failed: %s", e)
             continue
+
+        # NOTE: HORMONE_CONSUME is NOT handled here. EXPRESSION composite
+        # consumption is applied in cognitive_worker against the NNS
+        # HormonalSystem (neural_nervous_system._hormonal) — the instance
+        # published to nns_hormonal_state.bin and read by expression_worker.
+        # This worker owns a SEPARATE hormonal_state.bin instance the
+        # expression urge never reads, so consuming here had no effect
+        # (2026-06-01 correction).
 
         # Other messages currently no-op until per-program follow-up rFPs
         # extend HORMONE_STIMULUS to REFLEX/FOCUS/METABOLISM + 6 outer.

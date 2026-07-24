@@ -50,7 +50,11 @@ from titan_hcl.bus import (
     DivineBus,
     make_msg,
 )
-from titan_hcl.guardian import Guardian
+# Phase 6 / D-SPEC-135 / v1.62.0: Guardian moved to a separate process
+# (scripts/guardian_hcl.py). The kernel holds a thin bus client mirroring
+# Guardian's public surface — see titan_hcl/guardian_hcl_client.py.
+from titan_hcl.guardian_hcl_client import GuardianHCLClient
+from titan_hcl.params import load_titan_params
 
 logger = logging.getLogger(__name__)
 
@@ -81,7 +85,20 @@ logger = logging.getLogger(__name__)
 # publisher attached to bus.publish() routing).
 IN_PROCESS_SUBSCRIBER_NAMES: tuple[str, ...] = (
     "titan_HCL",     # canonical plugin identity + outbound publisher
-    "guardian",      # MODULE_HEARTBEAT, MODULE_READY, SAVE_DONE, etc.
+    # "guardian" KEPT (D-SPEC-151, 2026-06-08) — the plugin's `_guardian_handler_loop`
+    # (titan_hcl/core/plugin.py) consumes the ADMIN QUERY (restart/start/stop/
+    # reload_module) on dst="guardian" via this alias; that is titan_hcl's job
+    # (it owns spawn+restart per D-SPEC-146) and is the ORIGINAL hot-reload /
+    # restart-module design. The fleet-wide MODULE_HEARTBEAT flood was NOT this
+    # alias — it was the Orchestrator separately subscribing "guardian" and never
+    # draining (its monitor_tick drain moved to guardian_hcl at the 2026-05-28
+    # peer-spawn split). Fix = Orchestrator(subscribe_guardian=False) in
+    # scripts/titan_hcl.py (the undrained queue is gone); _guardian_handler_loop
+    # keeps draining its own "guardian" queue at 10 Hz (QUERY handled, heartbeats
+    # discarded — original behavior, no accumulation). Liveness (heartbeat→restart
+    # decisions) is guardian_hcl's OWN client; spawn-side EXECUTION (MODULE_*_REQUEST
+    # incl. reload/adopt) routes to "guardian_hcl_lifecycle" (the Orchestrator alias).
+    "guardian",      # ADMIN QUERY (restart/start/stop/reload_module) → _guardian_handler_loop
     "core",          # core-loop messages
     # "meditation" RETIRED v1.9.5 §X1 D-SPEC-64 (2026-05-16) — pre-§4.D this
     # alias on titan_HCL's connection routed dst="meditation" to the
@@ -154,6 +171,13 @@ TITAN_HCL_BROADCAST_TOPICS: tuple[str, ...] = (
     "AGENCY_STATS",                     # agency_worker → AgencyProxy.update_cached_stats
     "ASSESSMENT_STATS",                 # agency_worker → AssessmentProxy.update_cached_stats
     "AGENCY_READY",                     # agency_worker boot → ExpressionTranslator helpers list
+    # INTROSPECT_REQUEST (2026-07-03, RFP_text_extraction_introspection §7.P-B) —
+    # same dead-letter class as IMPULSE above (BUG-IMPULSE-PIPELINE-DEAD-PHASE-C):
+    # self_learning's §5 should_fire trigger broadcasts INTROSPECT_REQUEST but the
+    # broker dropped it for titan_HCL (not opt-in) → _agency_loop never received it
+    # → the autonomous introspection loop never grounded. Opt-in here so the parent
+    # forwards it into the agency subprocess (plugin._forward_introspect_request).
+    "INTROSPECT_REQUEST",               # self_learning → _agency_loop._forward_introspect_request
     # V4 frontend SSE event bridge — RELOCATED to observatory_worker 2026-05-21
     # (RFP_phase_c_titan_hcl_cleanup Phase A). The parent's "v4_bridge"
     # subscriber + its 7 SSE broadcast types (BIG_PULSE, GREAT_PULSE,
@@ -382,8 +406,6 @@ KERNEL_RPC_EXPOSED_METHODS: frozenset[str] = frozenset({
     "config_loader",
     "params",
     "persistence",
-    "recorder",
-    "recorder.buffer",
     "social",
     # Bus-backed proxies (route via bus's own IPC, not kernel_rpc;
     # listed for getattr resolution from API endpoint code)
@@ -445,7 +467,8 @@ class TitanKernel:
     Kernel boot sequence (commit 2, next — see PLAN §4.1 Commit 2):
         await kernel.boot()
           └─ bus._poll_fn hookup, _guardian_loop task, _heartbeat_loop task,
-             _start_trinity_shm_writer thread, _start_spirit_shm_writer hook
+             _start_spirit_shm_writer hook (trinity/topology Python writers
+             retired — Rust daemons own those slots, config-shm Phase D)
 
     This commit (#1 — kernel skeleton) lands __init__ only. Boot + loops
     arrive in commit 2.
@@ -477,22 +500,18 @@ class TitanKernel:
         # routing unchanged; worker registration in plugin.py provides the
         # subscriber name match.
 
-        # ── StateRegister (real-time state buffer) ──────────────────
-        from titan_hcl.logic.state_register import StateRegister
-        self.state_register = StateRegister()
-        # Phase D (D-SPEC-116): the STATE_SNAPSHOT snapshot-publish loop (and its
-        # spirit_enrichment.micro_tick_interval knob) was retired with
-        # spirit_worker; StateRegister now only maintains the real-time buffer
-        # the kernel reads for TITAN_SELF topology composition.
-        self.state_register.start(self.bus)
+        # ── StateRegister RETIRED — RFP_g18 §7.B / D-SPEC-162 (2026-06-22) ──
+        # The legacy v3/v4-era real-time state buffer (bus-subscribed BODY/MIND/
+        # SPIRIT_STATE → tensor cache) is retired: under rust-L0, trinity STATE is
+        # read from SHM (ShmReaderBank / the 6 component slots) — nothing read its
+        # data (the old "kernel reads for TITAN_SELF topology" comment was STALE;
+        # TITAN_SELF is composed from SHM), and its bus-subscribe was the last
+        # consumer keeping the BODY/MIND/SPIRIT_STATE broadcast alive (unblocks §7.D).
 
         # ── Microkernel v2 Phase A §A.2 — StateRegistry bank (shm) ──
-        # Owns writers/readers for /dev/shm/titan_{titan_id}/*.bin.
-        # Writers are populated by background threads reading from
-        # state_register (this process) and spirit_worker (subprocess).
-        # Feature-gated via [microkernel] flags in titan_params.toml;
-        # all default false so the shm path is byte-identical to the
-        # legacy path until Maker flips a flag.
+        # Owns writers/readers for /dev/shm/titan_{titan_id}/*.bin. Under rust-L0
+        # the Rust trinity daemons are the single-writers of the trinity slots
+        # (G21 / G-RPC-5b); this bank serves the Python-side READERS.
         #
         # titan_id resolution follows the canonical precedence chain
         # (data/titan_identity.json → TITAN_ID env → "T1") via
@@ -506,17 +525,20 @@ class TitanKernel:
             titan_id=self._titan_id, config=self._config,
         )
 
-        # ── Guardian ─────────────────────────────────────────────────
-        # [guardian] toml plumbed 2026-04-16 (dead-wiring audit). Section
-        # reaches Guardian which reads heartbeat_timeout_default /
-        # max_restarts_in_window / restart_window / sustained_uptime_reset
-        # with module constants as fallbacks.
-        self.guardian = Guardian(self.bus, config=self._config.get("guardian", {}))
-        # Microkernel v2 Phase A retrofit (2026-04-27): wire kernel ref into
-        # Guardian so its start() / restart() consult is_shadow_swap_active().
-        # Prevents proxy-driven lazy-starts from resurrecting workers mid-swap
-        # (which would re-acquire DB locks → fail shadow_boot).
-        self.guardian._kernel_ref = self
+        # ── Guardian (Phase 6 / D-SPEC-135 / v1.62.0) ────────────────
+        # Pre-Phase-6: `self.guardian = Guardian(self.bus, config=...)` —
+        # in-process L1 supervisor that constructed workers via mp.Process,
+        # held a kernel back-reference for shadow-swap interlock, drained
+        # worker send queues, and ran monitor_tick on the kernel event loop.
+        # Phase 6: Guardian lives in a SEPARATE PROCESS (scripts/guardian_hcl.py)
+        # spawned by titan-kernel-rs. The kernel holds a thin bus client that
+        # forwards lifecycle mutations (start/stop/restart/reload) to
+        # guardian_hcl via dst="guardian_hcl_lifecycle"/dst="guardian" and
+        # serves status reads from a cache populated by MODULE_*+SUPERVISION_*
+        # events. _kernel_ref no longer applies — cross-process swap interlock
+        # would need a bus-mediated protocol; left as a no-op pending a
+        # follow-on RFP. INV-PROC-2.
+        self.guardian = GuardianHCLClient(self.bus)
         # Shadow-swap completion signaling — endpoints / proxies block on this
         # event during a swap and resume when orchestrator finishes (success
         # or rollback). Initial state: set (no swap in flight = "done").
@@ -635,15 +657,25 @@ class TitanKernel:
         Called from TitanHCL.boot() per PLAN §3 D10 boot-order
         invariants.
         """
-        # ── Wire bus poll function for synchronous proxy requests ───
-        # Guardian drains worker send queues whenever the bus needs to
-        # dispatch a pending proxy QUERY/RESPONSE. Non-blocking.
-        self.bus._poll_fn = self.guardian.drain_send_queues
+        # ── bus poll hook — RETIRED Phase 10K (rFP §3G) ──────────────
+        # Pre-Phase-6: `bus._poll_fn = self.guardian.drain_send_queues`
+        # drained worker→bus queues whenever the bus needed to dispatch a
+        # pending proxy QUERY/RESPONSE. Under Phase 6 worker send queues live
+        # in guardian_hcl process — the kernel has no queues to drain, and
+        # GuardianHCLClient.drain_send_queues became a no-op. The hookup is now
+        # removed entirely: `bus._poll_fn` defaults to None and the bus drain
+        # loop (bus.py:1585 `if self._poll_fn:`) is None-guarded, so dropping it
+        # is a behavior-preserving cleanup.
 
         loop = asyncio.get_event_loop()
 
-        # Guardian health monitor tick (every 1s, offloaded to thread)
-        loop.create_task(self._guardian_loop())
+        # ── L0 SHM publisher loop (Phase 6 — _guardian_loop carved) ──
+        # Phase 6: Guardian.monitor_tick + drain_send_queues moved to
+        # scripts/guardian_hcl.py. Guardian state publisher (G21 single
+        # writer of guardian_state.bin) ALSO moved there. The kernel still
+        # owns soul_state.bin + network_state.bin publication — that lives
+        # in _l0_state_publish_loop now.
+        loop.create_task(self._l0_state_publish_loop())
 
         # Kernel heartbeat publisher (every 10s)
         loop.create_task(self._heartbeat_loop())
@@ -652,26 +684,15 @@ class TitanKernel:
         # [microkernel] memory_hygiene_interval_s — set to 0 to disable).
         loop.create_task(self._memory_hygiene_loop())
 
-        # Microkernel v2 Phase A §A.2 — Trinity shm writer (daemon thread).
-        # Phase C C-S7 Gap 4: under l0_rust_enabled=true, titan-unified-spirit-rs
-        # owns trinity_state.bin. Skip the Python writer to avoid SeqLock
-        # double-writer race per PLAN_microkernel_phase_c_s7_activation_prep.md §2.
-        if self._config.get("microkernel", {}).get("l0_rust_enabled", False):
-            logger.info(
-                "[TitanKernel] trinity_shm_writer skipped — "
-                "Rust unified-spirit-rs owns trinity_state.bin (l0_rust_enabled=true)")
-        else:
-            self._start_trinity_shm_writer()
-
-        # Phase A.S8 — Topology shm writer (30D standalone slot, daemon thread).
-        # Phase C C-S7 Gap 5: under l0_rust_enabled=true, Rust outer-spirit-rs
-        # (or unified-spirit-rs) owns topology_30d.bin. Skip Python writer.
-        if self._config.get("microkernel", {}).get("l0_rust_enabled", False):
-            logger.info(
-                "[TitanKernel] topology_shm_writer skipped — "
-                "Rust trinity-rs owns topology_30d.bin (l0_rust_enabled=true)")
-        else:
-            self._start_topology_shm_writer()
+        # Microkernel v2 Phase A §A.2 — Trinity + topology shm writers.
+        # Phase C/D: l0_rust is permanently true → titan-unified-spirit-rs owns
+        # trinity_state.bin and Rust trinity-rs owns topology_30d.bin (G21
+        # single-writer). The legacy Python writers (_start_trinity_shm_writer /
+        # _start_topology_shm_writer) only ever ran on the dead l0_rust=false
+        # path and were retired here (config-shm Phase D).
+        logger.info(
+            "[TitanKernel] trinity_shm_writer + topology_shm_writer skipped — "
+            "Rust spirit/trinity daemons own trinity_state.bin + topology_30d.bin")
 
         # Microkernel v2 Phase A §A.7 — spirit-fast writer hook (no-op placeholder).
         # Actual 70.47 Hz writes happen inside spirit_worker subprocess (D7).
@@ -740,16 +761,19 @@ class TitanKernel:
         logger.info("[TitanKernel] Async boot complete — L0 loops running")
 
     def start_modules(self) -> None:
-        """Start Guardian-supervised autostart modules.
+        """No-op under Phase 6 (D-SPEC-135).
 
-        Called by TitanHCL.boot() AFTER _register_modules so that every
-        ModuleSpec is known to Guardian before any child processes launch.
+        Pre-Phase-6: this called `guardian.start_all()` which spawned every
+        autostart=True ModuleSpec via mp.Process inside the kernel process.
+        Phase 6 moves the catalog + start_all() to guardian_hcl process —
+        that process autostarts modules itself at its own boot (scripts/
+        guardian_hcl.py:run). Plugin.boot() still calls start_modules()
+        for surface compatibility; we keep it as a no-op so the boot
+        sequence comment in plugin.py stays load-bearing.
         """
-        self.guardian.start_all()
         logger.info(
-            "[TitanKernel] Modules started: %s",
-            list(self.guardian._modules.keys()),
-        )
+            "[TitanKernel] start_modules() is a no-op under Phase 6 — "
+            "guardian_hcl owns autostart.")
 
     async def shutdown(self, reason: str = "shutdown") -> None:
         """Graceful L0 stop — signal shm writer threads, stop disk health,
@@ -787,6 +811,15 @@ class TitanKernel:
             self.disk_health.stop()
         except Exception as e:
             logger.warning("[TitanKernel] disk_health.stop error: %s", e)
+        # RFP_supervision_lifecycle §7.D — graceful drain. stop_all() runs each
+        # module's save_first stop (WORKER_SHUTDOWN_GRACE_S per SPEC §18.4); it
+        # returns the stopped count. NOTE: clean-shutdown CONFIRMATION for the
+        # restart gate is NOT a marker written here — the systemd-supervised
+        # process is the RUST kernel (titan-kernel-rs), so this Python path is not
+        # the SIGTERM handler. The canonical clean-vs-forced signal is systemd's
+        # exit Result/ExecMainStatus per SPEC §11.B (0/143=clean, 137=SIGKILL),
+        # which the manage script checks post-stop (titan_common.sh
+        # _verify_graceful_shutdown). See RFP §7.D.
         try:
             self.guardian.stop_all(reason=reason)
         except Exception as e:
@@ -796,75 +829,47 @@ class TitanKernel:
     # Private L0 loops (event-loop tasks)
     # ------------------------------------------------------------------
 
-    async def _guardian_loop(self) -> None:
-        """Periodically call Guardian monitor tick + drain worker send queues.
+    async def _l0_state_publish_loop(self) -> None:
+        """Publish kernel-owned L0 SHM state slots at 1 Hz.
 
-        CRITICAL: Guardian work is inherently blocking (subprocess joins,
-        queue cleanup, SAVE_NOW waits up to 30s, SIGTERM waits up to 15s).
-        If these ran directly on the asyncio event loop, any worker-cleanup
-        pathology would freeze uvicorn, the bus dispatcher, and every other
-        coroutine — exactly the cascade observed 2026-04-14 on T1 when a
-        Guardian cleanup deadlocked for 31+ minutes. We therefore offload
-        monitor_tick to a worker thread so the event loop remains responsive
-        no matter what Guardian is doing. drain_send_queues is fast and
-        stays on-loop for lowest latency.
+        Phase 6 (D-SPEC-135, v1.62.0): the legacy _guardian_loop was carved.
+        Guardian.monitor_tick + drain_send_queues + guardian_state.bin
+        publication moved to scripts/guardian_hcl.py. The kernel still owns
+        soul_state.bin + network_state.bin (parent-process secrets and RPC
+        state) — those publish here on the same 1 Hz cadence.
+
+        G21 single-writer is preserved: only this loop writes soul_state.bin
+        + network_state.bin; only guardian_hcl writes guardian_state.bin.
         """
-        # Phase A.4 (D-SPEC-70 v1.10.0) — kernel publishes soul_state.bin
-        # and guardian_state.bin SHM slots so api_subprocess reads canonical
-        # SHM per Preamble G18 (replaces soul.state / guardian.status
-        # bus-cache lookups). Both are titan_HCL-owned (parent process)
-        # per SPEC §1 glossary. G21 single-writer enforced here — only
-        # the kernel monitor_tick path writes these slots.
         soul_pub = None
-        guardian_pub = None
         network_pub = None
         try:
-            from titan_hcl.logic.soul_state_publisher import (
-                SoulStatePublisher,
-            )
-            from titan_hcl.logic.guardian_state_publisher import (
-                GuardianStatePublisher,
-            )
-            from titan_hcl.logic.network_state_publisher import (
-                NetworkStatePublisher,
-            )
-            from titan_hcl.core.state_registry import (
-                resolve_titan_id as _resolve_tid_a4_k,
-            )
+            from titan_hcl.logic.soul_state_publisher import SoulStatePublisher
+            from titan_hcl.logic.network_state_publisher import NetworkStatePublisher
+            from titan_hcl.core.state_registry import resolve_titan_id as _resolve_tid_a4_k
             _a4_tid_k = _resolve_tid_a4_k()
             soul_pub = SoulStatePublisher(titan_id=_a4_tid_k)
-            guardian_pub = GuardianStatePublisher(titan_id=_a4_tid_k)
             network_pub = NetworkStatePublisher(titan_id=_a4_tid_k)
             soul_pub.publish(self.soul)  # cold-boot first publish
-            guardian_pub.publish(self.guardian)
             network_pub.publish(self.network)
             logger.info(
-                "[TitanKernel] Phase A.4 publishers attached: "
-                "soul_state + guardian_state + network_state "
-                "(G21 single-writer; "
-                "rFP_phase_c_state_read_unification_l0_l1_canonical)")
+                "[TitanKernel] Phase 6 L0 SHM publishers attached: "
+                "soul_state + network_state (G21 single-writer). "
+                "guardian_state.bin owned by guardian_hcl process.")
         except Exception as _err:
             logger.warning(
-                "[TitanKernel] Phase A.4 publisher init failed: %s — "
+                "[TitanKernel] L0 SHM publisher init failed: %s — "
                 "api_subprocess will read cold-boot stubs from those slots",
                 _err)
 
         while True:
             try:
-                await asyncio.to_thread(self.guardian.monitor_tick)
-                routed = self.guardian.drain_send_queues()
-                if routed > 0:
-                    logger.debug("[TitanKernel] Routed %d messages from workers", routed)
-                # Phase A.4 — publish parent-process state slots each tick
-                # (1Hz cadence matches existing kernel snapshot rate).
                 if soul_pub is not None:
                     soul_pub.publish(self.soul)
-                if guardian_pub is not None:
-                    guardian_pub.publish(self.guardian)
                 if network_pub is not None:
                     network_pub.publish(self.network)
             except Exception as e:
-                logger.error("[TitanKernel] Guardian tick error: %s", e)
+                logger.error("[TitanKernel] L0 state publish error: %s", e)
             await asyncio.sleep(1.0)
 
     async def _heartbeat_loop(self) -> None:
@@ -1137,158 +1142,6 @@ class TitanKernel:
     # Shm writer threads (Microkernel v2 §A.2 + §A.7)
     # ------------------------------------------------------------------
 
-    def _start_trinity_shm_writer(self) -> None:
-        """Microkernel v2 Phase A §A.2 — Trinity shm writer (daemon thread).
-
-        Reads state_register's 130D felt + 30D topology + 2D journey at
-        ~Schumann/9 cadence (body publish rate), assembles the 162D
-        TITAN_SELF vector, and writes it to
-        /dev/shm/titan_{id}/trinity_state.bin via StateRegistryWriter
-        (SeqLock + persistent mmap).
-
-        Content-hash-gated: shm seq only bumps when the assembled vector
-        actually changes. Under healthy operation, this tracks the natural
-        Schumann-derived body/mind publish cadence without needing fixed
-        timers.
-
-        Fallback behavior: if TRINITY_STATE feature flag is false, the
-        loop still runs (and burns ~nothing) but makes no shm writes —
-        readers will fall back to legacy state_register path.
-
-        Lifted verbatim from v5_core.py:1705-1797 per PLAN §4.1 Commit 2;
-        only rename: self._registry_bank → self.registry_bank (public
-        attribute in kernel).
-        """
-        import numpy as _np
-
-        from titan_hcl.core.state_registry import TRINITY_STATE
-
-        # Poll slightly faster than body.publish_interval (1.15s = Schumann/9)
-        # so we catch each update promptly. Content-hash gates prevents
-        # spurious writes when state hasn't changed.
-        poll_interval_s = 0.5
-        stop_evt = self._shm_writer_stop_evt
-        if stop_evt is None:
-            stop_evt = threading.Event()
-            self._shm_writer_stop_evt = stop_evt
-
-        def _writer_loop() -> None:
-            last_hash: Optional[bytes] = None
-            consecutive_errors = 0
-            # Wait a beat so state_register has its first bus tick absorbed.
-            stop_evt.wait(2.0)
-            while not stop_evt.is_set():
-                try:
-                    if not self.registry_bank.is_enabled(TRINITY_STATE):
-                        # Flag off — sleep and check again. Cheap no-op.
-                        stop_evt.wait(poll_interval_s)
-                        continue
-
-                    # Assemble 162D = 130D felt + 30D topology + 2D journey.
-                    felt_130 = self.state_register.get_full_130dt()
-                    topo_30 = self.state_register.get_full_30d_topology()
-                    snapshot = self.state_register.snapshot()
-                    consciousness = snapshot.get("consciousness", {}) or {}
-                    journey_2 = [
-                        float(consciousness.get("curvature", 0.0)),
-                        float(consciousness.get("density", 0.0)),
-                    ]
-                    # Ensure exact-length lists (get_full_* guarantees this).
-                    values = (list(felt_130)[:130]
-                              + list(topo_30)[:30]
-                              + journey_2[:2])
-                    if len(values) != 162:
-                        # Defensive — should never happen given get_full_* contracts.
-                        consecutive_errors += 1
-                        if consecutive_errors == 1 or consecutive_errors % 10 == 0:
-                            logger.warning(
-                                "[TrinityShmWrite] assembled length %d != 162; skipping",
-                                len(values))
-                        stop_evt.wait(poll_interval_s)
-                        continue
-
-                    arr = _np.asarray(values, dtype=_np.float32)
-                    payload_bytes = arr.tobytes(order="C")
-                    h = hashlib.blake2b(payload_bytes, digest_size=16).digest()
-                    if h != last_hash:
-                        self.registry_bank.writer(TRINITY_STATE).write(arr)
-                        last_hash = h
-                    consecutive_errors = 0
-                except Exception as e:
-                    consecutive_errors += 1
-                    if consecutive_errors == 1 or consecutive_errors % 20 == 0:
-                        logger.warning(
-                            "[TrinityShmWrite] iteration failed (#%d): %s",
-                            consecutive_errors, e, exc_info=True)
-                stop_evt.wait(poll_interval_s)
-
-        t = threading.Thread(
-            target=_writer_loop,
-            daemon=True,
-            name="trinity-shm-writer",
-        )
-        t.start()
-        logger.info(
-            "[TitanKernel] Trinity shm writer thread started "
-            "(poll=%.2fs, gate=microkernel.shm_trinity_enabled)",
-            poll_interval_s,
-        )
-
-    def _start_topology_shm_writer(self) -> None:
-        """Phase A.S8 — Topology shm writer (daemon thread).
-
-        Reads state_register.get_full_30d_topology() at 0.5s poll and writes
-        the 30D topology slice to /dev/shm/titan_{id}/topology_30d.bin via
-        TOPOLOGY_30D RegistrySpec. Content-hash gated — no write when unchanged.
-
-        Mirror of _start_trinity_shm_writer for the standalone topology slot.
-        Always-enabled (no feature flag — outer workers never need flag-off path
-        for this slot; it only provides a fast SHM-readable snapshot for Rust C-S*
-        and any future external reader).
-        """
-        import numpy as _np
-        from titan_hcl.core.state_registry import TOPOLOGY_30D
-
-        poll_interval_s = 0.5
-        stop_evt = self._shm_writer_stop_evt
-        if stop_evt is None:
-            stop_evt = threading.Event()
-            self._shm_writer_stop_evt = stop_evt
-
-        def _writer_loop() -> None:
-            import hashlib as _hashlib
-            last_hash = None
-            consecutive_errors = 0
-            stop_evt.wait(2.0)
-            while not stop_evt.is_set():
-                try:
-                    topo_30 = self.state_register.get_full_30d_topology()
-                    arr = _np.asarray(list(topo_30)[:30], dtype=_np.float32)
-                    if arr.shape != (30,):
-                        stop_evt.wait(poll_interval_s)
-                        continue
-                    payload_bytes = arr.tobytes(order="C")
-                    h = _hashlib.blake2b(payload_bytes, digest_size=16).digest()
-                    if h != last_hash:
-                        self.registry_bank.writer(TOPOLOGY_30D).write(arr)
-                        last_hash = h
-                    consecutive_errors = 0
-                except Exception as e:
-                    consecutive_errors += 1
-                    if consecutive_errors == 1 or consecutive_errors % 20 == 0:
-                        logger.warning(
-                            "[TopologyShmWrite] iteration failed (#%d): %s",
-                            consecutive_errors, e)
-                stop_evt.wait(poll_interval_s)
-
-        t = threading.Thread(
-            target=_writer_loop,
-            daemon=True,
-            name="topology-shm-writer",
-        )
-        t.start()
-        logger.info("[TitanKernel] Topology shm writer thread started (poll=0.5s)")
-
     def _start_spirit_shm_writer(self) -> None:
         """Microkernel v2 Phase A §A.7 — spirit-fast shm writer hook (S3b).
 
@@ -1309,24 +1162,14 @@ class TitanKernel:
         Emits a single INFO log on boot noting the flag state for the
         current kernel process.
         """
-        flag = (
-            self._config.get("microkernel", {}).get("shm_spirit_fast_enabled", False)
+        # Phase C/D: l0_rust permanently true → spirit_worker is a SHIM and
+        # Rust titan-inner-spirit-rs owns inner_spirit_45d.bin. The legacy
+        # spirit_worker-owned branch was retired (config-shm Phase D).
+        logger.info(
+            "[TitanKernel] Spirit-fast shm writer: SHIM mode "
+            "(spirit_worker no-ops; Rust titan-inner-spirit-rs owns "
+            "inner_spirit_45d.bin) — l0_rust_enabled=true"
         )
-        l0_rust = (
-            self._config.get("microkernel", {}).get("l0_rust_enabled", False)
-        )
-        if l0_rust:
-            logger.info(
-                "[TitanKernel] Spirit-fast shm writer: SHIM mode "
-                "(spirit_worker no-ops; Rust titan-inner-spirit-rs owns "
-                "inner_spirit_45d.bin) — l0_rust_enabled=true"
-            )
-        else:
-            logger.info(
-                "[TitanKernel] Spirit-fast shm writer: owned by spirit_worker "
-                "(config microkernel.shm_spirit_fast_enabled=%s)",
-                flag,
-            )
 
     def _write_identity_shm(self) -> None:
         """Microkernel v2 Phase A §A.2 part 2 (S4) — immutable identity shm.
@@ -1863,7 +1706,7 @@ class TitanKernel:
         change-edge (e.g. metabolism tier re-evaluation).
 
         Uses the SYNC solana.rpc.api.Client (same pattern as
-        spirit_loop._maybe_anchor_trinity:L988) — NOT the async
+        logic.trinity_anchor.maybe_anchor_trinity) — NOT the async
         HybridNetworkClient — because event loops can't be safely shared
         across threads. The async client gets bound to whichever loop
         first calls it; running it from a freshly-spawned thread loop
@@ -2100,8 +1943,9 @@ class TitanKernel:
         """Read-only view of the loaded config.
 
         Plugin + upper-layer read access. Kernel owns the canonical dict;
-        mutation is discouraged. For hot-reload flows (CONFIG_RELOAD bus
-        message), mutation happens via dedicated reload paths, not here.
+        mutation is discouraged. Hot config changes flow via SHM now (the
+        kernel config daemon re-seeds per-section slots on a config edit;
+        workers re-apply on heartbeat) — see RFP_config_as_shm_state.
         """
         return self._config
 
@@ -2457,25 +2301,22 @@ class TitanKernel:
         Refuses if microkernel.shadow_swap_enabled=false OR if another
         swap is currently active.
         """
-        # Phase C C-S7 Gap 8: shadow swap is unsupported under l0_rust=true.
-        # Rust kernel-rs has no BUS_HANDOFF / shadow_swap_orchestrate /
-        # hibernate symbols yet; B.1 + B.2.1 protocol cannot complete.
-        # Per PLAN_microkernel_phase_c_s7_activation_prep.md §2 Gap 8 —
-        # block here, defer Rust BUS_HANDOFF implementation to C-S8 / Phase D.
-        # Operators can still upgrade via systemd restart in l0_rust mode.
-        if self._config.get("microkernel", {}).get("l0_rust_enabled", False):
-            logger.warning(
-                "[TitanKernel] shadow_swap_orchestrate refused — "
-                "l0_rust_enabled=true (Rust kernel has no BUS_HANDOFF "
-                "yet; use systemd restart instead). Per Phase C C-S7 "
-                "PLAN §2 Gap 8.")
-            return {
-                "outcome": "error",
-                "failure_reason": "l0_rust_enabled_shadow_swap_unsupported",
-                "phase": "preflight",
-                "event_id": "",
-                "elapsed_seconds": 0.0,
-            }
+        # Phase C/D: l0_rust is permanently true, and Rust kernel-rs has no
+        # BUS_HANDOFF / shadow_swap_orchestrate / hibernate symbols yet, so the
+        # B.1 + B.2.1 shadow-swap protocol cannot complete — this UNCONDITIONALLY
+        # refuses. Operators upgrade via systemd restart. The protocol body below
+        # is PRESERVED (currently unreachable) for the future Rust BUS_HANDOFF
+        # work that will re-enable it (config-shm Phase D — Maker call 2026-06-18).
+        logger.warning(
+            "[TitanKernel] shadow_swap_orchestrate refused — Rust kernel has no "
+            "BUS_HANDOFF yet; use systemd restart instead.")
+        return {
+            "outcome": "error",
+            "failure_reason": "l0_rust_enabled_shadow_swap_unsupported",
+            "phase": "preflight",
+            "event_id": "",
+            "elapsed_seconds": 0.0,
+        }
 
         # Flag check — refuse if shadow_swap_enabled is false (default)
         flag = (self._config.get("microkernel", {})
@@ -2608,8 +2449,7 @@ class TitanKernel:
     @staticmethod
     def _load_full_config() -> dict:
         """Load the full merged Titan config (config.toml + ~/.titan/secrets.toml)."""
-        from titan_hcl.config_loader import load_titan_config
-        return load_titan_config()
+        return load_titan_params()
 
     def _resolve_wallet(self, wallet_path: str) -> Optional[str]:
         """Resolve wallet keypair (lifted from TitanCore._resolve_wallet).

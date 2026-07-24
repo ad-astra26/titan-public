@@ -278,6 +278,14 @@ _T = (
      None, "commands.compose_reply", (), ("social_worker",), False, "/v4/compose-reply"),
     ("/v6/social/community-engagement-stats", "GET", "get_v4_community_engagement_stats", "social", "readout",
      None, None, (), ("social_worker",), True, "/v4/community-engagement-stats"),
+    # ── events-teacher (social-perception readouts; rFP Observatory §5.2) ──
+    # T1-canonical events_teacher.db; rpc=True because T2/T3 proxy to T1.
+    ("/v6/events-teacher/feed", "GET", "get_v6_events_teacher_feed", "events-teacher", "readout",
+     None, None, (), ("language_worker",), True, None),
+    ("/v6/events-teacher/followers", "GET", "get_v6_events_teacher_followers", "events-teacher", "readout",
+     None, None, (), ("language_worker",), True, None),
+    ("/v6/events-teacher/impact", "GET", "get_v6_events_teacher_impact", "events-teacher", "readout",
+     None, None, (), ("language_worker",), True, None),
     ("/v6/social/kin-signature", "GET", "get_kin_signature", "social", "readout",
      None, None, (), ("social_worker",), True, "/v4/kin-signature"),
     ("/v6/social/kin-exchange", "POST", "kin_exchange", "social", "mutation",
@@ -308,6 +316,8 @@ _T = (
      None, None, (), ("backup_worker",), True, "/v4/backup/manifest"),
     ("/v6/backup/trigger", "POST", "post_v4_backup_trigger", "backup", "mutation",
      None, "commands.backup_trigger", (), ("backup_worker",), False, "/v4/backup/trigger"),
+    ("/v6/admin/backup/clear-halt", "POST", "post_v6_backup_clear_halt", "backup", "mutation",
+     None, None, (), ("backup_worker",), False, "/v4/admin/backup/clear-halt"),
 
     # ── timechain ────────────────────────────────────────────────────────
     ("/v6/timechain/status", "GET", "get_v4_timechain_status", "timechain", "readout",
@@ -340,8 +350,6 @@ _T = (
      None, None, (), ("timechain_worker",), True, "/v4/timechain/backup-status"),
     ("/v6/timechain/verify-memories", "GET", "get_v4_timechain_verify_memories", "timechain", "readout",
      None, None, (), ("timechain_worker",), True, "/v4/timechain/verify-memories"),
-    ("/v6/timechain/backup-now", "POST", "post_v4_timechain_backup_now", "timechain", "mutation",
-     None, "commands.timechain_backup_now", (), ("timechain_worker",), False, "/v4/timechain/backup-now"),
     ("/v6/timechain/developmental-timeline", "GET", "get_v4_developmental_timeline", "timechain", "readout",
      None, None, (), ("timechain_worker",), True, "/v4/developmental-timeline"),
 
@@ -390,8 +398,8 @@ _T = (
      None, "commands.reload", (), ("kernel",), False, "/v4/reload"),
     ("/v6/admin/reload-api", "POST", "post_v4_reload_api", "admin", "admin",
      None, "commands.reload_api", (), ("kernel",), False, "/v4/reload-api"),
-    ("/v6/admin/reload-config", "POST", "post_v4_reload_config", "admin", "admin",
-     None, "commands.reload_config", (), ("kernel",), False, "/v4/reload-config"),
+    # /v6/admin/reload-config RETIRED — RFP_config_as_shm_state §7.C/C.1 (2026-06-18):
+    # config is SHM-state, the kernel daemon hot-reseeds slots on a config edit (no endpoint).
     ("/v6/admin/restart-module/{name}", "POST", "post_v4_restart_module", "admin", "admin",
      None, "commands.restart_module", (), ("guardian",), False, "/v4/admin/restart-module/{name}"),
     ("/v6/admin/reload-module/{name}", "POST", "post_v4_reload_module", "admin", "admin",
@@ -416,6 +424,136 @@ _T = (
      None, "commands.maker_proposal_decline", (), ("maker_worker",), False, "/v4/maker/proposals/{proposal_id}/decline"),
     ("/v6/maker/dialogue-history", "GET", "get_maker_dialogue_history", "maker", "readout",
      None, None, (), ("maker_worker",), True, "/v4/maker/dialogue-history"),
+
+    # ── synthesis — Phase 4 §P4.I (D-SPEC-128 forthcoming) ───────────────
+    # Engram-spine readouts (§7.G: concepts→engrams, no-shim). Source =
+    # data/spine_snapshot.json (synthesis_worker exports each 60s tick).
+    # Producer = synthesis_worker. No legacy /v4 path replaced (new in P4).
+    ("/v6/synthesis/engrams", "GET", "get_v6_synthesis_engrams", "synthesis", "readout",
+     None, None, (), ("synthesis_worker",), False, None),
+    ("/v6/synthesis/engrams/heatmap", "GET", "get_v6_synthesis_engrams_heatmap",
+     "synthesis", "readout", None, None, (), ("synthesis_worker",), False, None),
+    ("/v6/synthesis/engrams/{engram_id}", "GET", "get_v6_synthesis_engram",
+     "synthesis", "readout", None, None, (), ("synthesis_worker",), False, None),
+
+    # ── synthesis — Phase 5 §P5.I (D-SPEC-PHASE5 forthcoming) ────────────
+    # Hypothesis-fork lifecycle readouts. Source = data/forks_snapshot.json
+    # (synthesis_worker sole writer per INV-Syn-8). No legacy /v4 path.
+    # /v6/synthesis/forks/tombstones MUST be declared BEFORE the {fork_id}
+    # route so FastAPI's path matcher catches "tombstones" before the
+    # generic parameter route.
+    ("/v6/synthesis/forks", "GET", "get_v6_synthesis_forks", "synthesis",
+     "readout", None, None, (), ("synthesis_worker",), False, None),
+    ("/v6/synthesis/forks/summary", "GET", "get_v6_synthesis_fork_summary",
+     "synthesis", "readout", None, None, (), ("synthesis_worker",), False, None),
+    ("/v6/synthesis/forks/tombstones", "GET",
+     "get_v6_synthesis_fork_tombstones", "synthesis", "readout", None, None,
+     (), ("synthesis_worker",), False, None),
+    ("/v6/synthesis/forks/{fork_id}", "GET", "get_v6_synthesis_fork",
+     "synthesis", "readout", None, None, (), ("synthesis_worker",), False, None),
+
+    # ── synthesis — Phase 5 §P5.A-G fork-lifecycle write surface ─────────
+    # Fire-and-forget POST → SYNTHESIS_FORK_COMMAND bus event → synthesis_worker
+    # handles + eager-exports forks_snapshot.json. Order: sweep + each {fork_id}
+    # sub-route declared BEFORE the bare {fork_id} POST so static prefixes win
+    # FastAPI's path matching.
+    ("/v6/synthesis/forks", "POST", "post_v6_synthesis_forks", "synthesis",
+     "write", None, None, (), ("synthesis_worker",), False, None),
+    ("/v6/synthesis/forks/sweep", "POST", "post_v6_synthesis_fork_sweep",
+     "synthesis", "write", None, None, (), ("synthesis_worker",), False, None),
+    ("/v6/synthesis/forks/{fork_id}/record-exploration-tx", "POST",
+     "post_v6_synthesis_fork_record_exploration", "synthesis", "write",
+     None, None, (), ("synthesis_worker",), False, None),
+    ("/v6/synthesis/forks/{fork_id}/graduate-manual", "POST",
+     "post_v6_synthesis_fork_graduate_manual", "synthesis", "write",
+     None, None, (), ("synthesis_worker",), False, None),
+    ("/v6/synthesis/forks/{fork_id}/abandon", "POST",
+     "post_v6_synthesis_fork_abandon", "synthesis", "write",
+     None, None, (), ("synthesis_worker",), False, None),
+
+    # ── synthesis — Phase 6 §P6.K oracle + proof readout ─────────────────
+    # All 5 routes read data/oracles_snapshot.json (exported every 60s by
+    # synthesis_worker via OracleSnapshotExporter); soft-fail to empty
+    # payload + snapshot status when the file is missing/stale/corrupt.
+    ("/v6/synthesis/oracles/router", "GET",
+     "get_v6_synthesis_oracles_router", "synthesis", "readout",
+     None, None, (), ("synthesis_worker",), False, None),
+    ("/v6/synthesis/oracles/recent", "GET",
+     "get_v6_synthesis_oracles_recent", "synthesis", "readout",
+     None, None, (), ("synthesis_worker",), False, None),
+    ("/v6/synthesis/oracles/coverage", "GET",
+     "get_v6_synthesis_oracles_coverage", "synthesis", "readout",
+     None, None, (), ("synthesis_worker",), False, None),
+    ("/v6/synthesis/oracles/budget", "GET",
+     "get_v6_synthesis_oracles_budget", "synthesis", "readout",
+     None, None, (), ("synthesis_worker",), False, None),
+    ("/v6/synthesis/proofs/recent", "GET",
+     "get_v6_synthesis_proofs_recent", "synthesis", "readout",
+     None, None, (), ("synthesis_worker",), False, None),
+    # Phase 7 (D-SPEC-PHASE7, 2026-05-27): ACT-R working-memory buffer
+    # surface. Reads buffers_snapshot.json (written atomically by
+    # synthesis_worker via ActrBufferStore — sole writer per INV-Syn-16).
+    # Soft-fail to empty payload + snapshot status on missing/stale/corrupt.
+    ("/v6/synthesis/buffers/list_chats", "GET",
+     "get_v6_synthesis_buffers_list_chats", "synthesis", "readout",
+     None, None, (), ("synthesis_worker",), False, None),
+    ("/v6/synthesis/buffers/read", "GET",
+     "get_v6_synthesis_buffers_read", "synthesis", "readout",
+     None, None, (), ("synthesis_worker",), False, None),
+    ("/v6/synthesis/buffers/recent_writes", "GET",
+     "get_v6_synthesis_buffers_recent_writes", "synthesis", "readout",
+     None, None, (), ("synthesis_worker",), False, None),
+    ("/v6/synthesis/buffers/snapshot", "GET",
+     "get_v6_synthesis_buffers_snapshot", "synthesis", "readout",
+     None, None, (), ("synthesis_worker",), False, None),
+    # Phase 8 (D-SPEC-PHASE8, 2026-05-27): procedural skill miner readout.
+    # Reads skills_snapshot.json (written atomically by synthesis_worker
+    # via ProceduralSkillStore — sole writer per INV-Syn-19). Coverage
+    # route derives §A.6 readout from the chain index (read-only sqlite).
+    ("/v6/synthesis/skills", "GET",
+     "get_v6_synthesis_skills_list", "synthesis", "readout",
+     None, None, (), ("synthesis_worker",), False, None),
+    ("/v6/synthesis/skills/detail", "GET",
+     "get_v6_synthesis_skills_detail", "synthesis", "readout",
+     None, None, (), ("synthesis_worker",), False, None),
+    ("/v6/synthesis/skills/recent", "GET",
+     "get_v6_synthesis_skills_recent", "synthesis", "readout",
+     None, None, (), ("synthesis_worker",), False, None),
+    ("/v6/synthesis/skills/coverage", "GET",
+     "get_v6_synthesis_skills_coverage", "synthesis", "readout",
+     None, None, (), ("synthesis_worker",), False, None),
+    # RFP_synthesis_self_learning_meta_reasoning v1.1 — the graphed outer
+    # chain-of-thought (SELF → LEARNING → REASONING). Reads reasoning_snapshot.json.
+    ("/v6/synthesis/reasoning", "GET",
+     "get_v6_synthesis_reasoning", "synthesis", "readout",
+     None, None, (), ("synthesis_worker",), False, None),
+    # Phase 10 (D-SPEC-PHASE10) — observatory + metrics. Read-only over
+    # data/synthesis_metrics_snapshot.json (INV-Syn-25, observation-only).
+    ("/v6/synthesis/metrics", "GET",
+     "get_v6_synthesis_metrics", "synthesis", "readout",
+     None, None, (), ("synthesis_worker",), False, None),
+    ("/v6/synthesis/metrics/sovereignty", "GET",
+     "get_v6_synthesis_metrics_sovereignty", "synthesis", "readout",
+     None, None, (), ("synthesis_worker",), False, None),
+    ("/v6/synthesis/metrics/groundedness", "GET",
+     "get_v6_synthesis_metrics_groundedness", "synthesis", "readout",
+     None, None, (), ("synthesis_worker",), False, None),
+    ("/v6/synthesis/metrics/retrieval", "GET",
+     "get_v6_synthesis_metrics_retrieval", "synthesis", "readout",
+     None, None, (), ("synthesis_worker",), False, None),
+    ("/v6/synthesis/metrics/chain-growth", "GET",
+     "get_v6_synthesis_metrics_chain_growth", "synthesis", "readout",
+     None, None, (), ("synthesis_worker",), False, None),
+    # Phase 9 INV-Syn-24 — explicit Tier-2 user-feedback producer. POST →
+    # publishes USER_FEEDBACK_SIGNAL; synthesis_worker applies the override.
+    ("/v6/synthesis/feedback", "POST",
+     "post_v6_synthesis_feedback", "synthesis", "write",
+     None, None, (), ("synthesis_worker",), False, None),
+    # §7.B (B.3) — per-turn user/Maker rating (non-verifiable lane). Publishes
+    # SELF_LEARN_REWARD (source: maker|user) + a MakerAssessment bond for the Maker.
+    ("/v6/synthesis/turn_feedback", "POST",
+     "post_v6_synthesis_turn_feedback", "synthesis", "write",
+     None, None, (), ("synthesis_worker",), False, None),
 )
 
 
@@ -438,6 +576,34 @@ def _wire() -> None:
 
 
 _wire()
+
+
+# Phase 11 §11.I.5 / D-SPEC-141 (Chunk 11J) — register the two new
+# readouts in the manifest so /v6/manifest's drift check stays clean.
+# The shm_slots/producers columns make the lineage explicit:
+#   /v6/readiness reads titan_hcl_state.bin (orchestrator/titan_hcl) +
+#     module_<name>_state.bin × N (each worker is the G21 writer of its
+#     own slot per §11.I.5).
+#   /v6/errors reads module_<name>_state.bin × N (same writers) — and
+#     forward-compats `errors_state.bin` (observatory_worker) once that
+#     writer ships.
+_m.register(RouteSpec(
+    path="/v6/readiness", method="GET", group="phase11", kind="readout",
+    summary="Phase 11 fleet readiness snapshot — titan_hcl_state.bin + every "
+            "module_<name>_state.bin per §11.I.5.",
+    accessor=None, command=None,
+    shm_slots=("titan_hcl_state.bin", "module_<name>_state.bin"),
+    producers=("titan_hcl", "<each_worker>"), rpc=False, replaces=(),
+))
+_m.register(RouteSpec(
+    path="/v6/errors", method="GET", group="phase11", kind="readout",
+    summary="Phase 11 ModuleError envelope readout — per-module last_error "
+            "from SHM slots + forward-compat errors_state.bin history.",
+    accessor=None, command=None,
+    shm_slots=("module_<name>_state.bin", "errors_state.bin"),
+    producers=("<each_worker>", "observatory_worker"),
+    rpc=False, replaces=(),
+))
 
 
 # ── /v6/manifest — the route→accessor→slot→producer source-of-truth ──────────
@@ -501,3 +667,237 @@ def _slot_age_seconds(shm, slot: str) -> float | None:
     except Exception:
         pass
     return None
+
+
+# ── /v6/readiness — Phase 11 §11.I.5 / D-SPEC-141 (Chunk 11J) ────────────────
+
+
+@router.get("/v6/readiness")
+async def get_v6_readiness(request: Request) -> JSONResponse:
+    """Phase 11 §11.I.5 — fleet readiness snapshot.
+
+    Reads:
+      * `titan_hcl_state.bin` (orchestrator-owned, G21 single-writer)
+        for fleet_ready / fleet_optional_ready / boot_phase / counts /
+        timestamps.
+      * Every per-module `module_<name>_state.bin` slot via
+        `ModuleStateReaderBank` — returns state, last_heartbeat,
+        last_probe_result, last_error per module.
+
+    No bus call, no orchestrator round-trip: all SHM reads, sub-ms
+    latency, safe to poll at 1Hz from the Observatory.
+    """
+    from titan_hcl.core.module_state import ModuleStateReaderBank
+    from titan_hcl.core.state_registry import resolve_shm_root, resolve_titan_id
+    from titan_hcl.core.titan_hcl_state import TitanHclStateReader
+
+    titan_id = resolve_titan_id()
+    body: dict[str, object] = {"ok": True}
+
+    # 1. Orchestrator-owned slot (titan_hcl_state.bin).
+    try:
+        fleet_reader = TitanHclStateReader(titan_id=titan_id)
+        fleet_entry = fleet_reader.read()
+        fleet_reader.close()
+    except Exception as e:  # noqa: BLE001
+        fleet_entry = None
+        body["fleet_read_error"] = str(e)
+    if fleet_entry is not None:
+        body["fleet"] = fleet_entry.as_wire_dict()
+    else:
+        body["fleet"] = None
+
+    # 2. Per-module SHM slots — G18-aligned discovery: SHM is the source of
+    #    truth (per locked D1 Phase 11 §11.I.5). We discover the module set
+    #    by scanning `/dev/shm/titan_<id>/module_<name>_state.bin` — every
+    #    worker that has booted (state≥"starting") will have its slot
+    #    present. This avoids two failure modes that the prior code hit live:
+    #      (a) `_modules.keys()` via the api-side kernel-RPC proxy raises
+    #          `MethodNotExposed` under Phase 6 D-SPEC-135 process split.
+    #      (b) the manifest-producer fallback included literal placeholder
+    #          strings like `"<each_worker>"` because the manifest registers
+    #          per-route producer columns containing template tokens, not
+    #          a canonical module roster.
+    #
+    #    Workers that haven't booted yet contribute no slot — they're listed
+    #    as `state="not_booted"` via the manifest's discovered producer set,
+    #    minus any placeholder tokens (filtered: angle-bracket names).
+    try:
+        shm_root = resolve_shm_root(titan_id)
+        slot_names: list[str] = []
+        if shm_root.exists():
+            for p in shm_root.glob("module_*_state.bin"):
+                base = p.name
+                # `module_<name>_state.bin` → extract `<name>`
+                if base.startswith("module_") and base.endswith("_state.bin"):
+                    name = base[len("module_"):-len("_state.bin")]
+                    if name:
+                        slot_names.append(name)
+        slot_names_set = set(slot_names)
+    except Exception:  # noqa: BLE001
+        slot_names = []
+        slot_names_set = set()
+
+    # Authoritative "expected" roster — the orchestrator publishes the canonical
+    # module set (name → boot_priority) into titan_hcl_state.bin (§11.I.5, schema
+    # v2). A roster module with no live slot is genuinely not_booted. This
+    # REPLACES the prior API-route-manifest producer union, which polluted
+    # not_booted with phantom names (rust substrate procs, kernel peers, and
+    # `_worker`-suffixed aliases of modules already running under their short
+    # name). Graceful fallback: if the roster is absent (writer not yet up, or a
+    # pre-v2 slot still in SHM mid-rollout), report only live slots — never
+    # resurrect the phantom-prone manifest union.
+    # Roster entries are (name, boot_priority, pid) triples (schema v3 /
+    # D-SPEC-143); tolerate legacy 2-tuples (pid absent → 0) for forward/back
+    # compat during rollout. roster_pid gives the single-read name→pid map
+    # (INV-PROC-7 part b).
+    roster_map: dict[str, str] = {}
+    roster_pid: dict[str, int] = {}
+    if fleet_entry is not None:
+        for _t in (fleet_entry.roster or ()):
+            _n = str(_t[0])
+            roster_map[_n] = str(_t[1])
+            roster_pid[_n] = int(_t[2]) if len(_t) >= 3 else 0
+
+    all_module_names: list[str] = sorted(slot_names_set | set(roster_map))
+
+    bank = ModuleStateReaderBank(titan_id=titan_id)
+    modules_payload: list[dict[str, object]] = []
+    running_count = 0
+    booted_count = 0
+    starting_count = 0
+    unhealthy_count = 0
+    not_booted_count = 0
+    try:
+        for name in all_module_names:
+            entry = None
+            if name in slot_names_set:
+                try:
+                    entry = bank.read(name)
+                except Exception:  # noqa: BLE001
+                    entry = None
+            if entry is None:
+                nb_payload: dict[str, object] = {
+                    "name": name, "state": "not_booted"}
+                if name in roster_map:
+                    nb_payload["boot_priority"] = roster_map[name]
+                if roster_pid.get(name):
+                    nb_payload["pid"] = roster_pid[name]
+                modules_payload.append(nb_payload)
+                not_booted_count += 1
+            else:
+                payload = entry.as_wire_dict()
+                modules_payload.append(payload)
+                st = str(payload.get("state", ""))
+                if st == "running":
+                    running_count += 1
+                elif st == "booted":
+                    booted_count += 1
+                elif st == "starting":
+                    starting_count += 1
+                elif st in ("unhealthy", "crashed", "disabled"):
+                    unhealthy_count += 1
+    finally:
+        bank.close()
+    # Per-module hot-op capability (RFP_titan_mobile_app §7.2b): tell the app the ONE correct
+    # L2 action per worker — reload (in-place, light) vs restart (kill-respawn) — so it never
+    # offers both. Sourced from the canonical kernel allowlists (single source of truth).
+    for _m in modules_payload:
+        _n = str(_m.get("name"))
+        _m["can_reload"] = _n in _dash._RELOAD_MODULE_ALLOWLIST
+        _m["can_restart"] = _n in _dash._RESTART_MODULE_ALLOWLIST
+    # Single-read authoritative name→pid map (INV-PROC-7 part b / §11.I.5). Live
+    # slot pid wins over the roster pid (slot is worker-written, freshest);
+    # roster pid covers modules whose live slot wasn't read this pass. Only
+    # non-zero pids are surfaced.
+    module_pids: dict[str, int] = {}
+    for _m in modules_payload:
+        _pid = int(_m.get("pid") or 0)
+        if _pid:
+            module_pids[str(_m.get("name"))] = _pid
+    body["modules"] = modules_payload
+    body["module_pids"] = module_pids
+    body["module_count"] = len(modules_payload)
+    body["module_running_count"] = running_count
+    body["module_state_summary"] = {
+        "running": running_count,
+        "booted": booted_count,
+        "starting": starting_count,
+        "unhealthy_or_crashed": unhealthy_count,
+        "not_booted": not_booted_count,
+    }
+
+    return JSONResponse(body)
+
+
+# ── /v6/errors — Phase 11 §11.I.5 / D-SPEC-141 (Chunk 11J) ──────────────────
+
+
+@router.get("/v6/errors")
+async def get_v6_errors(request: Request) -> JSONResponse:
+    """Phase 11 §11.I.5 — queryable ModuleError envelope history.
+
+    Each per-module SHM slot carries its `last_error` ModuleError
+    envelope (when present). This route surfaces the snapshot of every
+    module that currently reports a non-null `last_error`, sorted by
+    error timestamp (descending — newest first).
+
+    The fleet-wide error timeline (history beyond `last_error`) lands
+    once `observatory_worker` ships its `errors_state.bin` writer per
+    §11.I.5 — that source then folds into this same route under a
+    `history: [...]` key. For now the surface is per-module
+    most-recent-error: a useful operator readout that maps 1:1 to the
+    SHM-direct contract Phase 11 standardizes.
+    """
+    from titan_hcl.core.module_state import ModuleStateReaderBank
+    from titan_hcl.core.state_registry import resolve_shm_root, resolve_titan_id
+
+    titan_id = resolve_titan_id()
+
+    # G18-aligned: discover modules via SHM slot scan (same as /v6/readiness
+    # above — single source of truth). Filter manifest-derived candidates
+    # to exclude placeholder template tokens like `<each_worker>`.
+    try:
+        shm_root = resolve_shm_root(titan_id)
+        slot_names: list[str] = []
+        if shm_root.exists():
+            for p in shm_root.glob("module_*_state.bin"):
+                base = p.name
+                if base.startswith("module_") and base.endswith("_state.bin"):
+                    name = base[len("module_"):-len("_state.bin")]
+                    if name:
+                        slot_names.append(name)
+    except Exception:  # noqa: BLE001
+        slot_names = []
+    module_names: list[str] = sorted(set(slot_names))
+
+    bank = ModuleStateReaderBank(titan_id=titan_id)
+    errors: list[dict[str, object]] = []
+    try:
+        for name in module_names:
+            try:
+                entry = bank.read(name)
+            except Exception:  # noqa: BLE001
+                continue
+            if entry is None or entry.last_error is None:
+                continue
+            envelope = entry.last_error.as_wire_dict()
+            envelope["state"] = entry.state
+            envelope["pid"] = entry.pid
+            envelope["restart_count"] = entry.restart_count
+            envelope["error_count_24h"] = entry.error_count_24h
+            errors.append(envelope)
+    finally:
+        bank.close()
+    # Newest first by envelope ts.
+    errors.sort(key=lambda e: float(e.get("ts", 0.0)), reverse=True)
+
+    return JSONResponse({
+        "ok": True,
+        "error_count": len(errors),
+        "errors": errors,
+        # Forward-compat placeholder: when observatory_worker lands its
+        # errors_state.bin writer per §11.I.5, this key carries the
+        # rolling history beyond per-module last_error.
+        "history": [],
+    })

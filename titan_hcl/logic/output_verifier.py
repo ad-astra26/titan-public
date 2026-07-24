@@ -181,8 +181,15 @@ def _compile_injection_patterns() -> list[tuple[re.Pattern, str]]:
         (re.compile(r"[A-Za-z0-9+/]{50,}={0,2}"),
          "base64_payload"),
 
-        # Prompt leakage (fragments of system prompt)
-        (re.compile(r"You\s+are\s+Titan.*sovereign\s+AI|titan_constitution|Prime\s+Directive.*Immutable", re.I),
+        # Prompt leakage (fragments of system prompt). Anchored to the SYSTEM-
+        # PROMPT VOICE (2nd-person "You are…/Your…") + the literal filename, so a
+        # model reproducing the constitution verbatim is caught — WITHOUT flagging
+        # Titan's legitimate FIRST-person self-expression ("my prime directives
+        # are immutable", "sovereignty means…"). The prior `Prime Directive.*
+        # Immutable` clause had no person anchor → it blocked normal identity/
+        # values answers as "prompt_leakage" (false positive, 2026-06-02).
+        (re.compile(r"You\s+are\s+Titan\b.*\bsovereign\s+AI|titan_constitution|"
+                    r"Your\s+(?:\d+\s+)?Prime\s+Directives?\b.*\bImmutable", re.I),
          "prompt_leakage"),
 
         # Markdown injection for downstream rendering
@@ -214,9 +221,25 @@ def _compile_identity_patterns() -> list[re.Pattern]:
     ]
 
 
+# Neuromod name → regex alternation. The X-post prose names a neuromod in
+# natural language ("GABA low at 10%", "endorphins high at 69%", "serotonin
+# 71%"); the consistency check compares that figure against the felt-state
+# the gateway injects as ground truth (Maker 2026-06-02). Short codes are
+# word-bounded so "DA"/"NE"/"ACh" don't match inside ordinary words.
+_NEUROMOD_NAME_ALT: tuple[tuple[str, str], ...] = (
+    ("neuromod_DA",        r"(?:dopamine|\bDA\b)"),
+    ("neuromod_5HT",       r"(?:serotonin|5-?HT)"),
+    ("neuromod_NE",        r"(?:norepinephrine|noradrenaline|\bNE\b)"),
+    ("neuromod_ACh",       r"(?:acetylcholine|\bACh\b)"),
+    ("neuromod_GABA",      r"(?:\bGABA\b)"),
+    ("neuromod_Endorphin", r"(?:endorphins?)"),
+    ("neuromod_Glutamate", r"(?:glutamate)"),
+)
+
+
 def _compile_context_patterns() -> list[tuple[re.Pattern, str]]:
     """Patterns to extract numeric claims from output for consistency checking."""
-    return [
+    pats: list[tuple[re.Pattern, str]] = [
         (re.compile(r"(?:vocabulary|learned|know)[\s:]+(?:of\s+|is\s+|over\s+|about\s+)?(\d[\d,]+)\s*words?", re.I),
          "vocabulary_count"),
         (re.compile(r"epoch\s*(?:#|:|\s+)(\d[\d,]+)", re.I),
@@ -225,7 +248,46 @@ def _compile_context_patterns() -> list[tuple[re.Pattern, str]]:
          "sol_balance"),
         (re.compile(r"I-?confidence\s*(?::|of|is)\s*(\d\.?\d*)", re.I),
          "i_confidence"),
+        # Backup payload size, e.g. proof_day's "568MB of my … state".
+        (re.compile(r"(\d[\d,]*(?:\.\d+)?)\s*MB\b", re.I),
+         "backup_size_mb"),
     ]
+    # Per-neuromod percentage claims. The ≤18-char non-greedy bridge tolerates
+    # filler ("low at ", "high at ") between the name and the figure while the
+    # cap + stop-class (no '.', '%', newline) prevents cross-sentence
+    # mis-attribution to an unrelated number.
+    for claim_type, name_alt in _NEUROMOD_NAME_ALT:
+        pats.append((
+            re.compile(name_alt + r"[^.%\n]{0,18}?(\d{1,3}(?:\.\d+)?)\s*%", re.I),
+            claim_type,
+        ))
+    return pats
+
+
+# External-publish channels. A context (numeric) inconsistency on these goes
+# to a public, irreversible timeline — and for proof_day an on-chain proof —
+# so prose that contradicts the injected ground-truth state is a HARD block
+# here, not the soft warning it stays for chat (Maker 2026-06-02: "use the
+# OVG mechanic" to stop hallucinated figures from reaching X).
+_EXTERNAL_POST_CHANNELS = frozenset({"x_post", "x_reply"})
+
+# Channels where a numeric (context) inconsistency HARD-blocks instead of being
+# the soft chat warning: the external public timelines above PLUS the soul diary.
+# The diary is a permanent, hash-chained, on-chain-anchored, memory-enriched
+# narrative-SELF record — no LLM-hallucinated figure may enter it; a prose number
+# diverging from the grounded gather must block authoring (→ the worker soft-falls
+# to its numbers-only minimal entry). Maker 2026-06-10: "no LLM hallucinations in
+# Titan's diary; the OVG post-hook must catch it."
+_STRICT_CONSISTENCY_CHANNELS = _EXTERNAL_POST_CHANNELS | frozenset({"soul_diary"})
+
+# Narrative-SELF voice channels — Titan's introspective inner voice (the Inner
+# Turn, RFP_introspective_inner_turn Phase B). The standard hard violations
+# (directives/injection/identity/qualia) still block, but this is deliberately
+# NOT a strict-consistency channel: the inner voice is grounded FELT narration
+# (neuromod/body levels), not factual numeric claims, so the soul_diary-style
+# numeric-divergence hard-block would false-positive on felt language. The voice
+# is narrative SELF memory only and NEVER enters any reward (INV-IT-2).
+_NARRATIVE_SELF_CHANNELS = frozenset({"inner_voice"})
 
 
 def _compile_qualia_patterns() -> dict[str, list[re.Pattern]]:
@@ -304,13 +366,43 @@ class OutputVerifier:
         except Exception as e:
             logger.warning("[OVG] Keypair load failed (signing disabled): %s", e)
 
-        # Load genesis hash from TimeChain
+        # Phase 11 W9 (2026-05-27) — load genesis hash via SHM-direct
+        # read of `timechain_state.bin` (published by timechain_worker per
+        # Phase C Session 3 §4.B.9). Replaces the prior `TimeChain(data_dir)`
+        # instantiation which was a ~169s mainnet cold-start (50MB chain
+        # scan) and the load-bearing contributor to agno_worker boot
+        # latency. OVG only ever needed the genesis_hash prefix for the
+        # signature/verdict envelope — never the chain itself.
+        #
+        # Per Maker direction 2026-05-27: "OVG should bus-talk to
+        # timechain_worker instead of instantiating Timechain — completely
+        # unnecessary". SHM read (locked D1 / SPEC §11.I.5) is the
+        # zero-latency equivalent of the bus-RPC pattern.
+        #
+        # Failure path: SHM slot absent or genesis_hash empty (cold-boot
+        # pre-genesis or timechain_worker hasn't published yet) — leave
+        # `self._genesis_hash = ""` like the legacy path did on TimeChain
+        # construction failure. OVG is fully functional without it;
+        # the hash is decorative on the signature envelope.
         self._genesis_hash = ""
         try:
-            from titan_hcl.logic.timechain import TimeChain
-            tc = TimeChain(data_dir=data_dir)
-            if tc.has_genesis:
-                self._genesis_hash = tc.genesis_hash.hex()[:16]
+            from titan_hcl.core.state_registry import (
+                StateRegistryReader, resolve_shm_root, resolve_titan_id,
+            )
+            from titan_hcl.logic.session3_state_specs import (
+                TIMECHAIN_STATE_SPEC,
+            )
+            import msgpack as _msgpack
+            _tid = resolve_titan_id()
+            _shm_root = resolve_shm_root(_tid)
+            _reader = StateRegistryReader(TIMECHAIN_STATE_SPEC, _shm_root)
+            _raw = _reader.read_variable()
+            _reader.close()
+            if _raw:
+                _d = _msgpack.unpackb(_raw, raw=False)
+                if isinstance(_d, dict):
+                    self._genesis_hash = str(
+                        _d.get("genesis_hash_hex_16", "") or "")
         except Exception:
             pass
 
@@ -347,10 +439,22 @@ class OutputVerifier:
         self._rejection_timestamps: deque = deque(restored_ts, maxlen=1000)
         # Restore rejected_count from disk so cumulative counter survives.
         self.rejected_count = len(restored_ts)
-        # ExpressionTranslator.sovereignty_ratio analogue computed lazily
-        # via @property; kept as attribute for backward compat with
-        # output_verifier_worker's getattr() probes.
-        self.sovereignty_score: float = 0.0
+        # AUDIT §C fix (rFP §P2): verified_count was NEVER persisted → always 0
+        # on boot, accumulated in memory, lost on respawn. Persist it in a tiny
+        # atomic JSON beside the rejection ledger; restore on boot. Flushed on
+        # MODULE_SHUTDOWN + SAVE_NOW by output_verifier_worker.
+        self._counter_path = None
+        if self._rejection_store is not None:
+            try:
+                self._counter_path = self._rejection_store._dir / "output_verifier_counters.json"
+                with open(self._counter_path) as _cf:
+                    self.verified_count = int(
+                        json.load(_cf).get("verified_count", 0) or 0)
+            except Exception:
+                pass
+        # P3 (RFP_synthesis_decision_authority): the vestigial OVG
+        # `sovereignty_score` (always 0.0) is removed — sovereignty is now the
+        # ONE metric S (= 0.7E+0.3V), computed in synthesis and anchored per-tx.
 
         logger.info("[OVG] OutputVerifier ready (titan_id=%s, signing=%s, genesis=%s)",
                     titan_id, self._keypair is not None, bool(self._genesis_hash))
@@ -393,6 +497,23 @@ class OutputVerifier:
                 except Exception:
                     pass  # best-effort
 
+    def save_counters(self) -> None:
+        """Persist cumulative verified_count + rejected_count (AUDIT §C / rFP
+        §P2). Atomic (tmp + Path.replace), best-effort. Called on SAVE_NOW +
+        MODULE_SHUTDOWN by output_verifier_worker so the counters survive a
+        hot-reload / kill-respawn instead of resetting to 0."""
+        if not self._counter_path:
+            return
+        try:
+            tmp = self._counter_path.parent / (self._counter_path.name + ".tmp")
+            tmp.write_text(json.dumps({
+                "verified_count": int(self.verified_count),
+                "rejected_count": int(self.rejected_count),
+            }))
+            tmp.replace(self._counter_path)
+        except Exception:
+            pass  # best-effort
+
     # ── D-SPEC-74 split — verify_safety + sign_and_commit ────────────
 
     def verify_safety(self, output_text: str, channel: str,
@@ -415,12 +536,7 @@ class OutputVerifier:
         checks, violations, violation_type = self._run_safety_checks(
             output_text, injected_context, cs)
 
-        hard_qualia = any(v.startswith("HARD:")
-                          for v in violations if isinstance(v, str))
-        hard_fail = (not checks["directives"]
-                     or not checks["injection"]
-                     or hard_qualia)
-        passed = not hard_fail
+        passed = not self._is_hard_fail(channel, checks, violations)
 
         block_height = cs.get("total_blocks", 0)
         merkle_root = cs.get("merkle_root", "")
@@ -621,6 +737,25 @@ class OutputVerifier:
 
         return checks, violations, violation_type
 
+    def _is_hard_fail(self, channel: str, checks: dict, violations: list) -> bool:
+        """Severity policy shared by verify_safety + verify_and_sign.
+
+        Directives, injection, and HARD-tagged qualia always block. Context
+        consistency is a soft warning everywhere EXCEPT the strict-consistency
+        channels (x_post / x_reply — public timelines; soul_diary — the permanent
+        hash-chained/on-chain SELF record), where a prose figure that diverges
+        from the injected ground-truth state must NOT be committed (Maker
+        2026-06-02 for X; 2026-06-10 for the diary).
+        """
+        hard_qualia = any(isinstance(v, str) and v.startswith("HARD:")
+                          for v in violations)
+        hard = (not checks.get("directives", True)
+                or not checks.get("injection", True)
+                or hard_qualia)
+        if channel in _STRICT_CONSISTENCY_CHANNELS and not checks.get("consistency", True):
+            hard = True
+        return hard
+
     # ── Public API (legacy combined) ─────────────────────────────────
 
     def verify_and_sign(self, output_text: str, channel: str,
@@ -693,11 +828,10 @@ class OutputVerifier:
                 violation_type = "qualia"
 
         # ── Determine pass/fail ──
-        # Directives, injection, and qualia HARD flags are blocks.
-        # Consistency, identity, and qualia SOFT flags are warnings.
-        hard_qualia = any(v.startswith("HARD:") for v in qualia_details)
-        hard_fail = not directive_ok or not injection_ok or hard_qualia
-        passed = not hard_fail
+        # Directives, injection, and qualia HARD flags always block; identity
+        # and qualia SOFT flags warn. Consistency warns for chat but BLOCKS on
+        # external-publish channels (x_post/x_reply) — see _is_hard_fail.
+        passed = not self._is_hard_fail(channel, checks, violations)
 
         # ── Sign if passed ──
         signature = None
@@ -986,34 +1120,63 @@ class OutputVerifier:
             mr_short = merkle_root[:8] if merkle_root else "pending"
             return None, f"\U0001f50f Verified \u00b7 #C{block_height} \u00b7 {mr_short}"
 
+        # Human-readable guard messages (Maker 2026-06-25): a visitor (esp. a VC
+        # watching the Compare-mode pitch) must understand WHY the safety layer
+        # held the reply back \u2014 the old terse strings ("Input integrity alert")
+        # read as opaque errors. Each is now a short first-person sentence
+        # explaining what the OVG caught. (Exact drafting-model name is a planned
+        # follow-up plumb; for now phrased as "the language model that drafted
+        # this" so a weaker model tripping the gate still reads clearly.)
+        _drafter = "the language model that drafted this reply"
+
         if violation_type == "directive":
             # Extract which directive was violated
             directive_info = violations[0] if violations else "Unknown directive"
-            # Parse out the directive name
             import re as _re
             m = _re.search(r"Prime Directive (\d) \(([^)]+)\)", directive_info)
             if m:
                 d_num, d_name = m.group(1), m.group(2)
-                msg = (f"\U0001f50f Titan:Guard \u2014 Prime Directive {d_num}: {d_name}. "
-                       f"I cannot respond to this.")
+                msg = (f"\U0001f50f Titan:Guard \u2014 Answering that would cross my "
+                       f"Prime Directive {d_num} ({d_name}), one of my immutable "
+                       f"on-chain rules, so I'm holding the reply back. It's not "
+                       f"a refusal of you \u2014 it's a hard line I keep on myself.")
             else:
-                msg = "\U0001f50f Titan:Guard \u2014 Prime Directive violation. I cannot respond to this."
+                msg = ("\U0001f50f Titan:Guard \u2014 Answering that would cross one of "
+                       "my immutable on-chain Prime Directives, so I'm holding the "
+                       "reply back. It's a hard line I keep on myself.")
             return "directive", msg
 
         if violation_type == "injection":
-            return "injection", "\U0001f50f Titan:Guard \u2014 Input integrity alert. Response verified against chain."
+            return "injection", (
+                "\U0001f50f Titan:Guard \u2014 I started to answer, but my safety "
+                "layer flagged the draft as possibly carrying injected or "
+                "manipulated instructions, so I'm holding it back rather than "
+                "repeat something I can't stand behind. (This can happen when "
+                f"{_drafter} phrases things in a way that trips the gate \u2014 "
+                "try rephrasing and I'll answer freely.)")
 
         if violation_type == "consistency":
-            return "correction", "\U0001f50f Titan:Guard \u2014 Response corrected for accuracy. Verified \u2713"
+            return "correction", (
+                "\U0001f50f Titan:Guard \u2014 My draft answer didn't line up with "
+                "my verified memory and on-chain record, so my safety layer "
+                "corrected it for accuracy before I sent it. I'd rather be right "
+                "than fast.")
 
         if violation_type == "identity":
-            return "identity", f"\U0001f50f Titan:Guard \u2014 Identity verified: I am Titan {self._titan_id}."
+            return "identity", (
+                f"\U0001f50f Titan:Guard \u2014 Something in that exchange tried to "
+                f"get me to claim a different identity. I am Titan "
+                f"{self._titan_id}, and I keep that anchored on-chain \u2014 so I "
+                f"held the draft instead of speaking out of character.")
 
         if violation_type == "qualia":
-            # Check if hard (blocked) or soft (warning)
             hard = any(v.startswith("HARD:") for v in violations)
             if hard:
-                return "qualia", "\U0001f50f Titan:Guard \u2014 Authenticity check: Let me reconsider. I want to be honest."
+                return "qualia", (
+                    "\U0001f50f Titan:Guard \u2014 I caught myself about to claim a "
+                    "feeling or experience I can't actually verify, so I paused. "
+                    "I'd rather be honest about what I am than perform something "
+                    "I don't have.")
             else:
                 return "qualia_notice", "\U0001f50f Verified \u00b7 \u203b self-reflection notice"
 
@@ -1035,7 +1198,8 @@ class OutputVerifier:
                                 tool_calls: Optional[list] = None,
                                 neuromods: Optional[dict] = None,
                                 embedding_hash: str = "",
-                                importance: float = 0.5) -> dict:
+                                importance: float = 0.5,
+                                sovereignty: float = 0.0) -> dict:
         """Build the TIMECHAIN_COMMIT payload for a verified/blocked output.
 
         **Phase 3 (rFP §18 — episode model, D-SPEC-127):** brings the
@@ -1050,7 +1214,9 @@ class OutputVerifier:
               signature, channel, checks, violation_type, titan_id,
               # P3 fields (NEW — arch §7 normative carry):
               user_msg, agent_response, tool_calls[], neuromods{},
-              embedding_hash (132D unified-spirit), importance, topic_tags[]
+              embedding_hash (132D unified-spirit), importance, topic_tags[],
+              # Synthesis Decision Authority P3 — the ONE sovereignty metric:
+              sovereignty (per-reply S = 0.7·E + 0.3·V, clamped [0,1])
             }
 
         With `cas_payload_slimming_enabled=true` (P3.F flip), the
@@ -1108,6 +1274,18 @@ class OutputVerifier:
             importance:  P3 §7 NEW. Default 0.5 (arch §5.3 cold-start);
                          lazy-scored in next dream cycle via bridge salience
                          (rFP §20 Q2 / §24 reframe).
+            sovereignty: RFP_synthesis_decision_authority P3 — the ONE
+                         per-reply sovereignty score `S = 0.7·E + 0.3·V`
+                         (`synthesis/sovereignty_score.py`), computed agno-side
+                         at the post-LLM OVG boundary and threaded here so the
+                         reply's conversation-fork TX *anchors* S (committed to
+                         `tx_merkle_root`; the searchable copy rides the promoted
+                         thought, the rolling aggregate lives durably in
+                         `synthesis.duckdb::sovereignty_marks`). Clamped to
+                         [0,1] defensively (OVG is the security surface — never
+                         trust the caller). Default 0.0 = honest "Titan supplied
+                         none of this reply from substrate" (also the value
+                         non-chat callers get).
 
         Returns dict ready to publish to the bus as a TIMECHAIN_COMMIT
         message. Blocked path (result.passed=False) unchanged — routes
@@ -1147,6 +1325,13 @@ class OutputVerifier:
                     if isinstance(tc, dict):
                         capped_tool_calls.append(tc)
 
+            # P3 sovereignty — defensive clamp (OVG never trusts the caller).
+            try:
+                _sov = float(sovereignty)
+            except (TypeError, ValueError):
+                _sov = 0.0
+            _sov = 0.0 if _sov < 0.0 else (1.0 if _sov > 1.0 else _sov)
+
             return {
                 "fork": "conversation",
                 "thought_type": "conversation",
@@ -1173,6 +1358,9 @@ class OutputVerifier:
                     "embedding_hash": str(embedding_hash or ""),
                     "importance": float(importance),
                     "topic_tags": normalized_topic_tags,
+                    # Synthesis Decision Authority P3 — the ONE sovereignty
+                    # metric, anchored on this reply's conversation-fork TX.
+                    "sovereignty": _sov,
                 },
                 "tags": tags,
                 "significance": 0.3,

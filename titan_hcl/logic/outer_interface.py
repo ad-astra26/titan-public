@@ -171,7 +171,10 @@ class OuterInterface:
         self._stats["total_words_reinforced"] += len(vocab_analysis["known_words"])
         self._stats["total_words_unknown"] += len(vocab_analysis["unknown_words"])
 
-        logger.info(
+        # DEBUG, not INFO: a normal per-action event (every narration) — at INFO
+        # it was a top /var/log filler on the shared box
+        # (BUG-EXPRESSION-OUTER-INFO-LOG-VERBOSITY-20260530).
+        logger.debug(
             "[OuterInterface] Processed %s: %d body_deltas, %d mind_deltas, "
             "narration='%s', %d known words, %d unknown",
             action_type,
@@ -350,3 +353,40 @@ class OuterInterface:
                     "advisor=%d explorations, decoder=%d decodes",
                     self._mode, self._stats.get("total_actions_processed", 0),
                     self.advisor._total_explorations, self.decoder._total_decodes)
+
+    # ── Durable persistence (data/outer_interface_state.json per §11.H.1) ──
+    _STATE_PATH = "data/outer_interface_state.json"
+
+    def save_state(self, path: str | None = None) -> None:
+        """Atomically persist get_state() to disk (§11.H.2 tmp+os.replace).
+
+        AUDIT §C fix (rFP §P2): this method DID NOT EXIST — the worker's
+        shutdown `hasattr(outer_interface, "save_state")` guard was therefore
+        always False → a NOP, so advisor refractory + composition + mode/stats
+        were lost on every respawn (and boot never restored them). Pairs with
+        load_state(), now wired on boot. get_state() is JSON-clean.
+        """
+        import json
+        import os as _os
+        p = path or self._STATE_PATH
+        try:
+            _os.makedirs(_os.path.dirname(p) or ".", exist_ok=True)
+            tmp = p + ".tmp"
+            with open(tmp, "w") as f:
+                json.dump(self.get_state(), f)
+            _os.replace(tmp, p)
+        except Exception as e:  # noqa: BLE001
+            logger.warning("[OuterInterface] save_state failed: %s", e)
+
+    def load_state(self, path: str | None = None) -> None:
+        """Restore persisted state on boot (pairs with save_state). No-op if
+        the file is absent (fresh install / first boot)."""
+        import json
+        p = path or self._STATE_PATH
+        try:
+            with open(p) as f:
+                self.restore_state(json.load(f))
+        except FileNotFoundError:
+            return
+        except Exception as e:  # noqa: BLE001
+            logger.warning("[OuterInterface] load_state failed: %s", e)

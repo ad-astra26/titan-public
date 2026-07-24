@@ -16,6 +16,7 @@
 //! - spawn (substrate placeholder + python_main)
 //! - shutdown (graceful SIGTERM sequence)
 
+use std::os::fd::AsRawFd;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -23,12 +24,14 @@ use std::time::Duration;
 use parking_lot::Mutex;
 use tokio::sync::Mutex as AsyncMutex;
 use tokio::sync::Notify;
-use tracing::{info, warn};
+use tracing::{error, info, warn};
 
 use titan_bus::BusBroker;
 use titan_cgn::create_cgn_live_weights;
 use titan_clocks::{run_circadian_loop, run_pi_heartbeat_loop, EpochTickPublisher};
-use titan_core::constants::{KERNEL_SHUTDOWN_GRACE_S, SPEC_VERSION};
+use titan_core::constants::{
+    BUS_API_HTTP_PORT_DEFAULT, KERNEL_PYTHON_DRAIN_GRACE_S, KERNEL_SHUTDOWN_GRACE_S, SPEC_VERSION,
+};
 use titan_state::{Slot, SlotRegistry};
 
 use crate::broker_publisher::BrokerEpochPublisher;
@@ -89,8 +92,16 @@ impl KernelError {
 pub struct KernelRunOptions {
     /// `false` → skip spawning the substrate placeholder (tests).
     pub spawn_substrate: bool,
-    /// `false` → skip spawning `python -m titan_hcl` (tests).
-    pub spawn_python: bool,
+    /// `false` → skip spawning `python -u scripts/guardian_hcl.py` (tests).
+    pub spawn_guardian_hcl: bool,
+    /// Phase 11 §11.I.1 — `false` → skip spawning
+    /// `python -u scripts/titan_hcl.py` (tests). Production main.rs
+    /// flips TRUE per Phase 11 peer-spawn architecture.
+    pub spawn_titan_hcl: bool,
+    /// Phase 11 §11.I.1 — `false` → skip spawning
+    /// `python -u scripts/titan_hcl_api.py` (tests). Production main.rs
+    /// flips TRUE so api becomes a kernel-rs peer to titan_hcl + guardian_hcl.
+    pub spawn_titan_hcl_api: bool,
     /// Path to the substrate placeholder binary. None → use a default
     /// resolved relative to `target/debug/`.
     pub substrate_binary: Option<PathBuf>,
@@ -102,14 +113,119 @@ impl Default for KernelRunOptions {
     fn default() -> Self {
         Self {
             spawn_substrate: true,
-            // spawn_python defaults FALSE so test fixtures don't have to
-            // tear down a Python child. PRODUCTION main.rs explicitly flips
-            // this to TRUE per Phase C C-S7 activation prep + SPEC §10.A B9.
-            spawn_python: false,
+            // spawn_*_hcl* default FALSE so test fixtures don't have to
+            // tear down Python children. PRODUCTION main.rs explicitly flips
+            // these to TRUE per Phase 11 §11.I.1 peer-spawn architecture.
+            spawn_guardian_hcl: false,
+            spawn_titan_hcl: false,
+            spawn_titan_hcl_api: false,
             substrate_binary: None,
             auto_shutdown_after: None,
         }
     }
+}
+
+/// SPEC §11.B.5 — read `[api].host` / `[api].port` from `config.toml` (the
+/// `--config` path). Returns `(host, port)` as `Option`s — `None` for any key
+/// that is absent, the file unreadable, or the TOML unparseable (the caller
+/// then falls back to env / the canonical default). This keeps `config.toml`
+/// the single source of truth for the api port the kernel binds.
+fn read_api_bind_from_config(config_path: &std::path::Path) -> (Option<String>, Option<u16>) {
+    let txt = match std::fs::read_to_string(config_path) {
+        Ok(t) => t,
+        Err(e) => {
+            warn!(path = %config_path.display(), err = %e,
+                "B8.5 api socket: config unreadable — using env/default port");
+            return (None, None);
+        }
+    };
+    let val: toml::Value = match txt.parse() {
+        Ok(v) => v,
+        Err(e) => {
+            warn!(path = %config_path.display(), err = %e,
+                "B8.5 api socket: config TOML parse failed — using env/default port");
+            return (None, None);
+        }
+    };
+    let api = val.get("api");
+    let host = api
+        .and_then(|a| a.get("host"))
+        .and_then(|h| h.as_str())
+        .map(str::to_owned);
+    let port = api
+        .and_then(|a| a.get("port"))
+        .and_then(toml::Value::as_integer)
+        .and_then(|p| u16::try_from(p).ok());
+    (host, port)
+}
+
+/// SPEC §11.B.5 — bind the kernel-owned api listening socket (socket
+/// activation). The kernel binds ONCE and holds the socket for its whole
+/// lifetime; every api child (boot + every zero-downtime reload) inherits this
+/// exact fd (dup'd to `TITAN_API_LISTEN_FD` in its pre-exec hook) and serves
+/// uvicorn on it — so OLD + NEW share ONE never-destroyed accept queue across a
+/// swap ⇒ zero dropped connections (OLD closing its dup only decrements the
+/// socket refcount; the kernel + NEW keep the queue alive).
+///
+/// Bind address resolution (each source wins over the next):
+/// host — `TITAN_API_HOST` env > `config.toml [api].host` > `0.0.0.0`;
+/// port — `TITAN_API_PORT` env (shadow-boot override) > `config.toml [api].port`
+/// > [`BUS_API_HTTP_PORT_DEFAULT`]. Reading the configured port is REQUIRED for
+/// multi-Titan-per-box hosts (e.g. T2 binds 7777, T3 binds 7778) — a hardcoded
+/// default would collide. The socket keeps its default CLOEXEC so it does NOT
+/// leak into guardian_hcl / titan_hcl (only the api child's pre-exec dup
+/// re-exposes it). Returns `None` on any failure — the api then self-binds
+/// (degraded: reloads are no longer zero-downtime, but the api still serves on
+/// boot/crash-respawn).
+fn bind_api_listen_socket(config_path: &std::path::Path) -> Option<socket2::Socket> {
+    use socket2::{Domain, Protocol, SockAddr, Socket, Type};
+    let (cfg_host, cfg_port) = read_api_bind_from_config(config_path);
+    let host = std::env::var("TITAN_API_HOST")
+        .ok()
+        .or(cfg_host)
+        .unwrap_or_else(|| "0.0.0.0".to_string());
+    let port: u16 = std::env::var("TITAN_API_PORT")
+        .ok()
+        .and_then(|p| p.parse().ok())
+        .or(cfg_port)
+        .unwrap_or(BUS_API_HTTP_PORT_DEFAULT as u16);
+    let ip: std::net::IpAddr = host.parse().unwrap_or_else(|e| {
+        warn!(host = %host, err = %e, "B8.5 api socket: invalid TITAN_API_HOST; using 0.0.0.0");
+        std::net::IpAddr::from([0u8, 0, 0, 0])
+    });
+    let domain = if ip.is_ipv6() {
+        Domain::IPV6
+    } else {
+        Domain::IPV4
+    };
+    let addr = std::net::SocketAddr::new(ip, port);
+    let sock = match Socket::new(domain, Type::STREAM, Some(Protocol::TCP)) {
+        Ok(s) => s,
+        Err(e) => {
+            warn!(err = %e, "B8.5 api socket: socket() failed — api will self-bind");
+            return None;
+        }
+    };
+    if let Err(e) = sock.set_reuse_address(true) {
+        warn!(err = %e, "B8.5 api socket: SO_REUSEADDR failed (continuing)");
+    }
+    if let Err(e) = sock.bind(&SockAddr::from(addr)) {
+        warn!(addr = %addr, err = %e,
+            "B8.5 api socket: bind failed — api will self-bind (reloads not zero-downtime)");
+        return None;
+    }
+    // SOMAXCONN-class backlog (matches uvicorn's default 2048-ish accept depth).
+    if let Err(e) = sock.listen(1024) {
+        warn!(addr = %addr, err = %e, "B8.5 api socket: listen failed — api will self-bind");
+        return None;
+    }
+    info!(
+        event = "BOOT_B8_5_API_LISTEN_BOUND",
+        addr = %addr,
+        fd = sock.as_raw_fd(),
+        "B8.5 kernel api listening socket bound (socket activation, SPEC §11.B.5)"
+    );
+    Some(sock)
 }
 
 /// Run the kernel from boot to shutdown. Returns exit code.
@@ -162,6 +278,59 @@ pub async fn run(cli: &Cli, options: KernelRunOptions) -> Result<KernelExitCode,
         kernel_slots = registry.count(),
         "B3 created kernel-owned shm slots + cgn_live_weights"
     );
+
+    // B3.5 (RFP_config_as_shm_state §7.A): config-as-SHM-state seed. Runs BEFORE
+    // the B8 python spawn so per-section config slots are live when workers start
+    // (Phase B repoints worker reads to them). NON-FATAL in Phase A: no worker
+    // reads these slots yet, so an incomplete schema must NOT break boot — it logs
+    // a loud [ERR] and continues. Default-on; kill-switch TITAN_KERNEL_CONFIG_DAEMON=0.
+    let config_daemon_enabled = std::env::var("TITAN_KERNEL_CONFIG_DAEMON")
+        .map(|v| v != "0" && !v.eq_ignore_ascii_case("false"))
+        .unwrap_or(true);
+    let config_slots = if config_daemon_enabled {
+        let schema_path = cli
+            .config
+            .parent()
+            .map(|p| p.join("config_schema.toml"))
+            .unwrap_or_else(|| PathBuf::from("config_schema.toml"));
+        match crate::config_schema::ConfigSchema::load(&schema_path) {
+            Ok(schema) => {
+                let schema = Arc::new(schema);
+                match crate::config_daemon::ConfigSlotSet::seed(
+                    &shm_dir,
+                    &cli.config,
+                    &schema,
+                    false,
+                ) {
+                    Ok(set) => {
+                        info!(
+                            event = "CONFIG_DAEMON_SEEDED",
+                            sections = set.section_count(),
+                            schema_keys = schema.len(),
+                            "B3.5 config-as-SHM-state slots seeded"
+                        );
+                        Some((set, schema))
+                    }
+                    Err(e) => {
+                        error!(event = "CONFIG_DAEMON_SEED_FAIL", err = %e,
+                            "B3.5 config seed failed — config daemon disabled this boot");
+                        None
+                    }
+                }
+            }
+            Err(e) => {
+                warn!(event = "CONFIG_DAEMON_NO_SCHEMA", path = ?schema_path, err = %e,
+                    "B3.5 config_schema.toml not loadable — config daemon disabled");
+                None
+            }
+        }
+    } else {
+        info!(
+            event = "CONFIG_DAEMON_DISABLED",
+            "B3.5 config daemon disabled via env"
+        );
+        None
+    };
 
     info!(event = "BOOT_B4_BUS_BIND", path = ?bus_socket, "B4 bus broker bind");
     let mut broker = BusBroker::new(titan_id, authkey.to_vec());
@@ -248,6 +417,28 @@ pub async fn run(cli: &Cli, options: KernelRunOptions) -> Result<KernelExitCode,
         tokio::spawn(async move { run_snapshot_loop(path, state, shutdown).await })
     };
 
+    // B6.5 (RFP_config_as_shm_state §7.A): config-daemon watch loop. Spawned here
+    // (still BEFORE the B8 python spawn) so the slots stay live + re-applied on
+    // file change. `None` ⇒ daemon disabled/seed-failed this boot (already logged).
+    let config_watch_handle = config_slots.map(|(set, schema)| {
+        let broker = broker.clone();
+        let shutdown = shutdown.clone();
+        tokio::spawn(async move {
+            crate::config_daemon::run_config_watch_loop(
+                set,
+                schema,
+                shutdown,
+                move |topic, payload| {
+                    let broker = broker.clone();
+                    async move {
+                        broker.publish_local(topic, "config_daemon", payload).await;
+                    }
+                },
+            )
+            .await
+        })
+    });
+
     // B7.5 (C-S3 chunk C3-6): kernel-side fastbus producer attach.
     // Must happen BEFORE substrate spawn — substrate's first attach in C3-6
     // sees ring header version=1 (kernel initialized it) rather than racing
@@ -274,6 +465,21 @@ pub async fn run(cli: &Cli, options: KernelRunOptions) -> Result<KernelExitCode,
             .unwrap_or_else(|| PathBuf::from("titan-trinity-rs"))
     });
 
+    // B8.5: SPEC §11.B.5 — kernel owns the api listening socket (socket
+    // activation). Bound ONCE here, held for the kernel's whole lifetime
+    // (`api_listen_socket` must NOT be dropped until shutdown — every api child
+    // serves uvicorn on this exact fd). OLD + NEW api share this one
+    // never-destroyed accept queue across a zero-downtime reload ⇒ zero dropped
+    // connections. Also makes api crash-respawn rebind-free. `None` (bind
+    // failed, or api spawn disabled) ⇒ the api self-binds (degraded: reloads
+    // are no longer zero-downtime, but the api still serves).
+    let api_listen_socket = if options.spawn_titan_hcl_api {
+        bind_api_listen_socket(&cli.config)
+    } else {
+        None
+    };
+    let api_listen_fd = api_listen_socket.as_ref().map(|s| s.as_raw_fd());
+
     let spawn_config = SpawnConfig {
         titan_id: titan_id.into(),
         boot_generation,
@@ -288,7 +494,10 @@ pub async fn run(cli: &Cli, options: KernelRunOptions) -> Result<KernelExitCode,
             .or_else(|| Some("python3".into()))
             .map(PathBuf::from),
         python_cwd: std::env::current_dir().ok(),
-        spawn_python_main: options.spawn_python,
+        spawn_guardian_hcl: options.spawn_guardian_hcl,
+        spawn_titan_hcl: options.spawn_titan_hcl,
+        spawn_titan_hcl_api: options.spawn_titan_hcl_api,
+        api_listen_fd,
     };
 
     // Phase C C-S7 Gap B (2026-05-05): wire substrate + python_main spawns
@@ -307,14 +516,34 @@ pub async fn run(cli: &Cli, options: KernelRunOptions) -> Result<KernelExitCode,
     )
     .map_err(|e| KernelError::Supervisor(format!("{e:?}")))?;
 
-    // Legacy SpawnedChildren for the existing sigterm_all path. The new
-    // KernelChildSupervisor owns the actual respawn logic; SpawnedChildren
-    // remains for shutdown SIGTERM dispatch (the existing sigterm_all
-    // implementation operates on Option<Child> slots).
+    // Legacy SpawnedChildren registry. NOTE: in production it stays EMPTY —
+    // every child (substrate + the 3 Python peers) is spawned through
+    // KernelChildSupervisor's `spawn_and_watch_*`, whose Child handles live
+    // inside the watch tasks, NOT here. So `children.sigterm_all()` is a no-op
+    // and the real shutdown SIGTERM goes through `kernel_supervisor
+    // .sigterm_children()` (SPEC §18.4 / RFP_supervision_lifecycle §7.D). This
+    // empty registry is retained only to future-proof a direct-spawn path.
     let children = SpawnedChildren::new();
+
+    // Orphan reaper (F2, 2026-07-21): the kernel is a PR_SET_CHILD_SUBREAPER, so
+    // orphaned grandchildren of its workers (e.g. offhost_mirror's `rsync -e ssh`,
+    // whose ssh outlives rsync) reparent HERE. tokio's per-worker `Child::wait()`
+    // reaps only the workers we spawned; without this task the adopted orphans
+    // zombie forever (measured ~12 zombie ssh/day on T1). Race-free: it skips
+    // tracked pids and requires a zombie to persist two ticks before reaping, so a
+    // just-exited worker tokio hasn't reaped yet is never stolen (see the module).
+    let _orphan_reaper_handle = {
+        let ks = kernel_supervisor.clone();
+        let shutdown = shutdown.clone();
+        tokio::spawn(
+            async move { crate::orphan_reaper::run_orphan_reaper_loop(ks, shutdown).await },
+        )
+    };
 
     let mut substrate_watch_handle: Option<tokio::task::JoinHandle<()>> = None;
     let mut python_watch_handle: Option<tokio::task::JoinHandle<()>> = None;
+    let mut titan_hcl_watch_handle: Option<tokio::task::JoinHandle<()>> = None;
+    let mut titan_hcl_api_watch_handle: Option<tokio::task::JoinHandle<()>> = None;
 
     if options.spawn_substrate {
         info!(
@@ -335,7 +564,7 @@ pub async fn run(cli: &Cli, options: KernelRunOptions) -> Result<KernelExitCode,
     }
 
     // B9: spawn python_main via supervisor
-    if options.spawn_python {
+    if options.spawn_guardian_hcl {
         info!(
             event = "BOOT_B9_SPAWN_PYTHON",
             "B9 spawning python -m titan_hcl via KernelChildSupervisor"
@@ -359,11 +588,66 @@ pub async fn run(cli: &Cli, options: KernelRunOptions) -> Result<KernelExitCode,
         info!("B9 python_main spawn skipped (default off)");
     }
 
+    // B9.b: Phase 11 §11.I.1 / D-SPEC-141 — kernel-rs peer-spawns
+    // titan_hcl (orchestrator) + titan_hcl_api as siblings to guardian_hcl.
+    // Phase 11.x (Maker 2026-05-28): SUPERVISED via KernelChildSupervisor
+    // (was fire-and-forget direct spawn → zombied on death). The supervisor
+    // now watches + respawns all 3 Python peers via their own spawn fns, so
+    // `kill -9 titan_hcl|titan_hcl_api` self-recovers (INV-PROC-5). Graceful
+    // shutdown SIGTERMs these peers explicitly via
+    // `kernel_supervisor.sigterm_children()` at SHUTDOWN_BEGIN (SPEC §18.4 /
+    // RFP_supervision_lifecycle §7.D) — NOT via PDEATHSIG, which only fires on
+    // kernel exit and would arrive after the broker is already gone. (PDEATHSIG
+    // remains the backstop for an UNGRACEFUL kernel death.)
+    if options.spawn_titan_hcl {
+        info!(
+            event = "BOOT_B9b_SPAWN_TITAN_HCL",
+            "B9.b spawning titan_hcl (Phase 11 peer, supervised)"
+        );
+        match kernel_supervisor.spawn_and_watch_titan_hcl() {
+            Ok(Some(handle)) => {
+                titan_hcl_watch_handle = Some(handle);
+                info!("B9.b titan_hcl watch task running");
+            }
+            Ok(None) => info!("B9.b titan_hcl spawn returned None (disabled)"),
+            Err(e) => warn!(err = ?e, "B9.b titan_hcl spawn failed; continuing"),
+        }
+    }
+    if options.spawn_titan_hcl_api {
+        info!(
+            event = "BOOT_B9c_SPAWN_TITAN_HCL_API",
+            "B9.c spawning titan_hcl_api (Phase 11 peer, supervised)"
+        );
+        match kernel_supervisor.spawn_and_watch_titan_hcl_api() {
+            Ok(Some(handle)) => {
+                titan_hcl_api_watch_handle = Some(handle);
+                info!("B9.c titan_hcl_api watch task running");
+            }
+            Ok(None) => info!("B9.c titan_hcl_api spawn returned None (disabled)"),
+            Err(e) => warn!(err = ?e, "B9.c titan_hcl_api spawn failed; continuing"),
+        }
+    }
+
+    // B9.d: SPEC §11.B.5 / D-SPEC-149 — the kernel's FIRST inbound bus
+    // subscriber. Subscribes `KERNEL_API_RELOAD_REQUEST` over a BusClient to
+    // the kernel's own broker socket and forwards each command onto the api
+    // watch_loop's reload channel for the zero-downtime swap. Only meaningful
+    // when the api peer is supervised; spawned unconditionally (it just idles
+    // waiting for a command if the api isn't running).
+    let api_reload_subscriber_handle = crate::api_reload_subscriber::spawn_api_reload_subscriber(
+        bus_socket.clone(),
+        authkey.to_vec(),
+        kernel_supervisor.api_reload_sender(),
+        shutdown.clone(),
+    );
+
     info!(
         event = "BOOT_COMPLETE",
         boot_generation,
         spawned_substrate = options.spawn_substrate,
-        spawned_python = options.spawn_python,
+        spawned_python = options.spawn_guardian_hcl,
+        spawned_titan_hcl = options.spawn_titan_hcl,
+        spawned_titan_hcl_api = options.spawn_titan_hcl_api,
         "kernel boot complete; entering steady state"
     );
 
@@ -406,20 +690,61 @@ pub async fn run(cli: &Cli, options: KernelRunOptions) -> Result<KernelExitCode,
     kernel_supervisor.mark_shutdown_active();
     shutdown.notify_waiters();
 
-    // Send SIGTERM to children, give them DAEMON_SHUTDOWN_GRACE_S to exit
-    children.sigterm_all().await;
+    // SPEC §18.4 / RFP_supervision_lifecycle §7.D (Phase D.2) — explicitly
+    // SIGTERM every supervised child (substrate, guardian_hcl, titan_hcl,
+    // titan_hcl_api) NOW, while the bus broker is still alive. The legacy
+    // `children.sigterm_all()` is a no-op (the Phase-11 peers are owned by
+    // KernelChildSupervisor's watch tasks, never registered into the empty
+    // SpawnedChildren registry), so the real signal goes through the
+    // supervisor's pid bookkeeping. Under `KillMode=mixed` this is the ONLY
+    // thing that starts the children draining — systemd signals just the kernel
+    // ($MAINPID), and PDEATHSIG fires only on kernel exit (too late: the broker
+    // would already be gone). `mark_shutdown_active()` (above) ensures these
+    // exits are classified clean (no respawn).
+    children.sigterm_all().await; // retained: no-op today, future-proofs the registry path
+    kernel_supervisor.sigterm_children().await;
+
+    // Phase 1 — fast L0/L1 drain: the kernel-internal loops resolve on
+    // shutdown.notify_waiters(); substrate (L1) + guardian_hcl exit quickly.
+    // Bounded by KERNEL_SHUTDOWN_GRACE_S.
     let _ = tokio::time::timeout(Duration::from_secs_f64(KERNEL_SHUTDOWN_GRACE_S), async {
         let _ = circadian_handle.await;
         let _ = pi_handle.await;
         let _ = snapshot_handle.await;
         let _ = fastbus_handle.await;
+        if let Some(h) = config_watch_handle {
+            let _ = h.await;
+        }
         if let Some(h) = substrate_watch_handle {
             let _ = h.await;
         }
         if let Some(h) = python_watch_handle {
             let _ = h.await;
         }
+        // B9.d api reload subscriber exits on shutdown.notified().
+        let _ = api_reload_subscriber_handle.await;
     })
+    .await;
+
+    // Phase 2 — Python L2/L3 drain: keep the broker ALIVE until titan_hcl
+    // (orchestrator) + titan_hcl_api exit. titan_hcl drains its ~40 modules
+    // SEQUENTIALLY, each running a bus SAVE_NOW→SAVE_DONE handshake over THIS
+    // broker, so the broker must outlive the drain — that ordering is the whole
+    // §18.4 fix. Bounded by KERNEL_PYTHON_DRAIN_GRACE_S (< systemd
+    // TimeoutStopSec, the outer SIGKILL backstop); resolves early the instant
+    // both peers exit. Phase D.1's bus-independent self-save is the belt to
+    // this suspenders: even if the bound is hit, no worker loses data.
+    let _ = tokio::time::timeout(
+        Duration::from_secs_f64(KERNEL_PYTHON_DRAIN_GRACE_S),
+        async {
+            if let Some(h) = titan_hcl_watch_handle {
+                let _ = h.await;
+            }
+            if let Some(h) = titan_hcl_api_watch_handle {
+                let _ = h.await;
+            }
+        },
+    )
     .await;
 
     // Stop broker
@@ -449,6 +774,65 @@ pub async fn run(cli: &Cli, options: KernelRunOptions) -> Result<KernelExitCode,
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Write;
+
+    #[test]
+    fn read_api_bind_from_config_extracts_port_and_host() {
+        // SPEC §11.B.5 — the kernel must bind each Titan's CONFIGURED port
+        // (e.g. T3 = 7778), not a hardcoded default.
+        let f = tempfile_with("[network]\nx = 1\n\n[api]\nhost = \"127.0.0.1\"\nport = 7778\n");
+        let (host, port) = read_api_bind_from_config(f.path());
+        assert_eq!(host.as_deref(), Some("127.0.0.1"));
+        assert_eq!(port, Some(7778));
+        f.close();
+    }
+
+    #[test]
+    fn read_api_bind_from_config_missing_keys_and_file() {
+        // No [api] section → both None (caller falls back to env/default).
+        let f = tempfile_with("[network]\nx = 1\n");
+        assert_eq!(read_api_bind_from_config(f.path()), (None, None));
+        f.close();
+        // Unreadable file → (None, None), never panics.
+        assert_eq!(
+            read_api_bind_from_config(std::path::Path::new("/nonexistent/config.toml")),
+            (None, None)
+        );
+        // Malformed TOML → (None, None).
+        let bad = tempfile_with("this is not = = toml [[[");
+        assert_eq!(read_api_bind_from_config(bad.path()), (None, None));
+        bad.close();
+    }
+
+    /// Minimal self-cleaning temp file (no extra dep — writes under the test
+    /// tmp dir keyed by the calling test via a monotonic-ish unique name).
+    struct TmpCfg {
+        path: std::path::PathBuf,
+    }
+    impl TmpCfg {
+        fn path(&self) -> &std::path::Path {
+            &self.path
+        }
+        fn close(self) {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
+    fn tempfile_with(contents: &str) -> TmpCfg {
+        // Unique name from process id + a hash of the contents (Date/rand are
+        // unavailable in this workspace's test policy; contents differ per test).
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        std::hash::Hash::hash(contents, &mut hasher);
+        let h = std::hash::Hasher::finish(&hasher);
+        let path = std::env::temp_dir().join(format!(
+            "titan_kernel_api_cfg_test_{}_{}.toml",
+            std::process::id(),
+            h
+        ));
+        let mut file = std::fs::File::create(&path).expect("create temp config");
+        file.write_all(contents.as_bytes())
+            .expect("write temp config");
+        TmpCfg { path }
+    }
 
     #[test]
     fn kernel_error_to_exit_code_matches_spec_15() {

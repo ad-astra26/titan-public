@@ -31,6 +31,7 @@ import numpy as np
 
 from titan_hcl.core.state_registry import (
     CHI_STATE,
+    CODING_EXPLORER_STATE,
     EPOCH_COUNTER,
     HORMONAL_STATE,
     IDENTITY,
@@ -38,6 +39,7 @@ from titan_hcl.core.state_registry import (
     INNER_MIND_15D,
     INNER_SELF_INSIGHT,
     INNER_SPIRIT_45D,
+    SELF_REFLECTION_STATE,
     NEUROMOD_STATE,
     OUTER_BODY_5D,
     OUTER_MIND_15D,
@@ -59,7 +61,6 @@ from titan_hcl.logic.session3_state_specs import (
     ASSESSMENT_STATE_SPEC,
     OUTPUT_VERIFIER_STATE_SPEC,
     REFLEX_STATE_SPEC,
-    RL_STATE_SPEC,
     SOCIAL_PERCEPTION_STATE_SPEC,
     TIMECHAIN_STATE_SPEC,
 )
@@ -111,6 +112,7 @@ from titan_hcl.logic.spirit_state_specs import (
 from titan_hcl.logic.reasoning_state_specs import REASONING_STATE_SPEC
 from titan_hcl.logic.meta_reasoning_state_specs import META_REASONING_STATE_SPEC
 from titan_hcl.logic.meta_teacher_state_specs import META_TEACHER_STATE_SPEC
+from titan_hcl.logic.experience_stats_specs import EXPERIENCE_STATS_SPEC
 from titan_hcl.logic.guardian_state_specs import GUARDIAN_STATE_SPEC
 from titan_hcl.logic.llm_state_specs import LLM_STATE_SPEC
 from titan_hcl.logic.media_state_specs import MEDIA_STATE_SPEC
@@ -299,7 +301,7 @@ class ShmReaderBank:
         "_studio_state", "_expression_state", "_inner_perception_state",
         "_interface_advisor_state",
         "_assessment_state", "_agency_state", "_social_perception_state",
-        "_recorder_state", "_timechain_state", "_reflex_state",
+        "_timechain_state", "_reflex_state",
         "_output_verifier_state",
         "_body_state", "_mind_state", "_language_state",
         "_events_teacher_state",
@@ -312,6 +314,10 @@ class ShmReaderBank:
         # Each slot has one canonical producer (G21).
         "_soul_state", "_cgn_engine_state",
         "_reasoning_state", "_meta_reasoning_state", "_meta_teacher_state",
+        # 2026-06-22 — diagnostics read-side for /v6/cognition/{self-reflection,
+        # coding-explorer}; writer = self_reflection_worker (G21).
+        "_self_reflection_state", "_coding_explorer_state",
+        "_experience_stats",
         "_guardian_state", "_llm_state", "_media_state", "_msl_state",
         "_consciousness_age",
         # ARCH-MAP-HEALTH-OBSERVABILITY Class B (2026-05-26): consciousness_state.bin
@@ -441,8 +447,6 @@ class ShmReaderBank:
             AGENCY_STATE_SPEC, self.shm_root)
         self._social_perception_state = StateRegistryReader(
             SOCIAL_PERCEPTION_STATE_SPEC, self.shm_root)
-        self._recorder_state = StateRegistryReader(
-            RL_STATE_SPEC, self.shm_root)
         self._timechain_state = StateRegistryReader(
             TIMECHAIN_STATE_SPEC, self.shm_root)
         self._reflex_state = StateRegistryReader(
@@ -473,6 +477,18 @@ class ShmReaderBank:
             META_REASONING_STATE_SPEC, self.shm_root)
         self._meta_teacher_state = StateRegistryReader(
             META_TEACHER_STATE_SPEC, self.shm_root)
+        # 2026-06-22 — self_reflection_worker diagnostics slots (Track-2
+        # read-side completion). Writer = self_reflection_worker (G21).
+        self._self_reflection_state = StateRegistryReader(
+            SELF_REFLECTION_STATE, self.shm_root)
+        self._coding_explorer_state = StateRegistryReader(
+            CODING_EXPLORER_STATE, self.shm_root)
+        # §3L Phase 15 chunk 15.1 (D-SPEC-PHASE15) — experience_stats.bin
+        # reader. Writer is cognitive_worker (G21 single-writer;
+        # ExperienceOrchestrator instance). Replaces the retired
+        # ExperienceMemory.get_stats recompute-on-read path per G18.
+        self._experience_stats = StateRegistryReader(
+            EXPERIENCE_STATS_SPEC, self.shm_root)
         self._guardian_state = StateRegistryReader(
             GUARDIAN_STATE_SPEC, self.shm_root)
         self._llm_state = StateRegistryReader(
@@ -1233,13 +1249,8 @@ class ShmReaderBank:
         return self._read_msgpack_variable(
             self._social_perception_state, "social_perception_state")
 
-    def read_recorder_state(self) -> dict[str, Any] | None:
-        """RecorderStatePublisher payload — programs, current_program_id,
-        dream_quality, training_loss_ema, transitions, last_train_ts, ts.
-        Producer: recorder_worker (formerly rl_worker; slot path is
-        recorder_state.bin per RL_STATE_SLOT = 'recorder_state')."""
-        return self._read_msgpack_variable(
-            self._recorder_state, "recorder_state")
+    # read_recorder_state RETIRED — the recorder_state.bin slot + its
+    # recorder_worker producer are gone (RFP_synthesis_decision_authority P1).
 
     def read_timechain_state(self) -> dict[str, Any] | None:
         """TimechainStatePublisher payload — tx_latency_norm,
@@ -1257,7 +1268,8 @@ class ShmReaderBank:
 
     def read_output_verifier_state(self) -> dict[str, Any] | None:
         """OutputVerifierStatePublisher payload — verified_count,
-        rejected_count, sovereignty_score, threats_24h,
+        rejected_count, output_integrity (verified/(verified+rejected) — a
+        verifier-owned metric, NOT the sovereignty score S), threats_24h,
         recent_rejections_digest, ts. Producer: output_verifier_worker."""
         return self._read_msgpack_variable(
             self._output_verifier_state, "output_verifier_state")
@@ -1357,6 +1369,28 @@ class ShmReaderBank:
         return self._read_msgpack_variable(
             self._meta_teacher_state, "meta_teacher_state")
 
+    def read_self_reflection_state(self) -> dict[str, Any] | None:
+        """SelfReasoningEngine.get_stats() snapshot — {titan_id, stats,
+        last_dream_state, ts}. Producer: self_reflection_worker (G21). Backs
+        /v6/cognition/self-reflection (2026-06-22 Track-2 read-side completion)."""
+        return self._read_msgpack_variable(
+            self._self_reflection_state, "self_reflection_state")
+
+    def read_coding_explorer_state(self) -> dict[str, Any] | None:
+        """CodingExplorer.get_stats() snapshot — {titan_id, stats,
+        sandbox_disabled, sandbox_last_status, ts}. Producer:
+        self_reflection_worker (G21). Backs /v6/cognition/coding-explorer."""
+        return self._read_msgpack_variable(
+            self._coding_explorer_state, "coding_explorer_state")
+
+    def read_experience_stats(self) -> dict[str, Any] | None:
+        """ExperienceStatsPublisher payload — total_records, undistilled,
+        total_wisdom, by_domain{domain→{count, avg_score, success_rate}},
+        schema_version, ts. Producer: cognitive_worker (ExperienceOrchestrator).
+        §3L Phase 15 chunk 15.1 — replaces frozen ExperienceMemory.get_stats."""
+        return self._read_msgpack_variable(
+            self._experience_stats, "experience_stats")
+
     def read_guardian_state(self) -> dict[str, Any] | None:
         """GuardianStatePublisher payload — per-module status (state, pid,
         rss_mb, uptime, layer, etc.). Producer: guardian (Python L1)."""
@@ -1452,7 +1486,6 @@ class ShmReaderBank:
             ("assessment_state", self._assessment_state),
             ("agency_state", self._agency_state),
             ("social_perception_state", self._social_perception_state),
-            ("recorder_state", self._recorder_state),
             ("timechain_state", self._timechain_state),
             ("reflex_state", self._reflex_state),
             ("output_verifier_state", self._output_verifier_state),

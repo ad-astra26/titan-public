@@ -106,7 +106,7 @@ def test_bus_request_response():
 def test_guardian_register():
     """Guardian registers module specs."""
     from titan_hcl.bus import DivineBus
-    from titan_hcl.guardian import Guardian, ModuleSpec
+    from titan_hcl.guardian_hcl import Guardian, ModuleSpec
 
     bus = DivineBus()
     g = Guardian(bus)
@@ -119,7 +119,7 @@ def test_guardian_register():
 def test_guardian_start_stop():
     """Guardian starts and stops a module process."""
     from titan_hcl.bus import DivineBus
-    from titan_hcl.guardian import Guardian, ModuleSpec, ModuleState
+    from titan_hcl.guardian_hcl import Guardian, ModuleSpec, ModuleState
 
     bus = DivineBus(multiprocess=True)
     g = Guardian(bus)
@@ -143,7 +143,7 @@ def test_guardian_start_stop():
 def test_guardian_status():
     """Guardian.get_status() returns module info."""
     from titan_hcl.bus import DivineBus
-    from titan_hcl.guardian import Guardian, ModuleSpec
+    from titan_hcl.guardian_hcl import Guardian, ModuleSpec
 
     bus = DivineBus()
     g = Guardian(bus)
@@ -212,7 +212,7 @@ def _echo_worker(recv_queue, send_queue, name, config):
 def test_cross_process_ipc():
     """Test full cross-process IPC: Core → Bus → Worker → SendQueue → Bus → reply."""
     from titan_hcl.bus import DivineBus
-    from titan_hcl.guardian import Guardian, ModuleSpec, ModuleState
+    from titan_hcl.guardian_hcl import Guardian, ModuleSpec, ModuleState
 
     bus = DivineBus(multiprocess=True)
     g = Guardian(bus)
@@ -230,14 +230,14 @@ def test_cross_process_ipc():
     assert routed >= 1, f"MODULE_READY not received (routed={routed})"
 
     # Guardian processes the ready message from bus
-    g.monitor_tick()
+    Supervisor(g.bus, g).monitor_tick()
     info = g._modules["echo"]
     # State may still be STARTING if the MODULE_READY was routed to guardian's
     # bus queue but not processed yet. Run another tick.
     if info.state != ModuleState.RUNNING:
         time.sleep(0.5)
         g.drain_send_queues()
-        g.monitor_tick()
+        Supervisor(g.bus, g).monitor_tick()
     assert info.state in (ModuleState.RUNNING, ModuleState.STARTING)
 
     # Send a QUERY through the bus to the echo worker
@@ -269,7 +269,7 @@ def test_cross_process_ipc():
 def test_guardian_drain_send_queues():
     """Guardian.drain_send_queues routes worker messages to bus."""
     from titan_hcl.bus import DivineBus
-    from titan_hcl.guardian import Guardian, ModuleSpec
+    from titan_hcl.guardian_hcl import Guardian, ModuleSpec
 
     bus = DivineBus(multiprocess=True)
     g = Guardian(bus)
@@ -409,30 +409,29 @@ def test_proxy_creation():
     Phase C trinity-in-Rust: the body/mind/spirit proxies became Rust-backed
     SHM readers (BodyProxy/MindProxy construct but do NOT subscribe to the
     bus; SpiritProxy was removed entirely). The bus-subscribing proxies are
-    memory/rl/llm — those are what this test wires + asserts."""
+    memory/llm — those are what this test wires + asserts. (The `rl` proxy
+    RLProxy was retired with the offline-RL subsystem,
+    RFP_synthesis_decision_authority P1.)"""
     from titan_hcl.bus import DivineBus
-    from titan_hcl.guardian import Guardian
+    from titan_hcl.guardian_hcl import Guardian
     from titan_hcl.proxies.memory_proxy import MemoryProxy
-    from titan_hcl.proxies.rl_proxy import RLProxy
     from titan_hcl.proxies.llm_proxy import LLMProxy
 
     bus = DivineBus()
     guardian = Guardian(bus)
 
     mem = MemoryProxy(bus, guardian)
-    rl = RLProxy(bus, guardian)
     llm = LLMProxy(bus, guardian)
 
     # The bus-wired proxies should have subscribed to the bus.
     assert "memory_proxy" in bus.modules
-    assert "rl_proxy" in bus.modules
     assert "llm_proxy" in bus.modules
 
 
 def test_mind_proxy_routes_to_worker():
     """MindProxy sends QUERY via bus, worker echoes back."""
     from titan_hcl.bus import DivineBus
-    from titan_hcl.guardian import Guardian, ModuleSpec, ModuleState
+    from titan_hcl.guardian_hcl import Guardian, ModuleSpec, ModuleState
 
     bus = DivineBus(multiprocess=True)
     guardian = Guardian(bus)
@@ -454,7 +453,7 @@ def test_mind_proxy_routes_to_worker():
             break
     assert routed >= 1, "MODULE_READY not received"
 
-    guardian.monitor_tick()
+    Supervisor(guardian.bus, guardian).monitor_tick()
 
     # Create MindProxy and query mood
     from titan_hcl.proxies.mind_proxy import MindProxy
@@ -477,7 +476,7 @@ def test_mind_proxy_routes_to_worker():
 def test_body_proxy_routes_to_worker():
     """BodyProxy sends QUERY via bus, worker returns tensor."""
     from titan_hcl.bus import DivineBus
-    from titan_hcl.guardian import Guardian, ModuleSpec
+    from titan_hcl.guardian_hcl import Guardian, ModuleSpec
 
     bus = DivineBus(multiprocess=True)
     guardian = Guardian(bus)
@@ -503,7 +502,7 @@ def test_body_proxy_routes_to_worker():
     # Process ready message
     for _ in range(3):
         guardian.drain_send_queues()
-        guardian.monitor_tick()
+        Supervisor(guardian.bus, guardian).monitor_tick()
         time.sleep(0.2)
 
     # Create BodyProxy and query tensor

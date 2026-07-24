@@ -32,6 +32,63 @@ class TestHormonalPressure:
         h.accumulate(stimulus=0.0, dt=1.0)
         assert h.level < 1.0
 
+    def test_consume_depletes_level_and_sets_emergent_refractory(self):
+        """consume() (2026-06-01) spends the hormone: proportional level
+        depletion PLUS an emergent refractory proportional to the fraction
+        spent, so an expressed drive subsides and rebuilds at the hormone's own
+        (refractory_decay/maturity-governed) pace — no clock."""
+        h = self._make(refractory_strength=0.8)
+        h.level = 1.0
+        h.refractory = 0.0
+        delta = h.consume(0.5)
+        assert 0.0 < h.level < 1.0          # depleted, not zeroed
+        assert delta == pytest.approx(1.0 - h.level)
+        # refractory raised proportional to spent fraction (0.8 * frac), > 0,
+        # and it decays emergently via accumulate() (not a fixed interval).
+        frac = min(1.0, 0.5 / (1.0 + 0.1))
+        assert h.refractory == pytest.approx(0.8 * frac)
+
+    def test_consume_refractory_suppresses_reaccumulation(self):
+        """The emergent rest is real: a high refractory (as consume() sets)
+        damps accumulate()'s secretion vs a rested hormone — same level, same
+        stimulus, kept well below the chi capacity ceiling so the difference is
+        the refractory, not the cap."""
+        rested = self._make(decay_rate=0.0); rested.level = 0.1; rested.refractory = 0.0
+        spent = self._make(decay_rate=0.0); spent.level = 0.1; spent.refractory = 0.8
+        rested.accumulate(stimulus=0.1, dt=1.0)
+        spent.accumulate(stimulus=0.1, dt=1.0)
+        assert spent.level < rested.level   # refractory damped the rebuild
+
+    def test_consume_refractory_never_lowers_existing(self):
+        """consume() takes the MAX with existing refractory — never reduces an
+        already-suppressing rest."""
+        h = self._make(refractory_strength=0.2)
+        h.level = 1.0
+        h.refractory = 0.9
+        h.consume(0.1)                # would set a small refractory
+        assert h.refractory == 0.9    # existing higher refractory preserved
+
+    def test_consume_zero_or_negative_is_noop(self):
+        h = self._make()
+        h.level = 0.7
+        assert h.consume(0.0) == 0.0
+        assert h.consume(-0.3) == 0.0
+        assert h.level == 0.7
+
+    def test_consume_low_level_not_zeroed_by_flat_depletion(self):
+        """The proportional formula bounds the ABSOLUTE loss so a small hormone
+        isn't killed by a flat depletion (the IMPULSE-at-0.008 case it was
+        designed for). A naive `level -= 0.13` would zero a 0.05 hormone;
+        proportional consumption leaves some, and removes less in absolute
+        terms than from a high hormone."""
+        lo = self._make(); lo.level = 0.05
+        hi = self._make(); hi.level = 1.0
+        lo_loss = lo.consume(0.13)
+        hi_loss = hi.consume(0.13)
+        assert lo.level > 0.0          # not zeroed (flat 0.13 would kill it)
+        assert lo_loss < 0.13          # absolute loss bounded below flat amount
+        assert lo_loss < hi_loss       # low hormone loses less in absolute terms
+
     def test_fire_at_threshold(self):
         h = self._make(fire_threshold=0.1)
         # Accumulate enough to fire

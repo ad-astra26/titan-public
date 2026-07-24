@@ -10,7 +10,8 @@ X-posting code (SocialXGateway boot + ArchetypeDispatcher + SocialPressureMeter
 ACTIVE UNDER: ``microkernel.social_worker_enabled = true`` ONLY.
 Under the flag = false, the legacy ``spirit_worker`` (or its slim shim) owns
 the X-posting code path per Maker D3(b) parity discipline. social_worker exits
-early (after MODULE_READY) so no double-poster work runs simultaneously.
+early (Phase 11: after SHM slot=booted; legacy boot-signal emit deleted per
+locked D2 / no-shim policy) so no double-poster work runs simultaneously.
 
 Owns (after chunks 9B-9F land):
   - ``SocialXGateway`` (X/Twitter posting; `titan_hcl/logic/social_x_gateway.py`)
@@ -56,11 +57,14 @@ from __future__ import annotations
 import logging
 import os
 import sys
+import threading
 import time
 from queue import Empty
 
 from titan_hcl import bus
 from titan_hcl.core.state_registry import resolve_titan_id
+from titan_hcl.core.module_error_handler import with_error_envelope
+from titan_hcl.errors import Severity as _phase11_sev
 
 logger = logging.getLogger(__name__)
 
@@ -68,11 +72,16 @@ logger = logging.getLogger(__name__)
 # (social_worker is lower priority + lower update cadence).
 _HEARTBEAT_INTERVAL_S = 30.0
 _POLL_INTERVAL_S = 0.2
+_STATE_CHECKPOINT_INTERVAL_S = 300.0   # periodic social-pressure disk checkpoint
 # Phase C-S9 chunk 9Q — post-dispatch orchestration tick cadence. Matches
 # legacy spirit_worker which gated the same block on
 # `_msl_tick_count % 30 == 0` at 1 Hz tick → ~30s. Configurable via
 # `[social_x].post_dispatch_tick_interval_seconds` in titan_hcl/config.toml.
 _DEFAULT_POST_DISPATCH_TICK_INTERVAL_S = 30.0
+# C3 (rFP_haov_efficacy_closure §3E) — cadence for pulling language's verified
+# HAOV concepts (cgn.get_cross_insights("social")) for the social engage-bias.
+# Coarse: verified rules change slowly; the reply gate reads the cache.
+_CROSS_INSIGHTS_QUERY_INTERVAL_S = 120.0
 
 # Subscribe topics — chunk 9D adds the §4.C-spec'd subscriptions + 5 catalyst
 # types. Polling-broadcast subscriptions (chunk 9O) join non-canonically.
@@ -104,9 +113,31 @@ _SOCIAL_WORKER_SUBSCRIBE_TOPICS = [
     # preserves SOLE-sanctioned-X-path — health_monitor never instantiates
     # a second SocialXGateway in its own process.
     bus.HEAL_REQUEST,
+    # Phase 11 §11.I.3 probe handler.
+    bus.MODULE_PROBE_REQUEST,
+    # C3 (rFP_haov_efficacy_closure §3E) — cgn replies to the periodic
+    # get_cross_insights("social") QUERY on this type; handler caches language's
+    # verified HAOV concepts on the gateway for the engage-bias. Same delivery
+    # mechanism language_worker uses for its cross-insights pull.
+    bus.QUERY_RESPONSE,
 ]
 
 
+# Phase 11 §11.I.5 (Chunk 11N) — module-level readiness sentinel; gates
+# SHM-slot heartbeat() (legacy bus heartbeat fires unconditionally for
+# the boot window so guardian_HCL's stale-heartbeat detector doesn't
+# kill a slow boot).
+from titan_hcl.modules._heartbeat_grace import (
+    boot_deadline_from_now, shm_heartbeat_allowed,
+)
+from titan_hcl.params import get_params
+from titan_hcl.params import load_titan_params
+
+_WORKER_READY: bool = False
+_BOOT_DEADLINE = None  # boot-grace deadline (monotonic); None=no grace
+
+
+@with_error_envelope(module_name="social_worker", subsystem="entry", severity=_phase11_sev.FATAL)
 def social_worker_main(recv_queue, send_queue, name: str, config: dict) -> None:
     """Main loop for the social_worker subprocess.
 
@@ -140,25 +171,53 @@ def social_worker_main(recv_queue, send_queue, name: str, config: dict) -> None:
     except Exception as _err:
         logger.debug("[SocialWorker] pdeathsig install skipped: %s", _err)
 
+    global _WORKER_READY, _BOOT_DEADLINE
+    _WORKER_READY = False
+    _BOOT_DEADLINE = boot_deadline_from_now()
+
     titan_id = resolve_titan_id()
     boot_ts = time.time()
+
+    # ── Phase 11 §11.I.5 (Chunk 11N) — SHM state-slot writer ──
+    # Constructed BEFORE flag-resolution + slow gateway init so the slot
+    # publishes state="starting" immediately.
+    _state_writer = None
+    try:
+        from titan_hcl.core.module_state import (
+            BootPriority,
+            ModuleStateWriter,
+        )
+        _state_writer = ModuleStateWriter(
+            module_name=name,
+            layer="L2",
+            boot_priority=BootPriority.OPTIONAL_POST_BOOT,
+        )
+        _state_writer.write_state("starting")
+    except Exception as _sw_err:  # noqa: BLE001
+        logger.warning(
+            "[SocialWorker] Phase 11 ModuleStateWriter init failed: %s",
+            _sw_err)
 
     # === Flag-gated activation ===
     # Under social_worker_enabled=false: spirit_worker (or its slim shim) owns
     # X-posting per Maker D3(b). Skeleton no-ops so guardian doesn't restart-loop.
     # Registration in legacy_core.py is also flag-gated; this check is defensive.
     flag_on = bool(
-        (config or {}).get("microkernel", {}).get("social_worker_enabled", False))
+        get_params("microkernel").get("social_worker_enabled", False))
     if not flag_on:
         logger.info(
             "[SocialWorker] microkernel.social_worker_enabled=false — "
             "legacy spirit_worker owns X-posting in this mode. "
             "Entering heartbeat-only no-op loop.")
-        _send_msg(send_queue, bus.MODULE_READY, name, "guardian", {
-            "titan_id": titan_id, "ts": boot_ts, "flag_off_noop": True,
-            "chunk": "9A",
-        })
-        _heartbeat_loop(recv_queue, send_queue, name, flag_off=True)
+        # Phase 11 §11.I.2 — slot=booted (legacy boot-signal emit deleted).
+        _WORKER_READY = True
+        if _state_writer is not None:
+            try:
+                _state_writer.write_state("booted")
+            except Exception:  # noqa: BLE001
+                pass
+        _heartbeat_loop(recv_queue, send_queue, name, flag_off=True,
+                        state_writer=_state_writer)
         return
 
     logger.info(
@@ -175,7 +234,7 @@ def social_worker_main(recv_queue, send_queue, name: str, config: dict) -> None:
     state_refs["boot_ts"] = boot_ts
 
     # === MODULE-SPECIFIC: per-Titan polling-mode determination (chunk 9M) ===
-    social_x_cfg = (config or {}).get("social_x", {}) or {}
+    social_x_cfg = get_params("social_x") or {}
     canonical_poller = social_x_cfg.get("canonical_poller_titan_id", "T1")
     is_canonical_poller = (canonical_poller == "" or canonical_poller == titan_id)
     state_refs["is_canonical_poller"] = is_canonical_poller
@@ -186,12 +245,30 @@ def social_worker_main(recv_queue, send_queue, name: str, config: dict) -> None:
         else "FLEET-CONSUMER (subscribes to broadcasts from %s)" % canonical_poller,
         canonical_poller, titan_id,
     )
+    # Fleet X-Engagement partition roster check (RFP_fleet_x_engagement_
+    # coordination Q6): if this Titan's id is NOT in engagement_fleet, the
+    # deterministic author-hash partition will NEVER assign it any author →
+    # it silently does zero outer-engagement. Surface that loudly; a roster
+    # that differs across boxes is the one real footgun of this design.
+    if social_x_cfg.get("engagement_partition_enabled", True):
+        _eng_fleet = social_x_cfg.get("engagement_fleet", ["T1", "T2", "T3"])
+        if titan_id not in (_eng_fleet or []):
+            logger.warning(
+                "[SocialWorker] ⚠ engagement_partition: this titan_id=%r is NOT "
+                "in engagement_fleet=%r → it will engage ZERO authors. Fix the "
+                "[social_x].engagement_fleet roster (MUST be identical + include "
+                "every posting Titan across all boxes).", titan_id, _eng_fleet)
 
-    _send_msg(send_queue, bus.MODULE_READY, name, "guardian", {
-        "titan_id": titan_id, "ts": boot_ts,
-        "chunk": "9E",
-        "is_canonical_poller": is_canonical_poller,
-    })
+    # ── Phase 11 §11.I.2 — slot transition: starting → booted ──
+    # (legacy boot-signal bus emit deleted per locked D2 / no-shim policy)
+    _WORKER_READY = True
+    if _state_writer is not None:
+        try:
+            _state_writer.write_state("booted")
+        except Exception as _swb_err:  # noqa: BLE001
+            logger.warning(
+                "[SocialWorker] Phase 11 write_state(booted) failed: %s",
+                _swb_err)
 
     # === SHM state publisher (chunk 9E) ===
     # 1Hz daemon thread writing social_x_state.bin per G21 single-writer rule.
@@ -214,7 +291,8 @@ def social_worker_main(recv_queue, send_queue, name: str, config: dict) -> None:
         is_canonical_poller=is_canonical_poller)
 
     # === Main loop with bus dispatcher (chunks 9A skeleton + 9D dispatcher) ===
-    _main_loop(recv_queue, send_queue, name, state_refs, config)
+    _main_loop(recv_queue, send_queue, name, state_refs, config,
+               state_writer=_state_writer)
 
 
 def _init_post_dispatch_orchestrator(state_refs: dict, name: str,
@@ -242,10 +320,9 @@ def _init_post_dispatch_orchestrator(state_refs: dict, name: str,
         _api_port = 7777
         _internal_key = ""
         try:
-            from titan_hcl.config_loader import load_titan_config
-            _cfg = load_titan_config() or {}
-            _api_port = int(_cfg.get("api", {}).get("port", 7777))
-            _internal_key = _cfg.get("api", {}).get("internal_key", "") or ""
+            _cfg = load_titan_params() or {}
+            _api_port = int(get_params("api").get("port", 7777))
+            _internal_key = get_params("api").get("internal_key", "") or ""
         except Exception:
             pass
         orchestrator = PostDispatchOrchestrator(
@@ -301,7 +378,8 @@ def _start_state_publisher(state_refs: dict, titan_id: str) -> None:
                 "(slot=social_x_state, 1Hz)")
 
 
-def _heartbeat_loop(recv_queue, send_queue, name: str, *, flag_off: bool) -> None:
+def _heartbeat_loop(recv_queue, send_queue, name: str, *, flag_off: bool,
+                    state_writer: object | None = None) -> None:
     """Heartbeat-only main loop — handles MODULE_SHUTDOWN cleanly. Used under
     flag-false (no-op mode). Chunk 9A scope."""
     last_heartbeat = 0.0
@@ -312,20 +390,39 @@ def _heartbeat_loop(recv_queue, send_queue, name: str, *, flag_off: bool) -> Non
         if now - last_heartbeat >= _HEARTBEAT_INTERVAL_S:
             _send_heartbeat(send_queue, name, extra={
                 "flag_off": flag_off, "chunk": "9A",
-            })
+            }, state_writer=state_writer)
             last_heartbeat = now
         try:
             msg = recv_queue.get(timeout=_POLL_INTERVAL_S)
         except Empty:
             continue
         msg_type = msg.get("type") if isinstance(msg, dict) else None
+        # Phase 11 §11.I.3 probe handler (flag-off branch).
+        if msg_type == bus.MODULE_PROBE_REQUEST and state_writer is not None:
+            try:
+                from titan_hcl.core.probe_dispatcher import (
+                    handle_module_probe_request,
+                )
+                handle_module_probe_request(
+                    msg,
+                    probe_fn=None,
+                    send_queue=send_queue,
+                    module_name=name,
+                    state_writer=state_writer,
+                )
+            except Exception as _probe_err:  # noqa: BLE001
+                logger.warning(
+                    "[SocialWorker] MODULE_PROBE_REQUEST handler failed: %s",
+                    _probe_err)
+            continue
         if msg_type == bus.MODULE_SHUTDOWN:
             logger.info("[SocialWorker] MODULE_SHUTDOWN received — exiting.")
             shutdown_requested = True
 
 
 def _main_loop(recv_queue, send_queue, name: str, state_refs: dict,
-               config: dict | None = None) -> None:
+               config: dict | None = None,
+               state_writer: object | None = None) -> None:
     """Active main loop with bus dispatcher. Chunk 9D adds catalyst event
     handling. Chunks 9F/9N/9O extend with publishers + polling subscribers.
     Chunk 9G/9H consume archetype dispatch + Observatory state.
@@ -337,9 +434,13 @@ def _main_loop(recv_queue, send_queue, name: str, state_refs: dict,
     last_heartbeat = 0.0
     last_post_dispatch = 0.0
     last_emotion_check = 0.0
+    last_cross_insights = 0.0
+    last_state_checkpoint = time.time()  # first checkpoint ~5min after boot
+    _ckpt_thread = [None]                 # single-slot non-blocking writer
     shutdown_requested = False
     meter = state_refs.get("social_pressure_meter")
     orchestrator = state_refs.get("post_dispatch_orchestrator")
+    gateway = state_refs.get("social_x_gateway")
 
     # D-SPEC-66 v1.11.0 PLAN §1.4 — emotion-shift catalyst (D8-3 site
     # #4 close). Reuses existing infrastructure: ShmReaderBank.read_
@@ -373,7 +474,7 @@ def _main_loop(recv_queue, send_queue, name: str, state_refs: dict,
     # set up front, not per-tick).
     tick_interval = _DEFAULT_POST_DISPATCH_TICK_INTERVAL_S
     try:
-        social_x_cfg = (config or {}).get("social_x", {}) or {}
+        social_x_cfg = get_params("social_x") or {}
         tick_interval = float(social_x_cfg.get(
             "post_dispatch_tick_interval_seconds",
             _DEFAULT_POST_DISPATCH_TICK_INTERVAL_S))
@@ -388,8 +489,29 @@ def _main_loop(recv_queue, send_queue, name: str, state_refs: dict,
                 "gateway_alive": state_refs.get("social_x_gateway") is not None,
                 "meter_alive": meter is not None,
                 "orchestrator_alive": orchestrator is not None,
-            })
+            }, state_writer=state_writer)
             last_heartbeat = now
+
+        # ── Periodic social-pressure disk checkpoint (survives ANY crash) ──
+        # meter.save_state() otherwise fires only on graceful SAVE_NOW, so an
+        # ungraceful death (shm_pid_dead / SIGKILL) loses urge accumulation +
+        # pending catalysts since boot. Offloaded to a single-slot daemon thread
+        # so the disk write never blocks the heartbeat under IO/swap pressure.
+        if (meter is not None
+                and now - last_state_checkpoint > _STATE_CHECKPOINT_INTERVAL_S
+                and (_ckpt_thread[0] is None or not _ckpt_thread[0].is_alive())):
+            last_state_checkpoint = now
+
+            def _do_ckpt(_m=meter):
+                try:
+                    _m.save_state()
+                except Exception as _ckpt_err:  # noqa: BLE001
+                    logger.warning(
+                        "[SocialWorker] periodic checkpoint failed: %s",
+                        _ckpt_err)
+            _ckpt_thread[0] = threading.Thread(
+                target=_do_ckpt, daemon=True, name="social-checkpoint")
+            _ckpt_thread[0].start()
 
         # Post-dispatch tick — chunk 9Q. Inline-runs the migrated
         # spirit_worker:7770-8400 orchestration loop. Best-effort: errors
@@ -445,18 +567,75 @@ def _main_loop(recv_queue, send_queue, name: str, state_refs: dict,
                     "[SocialWorker] emotion-shift tick raised: %s",
                     _emo_err)
 
+        # C3 (rFP_haov_efficacy_closure §3E) — periodic pull of language's verified
+        # HAOV concepts for the engage-bias. Fire-and-forget QUERY; the reply lands
+        # on the QUERY_RESPONSE handler below → gateway.set_verified_haov_concepts.
+        # Inert until a concept-grounding verified rule crystallizes (today's are
+        # all impasse-type, filtered upstream) → no live reply-gate change yet.
+        if (gateway is not None
+                and now - last_cross_insights >= _CROSS_INSIGHTS_QUERY_INTERVAL_S):
+            last_cross_insights = now
+            _send_msg(send_queue, bus.QUERY, name, "cgn",
+                      {"action": "get_cross_insights", "consumer": "social"})
+
         try:
             msg = recv_queue.get(timeout=_POLL_INTERVAL_S)
         except Empty:
             continue
 
         msg_type = msg.get("type") if isinstance(msg, dict) else None
+        # ── C3 (§3E) — cross-insights reply → cache language's verified concepts ──
+        if msg_type == bus.QUERY_RESPONSE:
+            try:
+                _qr_p = msg.get("payload") or {}
+                if (_qr_p.get("action") == "get_cross_insights"
+                        and gateway is not None):
+                    _verified = [
+                        i for i in (_qr_p.get("insights") or [])
+                        if isinstance(i, dict)
+                        and i.get("source") == "haov_verified"]
+                    gateway.set_verified_haov_concepts(_verified)
+                    if _verified:
+                        logger.info(
+                            "[SocialWorker] C3: %d verified HAOV concept(s) "
+                            "cached for engage-bias", len(_verified))
+            except Exception as _qr_err:
+                logger.debug(
+                    "[SocialWorker] QUERY_RESPONSE handler error: %s", _qr_err)
+            continue
+        # ── Phase 11 §11.I.3 — MODULE_PROBE_REQUEST handler ──
+        if msg_type == bus.MODULE_PROBE_REQUEST and state_writer is not None:
+            try:
+                from titan_hcl.core.probe_dispatcher import (
+                    handle_module_probe_request,
+                )
+                handle_module_probe_request(
+                    msg,
+                    probe_fn=None,
+                    send_queue=send_queue,
+                    module_name=name,
+                    state_writer=state_writer,
+                )
+            except Exception as _probe_err:  # noqa: BLE001
+                logger.warning(
+                    "[SocialWorker] MODULE_PROBE_REQUEST handler failed: %s",
+                    _probe_err)
+            continue
         if msg_type == bus.MODULE_SHUTDOWN:
             logger.info("[SocialWorker] MODULE_SHUTDOWN received — exiting.")
             shutdown_requested = True
             continue
         if msg_type == bus.SAVE_NOW:
-            # Chunk 9E adds SHM-slot write here.
+            # Persist social-pressure meter state (urge accumulator, catalyst
+            # queue, post counters, circuit breaker). Best-effort, synchronous
+            # here since SAVE_NOW is a graceful checkpoint (orchestrator stop()).
+            if meter is not None:
+                try:
+                    meter.save_state()
+                except Exception as _saverr:  # noqa: BLE001
+                    logger.warning(
+                        "[SocialWorker] SAVE_NOW meter persist failed: %s",
+                        _saverr)
             continue
 
         # === Catalyst event dispatch (chunk 9D + 9I — generic SOCIAL_CATALYST) ===
@@ -730,7 +909,7 @@ def _init_social_x_gateway(config: dict, name: str, send_queue) -> dict:
     # Inject OutputVerifier for security gating of X posts/replies
     try:
         from titan_hcl.logic.output_verifier import OutputVerifier
-        wallet_path = (config.get("network", {}) or {}).get(
+        wallet_path = (get_params("network") or {}).get(
             "wallet_keypair_path", "data/titan_identity_keypair.json")
         gateway.set_output_verifier(OutputVerifier(
             titan_id=titan_id, data_dir="data/timechain",
@@ -765,8 +944,7 @@ def _init_social_x_gateway(config: dict, name: str, send_queue) -> dict:
         import httpx
         api_port = 7777
         try:
-            from titan_hcl.config_loader import load_titan_config
-            api_port = int(load_titan_config().get("api", {}).get("port", 7777))
+            api_port = int(get_params("api").get("port", 7777))
         except Exception:
             pass
         gate_url = f"http://127.0.0.1:{api_port}/v4/metabolism/evaluate-gate"
@@ -815,6 +993,15 @@ def _init_social_x_gateway(config: dict, name: str, send_queue) -> dict:
     gateway.set_post_success_callback(_x_post_published_callback)
     logger.info("[SocialWorker] X_POST_PUBLISHED bus publisher injected")
 
+    # RFP_cgn_loop_closure §7.D (C3, INV-LOOP-6) — when a verified HAOV rule
+    # influences a social engage decision, tell cgn_worker to credit the rule's
+    # source consumer (used_for_action). cgn owns the trackers (G21); we signal.
+    def _haov_rule_applied_emitter(source_consumer: str, rule: str) -> None:
+        _send_msg(send_queue, bus.CGN_HAOV_RULE_APPLIED, name, "cgn",
+                  {"source_consumer": source_consumer,
+                   "applying_consumer": "social", "rule": rule, "count": 1})
+    gateway.set_haov_apply_emitter(_haov_rule_applied_emitter)
+
     state_refs["social_x_gateway"] = gateway
     logger.info("[SocialWorker] SocialXGateway v3 booted: db=%s/social_x.db",
                 data_dir)
@@ -834,7 +1021,7 @@ def _init_pressure_meter(config: dict):
     keeps running)."""
     try:
         from titan_hcl.logic.social_pressure import SocialPressureMeter
-        sp_cfg = (config or {}).get("social_presence", {}) or {}
+        sp_cfg = get_params("social_presence") or {}
         meter = SocialPressureMeter(sp_cfg)
         logger.info("[SocialWorker] SocialPressureMeter booted "
                     "(threshold=%.1f, urge_restored=%.1f, catalysts_restored=%d)",
@@ -863,12 +1050,22 @@ def _send_msg(send_queue, msg_type: str, src: str, dst: str,
         logger.debug("[SocialWorker] _send_msg(%s) failed: %s", msg_type, _err)
 
 
-def _send_heartbeat(send_queue, name: str, extra: dict | None = None) -> None:
-    """Emit MODULE_HEARTBEAT for guardian liveness."""
+def _send_heartbeat(send_queue, name: str, extra: dict | None = None,
+                    state_writer: object | None = None) -> None:
+    """Emit MODULE_HEARTBEAT for guardian liveness.
+
+    Phase 11 §11.I.5: also publishes state_writer.heartbeat() on the SHM
+    slot once _WORKER_READY is True. SHM writes are best-effort.
+    """
     payload = {"ts": time.time()}
     if extra:
         payload.update(extra)
     _send_msg(send_queue, bus.MODULE_HEARTBEAT, name, "guardian", payload)
+    if state_writer is not None and shm_heartbeat_allowed(_WORKER_READY, _BOOT_DEADLINE):
+        try:
+            state_writer.heartbeat()
+        except Exception:  # noqa: BLE001 — never crash the heartbeat
+            pass
 
 
 # ── SPEC v1.12.0 §9.B health_monitor_worker — D-SPEC-67 HEAL_REQUEST handler ──
@@ -951,12 +1148,10 @@ def _handle_heal_request(payload: dict, state_refs: dict,
                 # Defense-in-depth fallback: direct config loader
                 # mirroring the gateway's resolution chain by hand.
                 try:
-                    from titan_hcl.config_loader import (
-                        load_titan_config)
-                    full_cfg = load_titan_config(force_reload=True)
-                    sx_cfg = full_cfg.get("social_x") or {}
-                    sage_cfg = full_cfg.get("stealth_sage") or {}
-                    tw_cfg = full_cfg.get("twitter_social") or {}
+                    full_cfg = load_titan_params(force_reload=True)
+                    sx_cfg = get_params("social_x") or {}
+                    sage_cfg = get_params("stealth_sage") or {}
+                    tw_cfg = get_params("twitter_social") or {}
                     api_key = (sx_cfg.get("api_key", "")
                                 or sage_cfg.get("twitterapi_io_key", "")
                                 or "")

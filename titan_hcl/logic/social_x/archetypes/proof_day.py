@@ -2,7 +2,9 @@
 of substrate preservation.
 
 Triggered after a successful Arweave + Solana memo + ZK Vault snapshot
-cycle (typically the arweave_backup.py 04:07 UTC cron run). Posts ONCE
+cycle (the unified daily backup — BackupOrchestrator/RebirthBackup, fired
+on the day's first meditation; the legacy arweave_backup.py cron was
+retired in the backup write-path reconciliation). Posts ONCE
 per UTC day with two on-chain URLs in the body and a procedurally-rendered
 receipt card image:
 
@@ -40,50 +42,72 @@ def _read_json_file(path: str) -> Any:
         return None
 
 
+def _latest_unified_event(titan_id: str) -> dict:
+    """Latest event from the SPEC §24.3 unified manifest — the CANONICAL
+    backup truth (Arweave tx_ids + per-tier merkle + on-chain zk_commit_tx,
+    chained via prev_event_id).
+
+    2026-05-29: proof_day's three sources were repointed here from the
+    retired legacy files (`backup_anchor_chain_<id>.json`,
+    `timechain/arweave_manifest_<id>.json`, `zk_vault_snapshots_<id>.json`).
+    The new unified_v2 pipeline NEVER wrote those legacy files, so proof_day
+    abstained every day ("no anchor in chain file") and never posted — the
+    real reason "proof_day never went live". No legacy fallback (SPEC §24.3
+    is the source of truth; §24.7.a).
+    """
+    data = _read_json_file(f"data/backup_unified_manifest_{titan_id}.json")
+    if not isinstance(data, dict):
+        return {}
+    events = data.get("events") or []
+    return events[-1] if events else {}
+
+
 def _latest_anchor(titan_id: str) -> dict:
-    """Most recent entry in backup_anchor_chain_<titan_id>.json. Empty dict
-    if file missing/corrupt or no entries."""
-    data = _read_json_file(f"data/backup_anchor_chain_{titan_id}.json")
-    if isinstance(data, dict):
-        anchors = data.get("anchors") or []
-    elif isinstance(data, list):
-        anchors = data
-    else:
-        anchors = []
-    return anchors[-1] if anchors else {}
+    """Latest unified event mapped to the anchor shape find_candidate expects
+    (Solana memo tx + archive hash + total size + chain prev)."""
+    ev = _latest_unified_event(titan_id)
+    if not ev:
+        return {}
+    p = ev.get("personality", {}) or {}
+    t = ev.get("timechain", {}) or {}
+    s = ev.get("soul", {}) or {}
+    size_mb = (int(p.get("size_bytes", 0)) + int(t.get("size_bytes", 0))
+               + int(s.get("size_bytes", 0))) / (1024 * 1024)
+    tiers = "personality+timechain" + ("+soul" if ev.get("soul") else "")
+    return {
+        "archive_hash": p.get("merkle_root", ""),
+        "ts": ev.get("ts_unix"),
+        "size_mb": round(size_mb, 1),
+        "backup_type": tiers,
+        "tx": ev.get("zk_commit_tx", ""),          # Solana v=2 memo tx (§24.7)
+        "prev_anchor_hash": ev.get("prev_event_id") or "genesis",
+    }
 
 
 def _latest_arweave(titan_id: str) -> dict:
-    """Most recent entry in timechain/arweave_manifest_<titan_id>.json (with
-    legacy fallback to the unsuffixed file). Empty dict if missing."""
-    primary = f"data/timechain/arweave_manifest_{titan_id}.json"
-    legacy = "data/timechain/arweave_manifest.json"
-    data = _read_json_file(primary) or _read_json_file(legacy)
-    if not isinstance(data, dict):
+    """Latest unified event's personality tier → Arweave proof shape."""
+    ev = _latest_unified_event(titan_id)
+    if not ev:
         return {}
-    snapshots = data.get("snapshots") or []
-    return snapshots[-1] if snapshots else {}
+    p = ev.get("personality", {}) or {}
+    return {
+        "tx_id": p.get("tx_id", ""),
+        "merkle_root": p.get("merkle_root", ""),
+        "size_bytes": int(p.get("size_bytes", 0)),
+    }
 
 
 def _latest_vault_snapshot(titan_id: str) -> dict:
-    """Most recent entry in zk_vault_snapshots_<titan_id>.json."""
-    data = _read_json_file(f"data/zk_vault_snapshots_{titan_id}.json")
-    if isinstance(data, dict):
-        snaps = data.get("snapshots") or []
-    elif isinstance(data, list):
-        snaps = data
-    else:
-        snaps = []
-    return snaps[-1] if snaps else {}
+    """Latest unified event's on-chain ZK Vault commit (the v=2 memo tx)."""
+    ev = _latest_unified_event(titan_id)
+    return {"tx_sig": ev.get("zk_commit_tx", "")} if ev else {}
 
 
 def _vault_commit_count(titan_id: str) -> int:
-    """Total ZK Vault snapshots for this Titan."""
-    data = _read_json_file(f"data/zk_vault_snapshots_{titan_id}.json")
+    """Total backup events in the unified manifest (= on-chain commits)."""
+    data = _read_json_file(f"data/backup_unified_manifest_{titan_id}.json")
     if isinstance(data, dict):
-        return len(data.get("snapshots") or [])
-    if isinstance(data, list):
-        return len(data)
+        return len(data.get("events") or [])
     return 0
 
 
@@ -102,7 +126,20 @@ class ProofDayArchetype(ArchetypeBase):
     # ── Trigger ─────────────────────────────────────────────────────
 
     def already_posted_today(self, *, titan_id: str, now: float | None = None) -> bool:
-        """1/day idempotency aligned to UTC midnight (rFP §4.3.1)."""
+        """1/day idempotency aligned to UTC midnight (rFP §4.3.1).
+
+        Counts 'deleted' as already-posted (2026-05-30 fix): proof_day is a
+        once-per-UTC-day must-post slot. Pre-fix the guard only counted
+        ('posted','verified','pending'), so when Maker deleted a proof post on
+        X (status → 'deleted') the slot REOPENED and proof_day re-fired on the
+        very next dispatch (it bypasses rate-limit + spacing) — observed 6
+        re-fires on 2026-05-29. A delivered-then-deleted post still consumes
+        the day's slot. 'failed' is deliberately EXCLUDED so a post that never
+        reached X can still retry within the same day. 'unverified' IS counted
+        (2026-06-13): a soft-fail very likely landed on the timeline, so it
+        consumes the day's slot exactly like a posted proof — else this
+        bypass_rate_limit slot re-fires and spams duplicates.
+        """
         n = now if now is not None else time.time()
         today = _dt.datetime.fromtimestamp(n, _dt.timezone.utc).date()
         midnight = _dt.datetime(today.year, today.month, today.day,
@@ -111,9 +148,45 @@ class ProofDayArchetype(ArchetypeBase):
         try:
             row = conn.execute(
                 "SELECT 1 FROM actions WHERE titan_id=? AND post_type=? "
-                "AND status IN ('posted','verified','pending') "
+                "AND status IN ('posted','verified','pending','deleted',"
+                "'unverified') "
                 "AND created_at >= ? LIMIT 1",
                 (titan_id, self.name, midnight),
+            ).fetchone()
+            return row is not None
+        finally:
+            conn.close()
+
+    def archive_hash_already_posted(self, *, titan_id: str,
+                                    archive_hash: str) -> bool:
+        """True if this exact on-chain anchor (archive_hash) was ALREADY
+        published by proof_day on any prior dispatch (lifetime).
+
+        Freshness/dedup guard (2026-06-01): proof_day must announce a NEW
+        proof, never recycle one already on X. Without this it re-posted the
+        identical anchor across days whenever the backup pipeline produced no
+        fresh anchor — e.g. archive `ad0300…` on 2026-05-31 AND 2026-06-01, and
+        `fce766…` 7× across 2026-05-29/30 — which reads as a broken, repeating
+        feed on the public timeline. Dedups on `archive_hash` because it is
+        reliably persisted in actions.metadata (the `proof_day_source_id` key
+        is not). 'deleted' counts as published (a deleted proof was still
+        announced — don't re-announce the same one); 'failed' is excluded so a
+        proof that never reached X can still post once a fresh anchor exists.
+        'unverified' IS counted (2026-06-13): a soft-fail likely landed, so the
+        anchor was already announced — don't re-announce it.
+        """
+        if not archive_hash:
+            return False
+        conn = self._conn()
+        try:
+            # json_extract is whitespace-insensitive (robust to compact vs
+            # spaced metadata JSON) — unlike a LIKE pattern on the raw column.
+            row = conn.execute(
+                "SELECT 1 FROM actions WHERE titan_id=? AND post_type=? "
+                "AND status IN ('posted','verified','pending','deleted',"
+                "'unverified') "
+                "AND json_extract(metadata, '$.archive_hash') = ? LIMIT 1",
+                (titan_id, self.name, archive_hash),
             ).fetchone()
             return row is not None
         finally:
@@ -131,7 +204,27 @@ class ProofDayArchetype(ArchetypeBase):
         titan_id = getattr(context, "titan_id", "")
         if titan_id != "T1":
             return None
+
+        # Cold-cache guard (2026-05-29): proof_day is a public on-chain proof —
+        # it must NEVER broadcast stale post-restart zeros. The MSL self-state
+        # (msl_state.bin) + consciousness_age slots are republished by
+        # cognitive_worker ~30s AFTER boot, so a proof_day firing inside that
+        # window reads i_confidence=0.0 + age=0 → "I-confidence 0.000 · age 0"
+        # went out publicly. Defer until the live self-state is warm; the next
+        # dispatch cycle re-fires with real values (i_confidence ~0.95).
+        _iconf = float(getattr(context, "i_confidence", 0.0) or 0.0)
+        _age = int(getattr(context, "consciousness_age", 0) or 0)
+        if _iconf <= 0.0 or _age <= 0:
+            logger.info(
+                "[proof_day] self-state COLD (i_confidence=%.3f age=%d) — "
+                "deferring until warm (post-restart cache window); will re-fire "
+                "next dispatch", _iconf, _age)
+            return None
         if self.already_posted_today(titan_id=titan_id):
+            return None
+        # FX.4 (RFP_social_x §5): abstain when hard-capped so a blocked must-post
+        # never monopolises dispatch + starves other archetypes.
+        if self.must_post_hard_capped(titan_id=titan_id):
             return None
 
         anchor = _latest_anchor(titan_id)            # solana memo + archive_hash + size_mb
@@ -144,6 +237,20 @@ class ProofDayArchetype(ArchetypeBase):
             return None
 
         archive_hash = str(anchor.get("archive_hash", ""))
+
+        # Freshness/dedup guard (2026-06-01): never re-announce a proof already
+        # posted. proof_day publishes only a GENUINELY NEW anchor; when the
+        # backup pipeline produces no fresh anchor it abstains (matches this
+        # method's "fires only when a fresh anchor exists" contract) rather
+        # than recycling the latest one day after day.
+        if self.archive_hash_already_posted(titan_id=titan_id,
+                                            archive_hash=archive_hash):
+            logger.info(
+                "[proof_day] anchor %s… already announced on a prior dispatch "
+                "— abstaining until a fresh backup produces a new anchor",
+                archive_hash[:16])
+            return None
+
         # Source-id chosen so it's unique-per-day-per-archive — matches the
         # idempotency key in actions.metadata.
         source_id = f"{titan_id}:{archive_hash[:16]}:{int(anchor.get('ts') or 0)}"

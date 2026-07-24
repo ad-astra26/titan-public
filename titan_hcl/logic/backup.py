@@ -18,14 +18,25 @@ import os
 import tarfile
 import time
 from contextlib import suppress
+import threading
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
 from titan_hcl.utils.crypto import hash_file
 from titan_hcl.utils.silent_swallow import swallow_warn
+from titan_hcl.utils.maker_alert import send_maker_alert
+from titan_hcl.params import get_params
 
 logger = logging.getLogger(__name__)
+
+# Phase B (RFP_backup_arweave_sustainability) — committed default for the chained
+# diff model. Runtime config.toml [backup].chained_incrementals overrides it. NOT a
+# phase-c/Rust-synced constant (a Python-only L2 feature flag, so it must NOT live in
+# the generated _phase_c_constants.py — that file is kept in lock-step with the Rust
+# kernel's constants.rs by the phase-c generator-parity gate). The no-silent-full-ship
+# safety is ALWAYS on regardless of this flag (INV-BR-9).
+_BACKUP_CHAINED_INCREMENTALS_DEFAULT = False
 
 
 def _l5_cleanup_old_local_tarballs(local_dir: str, retention_days: int = 30) -> int:
@@ -65,6 +76,23 @@ def _l5_cleanup_old_local_tarballs(local_dir: str, retention_days: int = 30) -> 
     return deleted
 
 
+class BackupReconstructDeferred(Exception):
+    """The chained-mirror reconstruct failed for a TRANSIENT reason — the chain
+    provider isn't ready yet (early boot) or a fetch was unreachable — while the
+    chain is verifiably still on-chain (head=present) or unproven-gone
+    (head=unverified). The orchestrator SKIPS planning this tick and retries;
+    it must NEVER fall to an expensive self_heal baseline on a transient.
+
+    Maker rule (RFP_backup_redesign_spine, 2026-06-11): on mainnet a full baseline
+    fires ONLY on a genuine integrity failure (chain DATA corrupt, or a chain tx
+    DEFINITIVELY missing on-chain) — never because the incrementals couldn't run
+    (low Irys SOL / provider warming at boot). The 7-day-gap false self_heal
+    baseline on T1 (2026-06-11) was exactly this: the reconstruct ran during early
+    boot before the chain provider was ready → fetch failed → baseline. Now it
+    defers until the (free-to-read) chain is reachable, then ships a cheap
+    catch-up incremental."""
+
+
 class RebirthBackup:
     """
     Manages sovereign backup triggered by meditation cycles:
@@ -75,7 +103,7 @@ class RebirthBackup:
     """
 
     def __init__(self, network_client, config: dict = None, titan_id: str = "T1",
-                 arweave_store=None, full_config: dict = None):
+                 arweave_store=None, full_config: dict = None, chain_provider=None):
         """
         Args:
             network_client: Solana RPC client (for ZK snapshot + NFT mint)
@@ -84,12 +112,16 @@ class RebirthBackup:
             arweave_store: injected ArweaveStore (rFP Phase 1 BUG-5 fix —
                 constructed ONCE at boot rather than rebuilt per-backup)
             full_config: optional full config dict (for mainnet_budget flag)
+            chain_provider: injected ChainProvider (RFP_chain_provider Phase A —
+                the data-plane path for Arweave put/get; tests inject a
+                FakeChainProvider). Lazily built by `_ensure_chain()` if None.
         """
         config = config or {}
         self.network = network_client
         self.current_snapshot_hash = None
         self._titan_id = titan_id
         self._arweave_store = arweave_store  # BUG-5: injected once at boot
+        self._chain_provider = chain_provider  # RFP_chain_provider Phase A
         self._full_config = full_config or {}
 
         # Will be wired by TitanHCL.__init__
@@ -117,8 +149,53 @@ class RebirthBackup:
         self._soul_cas_lock = None         # asyncio.Lock, lazy
         self._timechain_cas_lock = None    # asyncio.Lock, lazy
 
+        # Phase 2 pre-stage (2026-05-31): the backup worker's stager builds the
+        # day's event off the recv loop and parks it here; on_meditation_complete
+        # consumes it for a fast ship. _stage_lock guards the stager↔meditation
+        # handoff (a threading.Lock — both run on worker daemon threads, not the
+        # asyncio loop). {"staged": StagedEvent, "date": "YYYY-MM-DD"} or None.
+        self._staged_event = None
+        self._stage_lock = threading.Lock()
+
+        # RFP_backup_redesign_spine Phase D / INV-BRS-7 — orchestrator-owned
+        # recovery/scheduling SIDE-STATE, consolidated from 4 scattered side-files
+        # (.restore_test_halt / .force_baseline / backup_dry_run_result /
+        # .mirror_state) into ONE in-memory object persisted in _BACKUP_STATE_PATH
+        # (the ONE atomic state file). The orchestrator timer-flushes it + the
+        # existing SAVE_NOW / MODULE_SHUTDOWN wiring flushes it; halt/force-baseline
+        # flush IMMEDIATELY (fail-closed: a crash must never lose a halt). Consumers
+        # (dashboard) read the consolidated JSON readout (synthesis-snapshot style —
+        # ModuleStateWriter carries only a state string, hand-rolled SHM is barred).
+        self._halted = False
+        self._halt_reason = ""
+        self._halt_failed_event_id = None
+        self._force_baseline_pending = False   # one-shot R4 recovery token (INV-BKP-5)
+        self._last_dry_run = None              # dashboard backup-health card
+        self._last_restore_test_date = None    # §24.12 Sunday once/day gate
+        self._mirror_state = None              # {event_id, chained, arcs, ts} | None
+
         # Load persisted backup state if available
         self._load_backup_state()
+
+    def stage_built_event(self, staged, day: str) -> None:
+        """Stager entry-point (called from the worker's background thread): park a
+        freshly-built StagedEvent for today's ship. Won't clobber an unconsumed
+        fresh stage for the same day."""
+        with self._stage_lock:
+            cur = self._staged_event
+            if cur is not None and cur.get("date") == day:
+                return  # already have a fresh stage for today
+            self._staged_event = {"staged": staged, "date": day}
+
+    def _take_fresh_staged_event(self, day: str):
+        """Atomically take + clear today's staged event (or None if absent/stale).
+        Consumed exactly once; a stale (prior-day) stage is dropped."""
+        with self._stage_lock:
+            entry = self._staged_event
+            self._staged_event = None
+            if entry is not None and entry.get("date") == day:
+                return entry.get("staged")
+            return None
 
     def _get_personality_cas_lock(self):
         """Lazy-create the personality-date CAS lock on first async use."""
@@ -160,26 +237,52 @@ class RebirthBackup:
                 self._last_timechain_date = state.get("last_timechain_date", "")
                 self._meditation_count = state.get("meditation_count", 0)
                 self._meditation_count_since_nft = state.get("meditation_count_since_nft", 0)
-                logger.info("[Backup] Loaded state: personality=%s, soul=%s, meditations=%d",
-                            self._last_personality_date, self._last_soul_date, self._meditation_count)
+                # Phase D side-state (INV-BRS-7 consolidation)
+                self._halted = bool(state.get("halted", False))
+                self._halt_reason = state.get("halt_reason", "") or ""
+                self._halt_failed_event_id = state.get("halt_failed_event_id")
+                self._force_baseline_pending = bool(
+                    state.get("force_baseline_pending", False))
+                self._last_dry_run = state.get("last_dry_run")
+                self._last_restore_test_date = state.get("last_restore_test_date")
+                self._mirror_state = state.get("mirror_state")
+                logger.info("[Backup] Loaded state: personality=%s, soul=%s, "
+                            "meditations=%d, halted=%s",
+                            self._last_personality_date, self._last_soul_date,
+                            self._meditation_count, self._halted)
         except Exception as e:
             swallow_warn('[Backup] No backup state loaded', e,
                          key="logic.backup.no_backup_state_loaded", throttle=100)
 
     def _save_backup_state(self):
-        """Persist backup tracking state to disk."""
+        """Persist backup tracking state to disk — ATOMIC (§11.H.2 / §11.H.9).
+
+        Used by both the periodic path and the §11.H.9 SAVE_NOW + MODULE_SHUTDOWN
+        flush wiring (backup_worker). tmp+os.replace so a crash mid-write can never
+        corrupt backup_state.json (a torn file → silent loss of the dedup dates →
+        duplicate/re-shipped backups)."""
         import json
         os.makedirs(os.path.dirname(self._BACKUP_STATE_PATH) or ".", exist_ok=True)
         try:
-            with open(self._BACKUP_STATE_PATH, "w") as f:
+            tmp = self._BACKUP_STATE_PATH + ".tmp"
+            with open(tmp, "w") as f:
                 json.dump({
                     "last_personality_date": self._last_personality_date,
                     "last_soul_date": self._last_soul_date,
                     "last_timechain_date": self._last_timechain_date,
                     "meditation_count": self._meditation_count,
                     "meditation_count_since_nft": self._meditation_count_since_nft,
+                    # Phase D side-state (INV-BRS-7) — ONE owned state file
+                    "halted": self._halted,
+                    "halt_reason": self._halt_reason,
+                    "halt_failed_event_id": self._halt_failed_event_id,
+                    "force_baseline_pending": self._force_baseline_pending,
+                    "last_dry_run": self._last_dry_run,
+                    "last_restore_test_date": self._last_restore_test_date,
+                    "mirror_state": self._mirror_state,
                     "updated_at": time.time(),
                 }, f, indent=2)
+            os.replace(tmp, self._BACKUP_STATE_PATH)
         except Exception as e:
             logger.warning("[Backup] Failed to save state: %s", e)
 
@@ -221,6 +324,15 @@ class RebirthBackup:
             self._meditation_count, epoch, promoted, total_nodes, today, weekday,
         )
 
+        # devnet retention (2026-06-21): sweep orphaned arweave_devnet bundles
+        # BEFORE staging a ship, so a near-full devnet box frees space instead of
+        # deadlocking (ship fails at staging → never reaches the post-baseline
+        # prune → stays full). No-op on mainnet (4 guards inside). Non-fatal.
+        try:
+            self._sweep_orphan_devnet_bundles()
+        except Exception as e:
+            logger.warning("[Backup] orphan-sweep failed (non-fatal): %s", e)
+
         # SPEC §24 — Unified backup pipeline (Phase 5.5, 2026-05-16; D-SPEC-123
         # follow-up 2026-05-23: legacy fallback DISABLED — Maker decision).
         # When [backup].unified_v2_enabled = true (default false), route this
@@ -240,263 +352,95 @@ class RebirthBackup:
         # raises after those fixes, that's a real bug to investigate, not a
         # signal to ship the legacy path.
         if self._unified_v2_enabled():
-            try:
-                shipped = await self._run_unified_event_v2(weekday=weekday)
-            except Exception as e:
-                logger.exception(
-                    "[Backup] §24 unified_v2 pipeline raised — NO legacy "
-                    "fallback (Maker policy 2026-05-23 D-SPEC-123 follow-up); "
-                    "this meditation produces no backup; next meditation will "
-                    "retry: %s", e,
-                )
-                self._alert_backup_failure(
-                    "unified_v2", f"pipeline raised: {e}")
-                return
-            if shipped:
-                # Pipeline handled this meditation; we're done. ZK epoch
-                # snapshot + MyDay NFT are orthogonal to §24 but per the
-                # 2026-05-23 policy ANY legacy upload path is OFF when
-                # unified_v2 is enabled — those orthogonal pieces are
-                # separately gated by their own flags
-                # ([mainnet_budget].zk_compression_enabled, etc.) and
-                # already early-return when disabled.
-                logger.info(
-                    "[Backup] §24 unified_v2 event shipped — meditation "
-                    "backup complete; no legacy cascade runs",
-                )
-                return
-            # shipped == False and no exception raised: unified_v2 declined
-            # to ship (e.g. nothing changed since last event). That's a clean
-            # no-op — return without invoking legacy.
-            logger.info(
-                "[Backup] §24 unified_v2 returned shipped=False — clean "
-                "no-op; no legacy cascade")
+            # SPEC §24 — the unified_v2 event IS the daily backup; it ships ONCE
+            # per UTC day. The ship + daily gate live in the SINGLE shared path
+            # `_ship_daily_event_v2` (also driven by the Maker-forced manual
+            # trigger). Gate = MANIFEST-AS-TRUTH (no stuck-claim flag): a success
+            # appends today's event (next meditation skips); a failure appends
+            # nothing (next meditation retries) — nothing can get stuck.
+            await self._ship_daily_event_v2(today, weekday)
             return
 
-        # 1. ZK Epoch Snapshot (every meditation) — DISABLED for mainnet MVM
-        #    TimeChain merkle root is now committed via vault in meditation.py.
-        #    ZK compressed snapshots are redundant (raw data → Arweave instead).
-        #    Re-enable via [mainnet_budget] zk_compression_enabled = true
-        sovereignty_idx = 0
-        try:
-            sovereignty_idx = await self._compute_sovereignty()
-            _budget = self.network._config.get("mainnet_budget", {}) if hasattr(self.network, '_config') else {}
-            if _budget.get("zk_compression_enabled", False):
-                archive_hash = f"meditation_{epoch}_{int(time.time())}"
-                await self._zk_epoch_snapshot(
-                    archive_hash, None, total_nodes, sovereignty_idx,
-                )
-            else:
-                logger.debug("[Backup] ZK epoch snapshot skipped (zk_compression_enabled=false)")
-        except Exception as e:
-            logger.warning("[Backup] ZK epoch snapshot failed: %s", e)
+        # ── Legacy non-unified_v2 backup path RETIRED (RFP_backup_redesign_spine
+        #    Phase B / B-1, 2026-06-10; no-shim). The ZK-epoch-snapshot + the legacy
+        #    per-type personality/NFT full-tarball path lived here and was DEAD on every
+        #    Titan (unified_v2_enabled=true fleet-wide — the branch above returns). The
+        #    unified §24 pipeline (BackupWorker) owns backups now; mint_epoch_nft +
+        #    vault/frontmatter eviction is Phase E.
 
-        # 2. Personality backup (1st meditation of day)
-        # SPEC §24 / rFP_backup_diff_baseline_unified_v1 Phase 1 (2026-05-15):
-        # CAS-gated date check closes the dedup race documented in
-        # AUDIT_irys_arweave_costs_20260514 §4 BUG-2 (15 personality uploads
-        # on 2026-05-12 from concurrent MEDITATION_COMPLETE events all
-        # passing the bare `if today != _last_personality_date` check before
-        # any of them could set the date). The lock is held only across
-        # the CAS itself — the upload runs outside the lock so cascading
-        # work doesn't serialize.
-        do_personality = False
+    async def _ship_daily_event_v2(self, today: str, weekday: int) -> bool:
+        """SPEC §24 — ship the daily unified_v2 backup event ONCE per UTC day.
+
+        The SINGLE ship path, shared by MEDITATION_COMPLETE and the Maker-forced
+        manual trigger (2026-06-11: the heavy whole-file `_run_unified_event_v2`
+        was deleted — both triggers now ship via the bounded primitives below,
+        so a manual force-ship can never re-trip BUG-BACKUP-RSS-FLAP).
+
+        Gate = MANIFEST-AS-TRUTH (no stuck-claim flag): a SUCCESSFUL ship appends
+        today's event (the next trigger correctly skips); a FAILED ship appends
+        nothing (the next trigger retries). The personality CAS lock only
+        serializes two near-simultaneous triggers → still exactly one ship/day.
+
+        Prefers the pre-staged finalized drip (`_ship_staged_event_v2` — streams
+        the ready tarballs, bounded RSS); falls back to a bounded inline build
+        (`_inline_build_and_ship_v2` — build_slice byte-budget + streamed pack).
+        Returns True iff an event shipped (manifest appended)."""
         async with self._get_personality_cas_lock():
-            if today != self._last_personality_date:
-                self._last_personality_date = today
-                self._save_backup_state()
-                do_personality = True
-        if do_personality:
-            logger.info("[Backup] Daily personality backup triggered (1st meditation of %s)", today)
-            # L5 (2026-05-14): if [backup].local_diff_enabled=true, route
-            # through the local diff/baseline engine instead of the full
-            # tarball cascade. Saves ~4× local disk by shipping daily
-            # incremental patches against a weekly baseline (xdelta3).
-            # Local-only — doesn't touch Arweave path. Default false; flip
-            # on after observing manifest behavior.
-            _backup_cfg = (self._full_config.get("backup", {}) or {})
-            _local_diff_enabled = bool(_backup_cfg.get("local_diff_enabled", False))
-            _local_dir = _backup_cfg.get("local_dir", "data/backups")
-            if _local_diff_enabled:
-                # 2026-05-23 D-SPEC-123 follow-up — Maker policy: NO legacy
-                # fallback on L5 failure either. Legacy cascade is bug-laden
-                # + costs money. When L5 is the chosen path, an L5 failure
-                # logs ERROR + Maker-notify; the next meditation retries.
-                # Silent fallback to the legacy upload pipeline was strictly
-                # worse than failing visibly.
-                try:
-                    diff_result = await asyncio.to_thread(
-                        self.create_local_diff_event, _local_dir)
-                    if diff_result:
+            if self._todays_backup_already_landed():
+                logger.info(
+                    "[Backup] §24 daily backup already LANDED for %s "
+                    "(manifest event exists) — skipping", today)
+                return False
+
+            # Irys auto-fund via ChainProvider (RFP Phase C tail) — top up before
+            # the upload; bounded by the daily cap inside chain.fund. Best-effort;
+            # a fund hiccup never blocks the backup.
+            try:
+                await self._auto_fund_irys_before_upload()
+            except Exception as _af_err:
+                logger.warning(
+                    "[Backup] §24 Irys auto-fund check raised: %s", _af_err)
+
+            # Ship: prefer a fresh pre-staged event (built off-loop by the drip);
+            # fall back to a bounded inline build on cold-start / stale-baseline.
+            # On ANY failure we return — the manifest has no today-event, so the
+            # next trigger retries (nothing stuck, no claim to release).
+            try:
+                _staged = self._take_fresh_staged_event(today)
+                if _staged is not None:
+                    shipped = await self._ship_staged_event_v2(_staged)
+                    if not shipped:
                         logger.info(
-                            "[Backup] L5 personality (%s): %s (%.2fMB)",
-                            diff_result["type"], diff_result["event_id"][:8],
-                            diff_result["size_mb"])
-                    else:
-                        logger.error(
-                            "[Backup] L5 personality returned None — NO "
-                            "legacy fallback (Maker policy); next meditation "
-                            "will retry")
-                        self._alert_backup_failure(
-                            "L5_personality", "create_local_diff_event "
-                            "returned None")
-                except Exception as e:
-                    logger.exception(
-                        "[Backup] L5 personality crashed — NO legacy "
-                        "fallback (Maker policy); next meditation will "
-                        "retry: %s", e)
-                    self._alert_backup_failure("L5_personality", str(e))
+                            "[Backup] §24 staged ship declined (stale/failed) — "
+                            "falling back to a bounded inline build "
+                            "(Phase D last-resort)")
+                        shipped = await self._inline_build_and_ship_v2(weekday)
+                else:
+                    # Phase D failsafe-2 (INV-BRS-3): no fresh stage → bounded
+                    # inline build+ship via BackupWorker (NOT a whole-file path).
+                    shipped = await self._inline_build_and_ship_v2(weekday)
+            except Exception as e:
+                logger.exception(
+                    "[Backup] §24 unified_v2 ship raised — no backup; next "
+                    "trigger retries (manifest has no today-event → nothing "
+                    "stuck): %s", e)
+                self._alert_backup_failure("unified_v2", f"raised: {e}")
+                return False
+
+            if shipped:
+                logger.info(
+                    "[Backup] §24 unified_v2 event SHIPPED — daily backup landed "
+                    "for %s; manifest updated", today)
             else:
-                try:
-                    result = await self.upload_personality_to_arweave()
-                    if result:
-                        _tx = result.get("arweave_tx", "?")
-                        _sz = result.get("size_mb", 0)
-                        _hash = result.get("archive_hash", "")
-                        logger.info("[Backup] Personality → Arweave: tx=%s (%.1fMB)", _tx[:20], _sz)
-                        # Update titan.md frontmatter
-                        self._update_titan_frontmatter(
-                            sovereignty_milestone=sovereignty_idx,
-                            epochs_completed=epoch,
-                        )
-                        # Anchor backup hash on-chain (daily integrity proof)
-                        await self.anchor_backup_hash(_hash, _sz, "personality")
-                        # Update vault shadow_url_hash with backup archive hash
-                        await self._update_vault_shadow_hash(_hash)
-                        # Alert Maker via Telegram
-                        self._alert_backup_success("personality", _sz, _hash, _tx)
-                    else:
-                        self._alert_backup_failure("personality", "Upload returned None")
-                except Exception as e:
-                    logger.error("[Backup] Daily personality backup failed: %s", e)
-                    self._alert_backup_failure("personality", str(e))
-                    # Reset date so it retries next meditation
-                    self._last_personality_date = ""
-                    self._save_backup_state()
+                logger.info(
+                    "[Backup] §24 ship did not land for %s — no manifest event "
+                    "written; next trigger will retry (nothing stuck)", today)
+            return shipped
 
-        # 3. Soul package (1st meditation on Sunday)
-        # SPEC §24 Phase 1 (2026-05-15) — CAS lock per personality rationale.
-        do_soul = False
-        async with self._get_soul_cas_lock():
-            if weekday == 6 and today != self._last_soul_date:
-                self._last_soul_date = today
-                self._save_backup_state()
-                do_soul = True
-        if do_soul:
-            logger.info("[Backup] Weekly soul package triggered (Sunday %s)", today)
-            try:
-                result = await self.upload_soul_package_to_arweave()
-                if result:
-                    _tx = result.get("arweave_tx", "?")
-                    _sz = result.get("size_mb", 0)
-                    _hash = result.get("archive_hash", "")
-                    logger.info("[Backup] Soul package → Arweave: tx=%s (%.1fMB)", _tx[:20], _sz)
-                    self._alert_backup_success("soul_package", _sz, _hash, _tx)
-                else:
-                    self._alert_backup_failure("soul_package", "Upload returned None")
-            except Exception as e:
-                logger.error("[Backup] Weekly soul package failed: %s", e)
-                self._alert_backup_failure("soul_package", str(e))
-                self._last_soul_date = ""
-                self._save_backup_state()
-
-        # 5. TimeChain backup (daily, alongside personality)
-        # SPEC §24 Phase 1 (2026-05-15) — CAS lock per personality rationale.
-        # 2026-05-06 fix preserved: persist timechain date BEFORE upload so
-        # restarts don't re-trigger (was the BUG-TIMECHAIN-BACKUP-RESTART-LEAK
-        # source — pre-fix that wrote 160 backups in 16d on T3).
-        do_timechain = False
-        async with self._get_timechain_cas_lock():
-            if today != self._last_timechain_date:
-                self._last_timechain_date = today
-                self._save_backup_state()
-                do_timechain = True
-        if do_timechain:
-            try:
-                from titan_hcl.logic.timechain_backup import TimeChainBackup
-                # rFP Phase 1 BUG-5: use injected ArweaveStore (constructed once at
-                # boot) instead of re-reading config + reconstructing per-backup.
-                # Falls back to config-read only if injection didn't happen (legacy boot path).
-                _tc_arweave = self._arweave_store
-                if _tc_arweave is None:
-                    try:
-                        _tc_budget = self._full_config.get("mainnet_budget", {})
-                        if _tc_budget.get("backup_arweave_enabled", False):
-                            _tc_net_cfg = self._full_config.get("network", {})
-                            _tc_net = _tc_net_cfg.get("solana_network", "devnet")
-                            if _tc_net == "mainnet-beta":
-                                _tc_net = "mainnet"
-                            _tc_kp = _tc_net_cfg.get("wallet_keypair_path", "")
-                            if _tc_kp:
-                                from titan_hcl.utils.arweave_store import ArweaveStore
-                                _tc_arweave = ArweaveStore(keypair_path=_tc_kp, network=_tc_net)
-                    except Exception as _ae:
-                        swallow_warn('[Backup] TimeChain ArweaveStore fallback init', _ae,
-                                     key="logic.backup.timechain_arweavestore_fallback_init", throttle=100)
-
-                tc_backup = TimeChainBackup(
-                    data_dir="data/timechain",
-                    titan_id=self._titan_id,
-                    arweave_store=_tc_arweave,
-                )
-                # rFP_backup_worker Phase 0: tarball path (proven working via cron).
-                # rFP Phase 2 extension 2026-04-20: full 10-step cascade applied via
-                # full_config passthrough → S2 validate + S3 local + S4 balance +
-                # S6 verify + S10 cleanup now cover TimeChain uploads too.
-                tc_retention = int(self._full_config.get("backup", {}).get(
-                    "local_rolling_days", 30))
-                tc_tx = await tc_backup.snapshot_to_arweave(
-                    full_config=self._full_config,
-                    retention_days=tc_retention,
-                )
-                if tc_tx:
-                    logger.info("[Backup] TimeChain → Arweave: tx=%s", tc_tx[:20])
-                elif _tc_arweave is None:
-                    logger.info("[Backup] TimeChain Arweave upload skipped (no ArweaveStore)")
-                else:
-                    logger.warning("[Backup] TimeChain Arweave upload returned None")
-            except Exception as e:
-                logger.warning("[Backup] TimeChain backup failed: %s", e)
-
-        # 4. MyDay NFT (every 4th meditation)
-        meditations_per_nft = 4
-        if self._meditation_count_since_nft >= meditations_per_nft:
-            self._meditation_count_since_nft = 0
-            self._save_backup_state()
-            try:
-                from titan_hcl.logic.reflection import ReflectionLogic
-                reflection = ReflectionLogic(None)
-                diary_entry = await reflection.generate_myday_diary_entry(
-                    nodes_count=total_nodes,
-                    learning_score=min(100.0, total_nodes * 2.5),
-                    unique_souls=0,
-                    social_score=0.0,
-                    mood_score=0.5,
-                    sovereignty_index=sovereignty_idx,
-                )
-                nft_addr = await self.mint_epoch_nft(
-                    epoch=int(time.time()),
-                    sovereignty_idx=sovereignty_idx,
-                    diary_entry=diary_entry,
-                    total_nodes=total_nodes,
-                )
-                if nft_addr:
-                    logger.info("[Backup] MyDay NFT minted: %s", nft_addr)
-            except Exception as e:
-                swallow_warn('[Backup] MyDay NFT skipped', e,
-                             key="logic.backup.myday_nft_skipped", throttle=100)
-
-        # Save state after all operations
-        self._save_backup_state()
-
-    async def _compute_sovereignty(self) -> float:
-        """Compute sovereignty index from available data."""
-        try:
-            from titan_hcl.logic.reflection import ReflectionLogic
-            reflection = ReflectionLogic(None)
-            return await reflection.get_sovereignty_stats(None)
-        except Exception:
-            return 50.0  # Default if computation unavailable
+    # _compute_sovereignty DELETED (RFP_backup_redesign_spine Phase E — INV: ONE
+    # sovereignty score). It was a 0-caller wrapper around the canonical
+    # synthesis/sovereignty_readout.read_rolling_sovereignty; any consumer reads
+    # that directly (S × 100 for the 0-100 scale, S × 10000 bp on-chain).
 
     # -------------------------------------------------------------------------
     # Boot Check
@@ -519,40 +463,13 @@ class RebirthBackup:
             else:
                 logger.warning("[Backup] Boot check: %s MISSING (%s)", label, path)
 
-        # rFP Phase 4 — age-based catch-up
-        summary = {"critical_ok": True, "catchup_fired": False,
-                    "last_age_h": None}
-        try:
-            from titan_hcl.logic.backup_cascade import BackupCascade
-            is_local_only = BackupCascade(
-                full_config=self._full_config,
-                arweave_store=self._arweave_store,
-            ).is_local_only()
-            latest = self.get_latest_backup_record("personality")
-            if latest and "uploaded_at" in latest:
-                last_age_s = time.time() - float(latest["uploaded_at"])
-                last_age_h = last_age_s / 3600.0
-                summary["last_age_h"] = round(last_age_h, 1)
-                if last_age_h > 24 and not is_local_only:
-                    logger.info(
-                        "[Backup] Boot catch-up: last personality upload %.1fh ago — firing now",
-                        last_age_h)
-                    summary["catchup_fired"] = True
-                    try:
-                        result = await self.upload_personality_to_arweave()
-                        if result:
-                            tx = result.get("arweave_tx", "local_only")
-                            logger.info("[Backup] Boot catch-up complete: %s", tx)
-                            summary["catchup_result"] = tx
-                    except Exception as e:
-                        logger.warning("[Backup] Boot catch-up failed: %s", e)
-                        summary["catchup_error"] = str(e)
-            elif not latest:
-                logger.info("[Backup] Boot: no prior personality record (first run?)")
-        except Exception as e:
-            swallow_warn('[Backup] Boot catch-up check error', e,
-                         key="logic.backup.boot_catch_up_check_error", throttle=100)
-        return summary
+        # Backup catch-up is owned by unified_v2: the BackupOrchestrator drips
+        # the daily incremental and the meditation event ships it. The legacy
+        # boot catch-up (full-tarball re-upload via TimeChainBackup/BackupCascade)
+        # was retired here with the write-path reconciliation — it was a SOL
+        # drain and ran synchronously before `booted`, stalling boot into a
+        # Guardian-kill loop (RFP_backup_redesign_spine, 2026-06-10).
+        return {"critical_ok": True}
 
     # -------------------------------------------------------------------------
     # Hash — delegated to utils/crypto.py (Single Source of Truth)
@@ -560,267 +477,6 @@ class RebirthBackup:
     def calculate_hash(self, filepath: str) -> str:
         """Calculate SHA-256 hash of a file via the centralized crypto utility."""
         return hash_file(filepath)
-
-    # -------------------------------------------------------------------------
-    # Soul Frontmatter
-    # -------------------------------------------------------------------------
-    def _update_titan_frontmatter(self, sovereignty_milestone: float, epochs_completed: int) -> None:
-        """Update the YAML frontmatter in titan.md with current epoch stats."""
-        import re
-
-        titan_path = os.path.join(os.path.dirname(__file__), "..", "..", "titan.md")
-        try:
-            with open(titan_path, "r") as f:
-                content = f.read()
-
-            fm_match = re.match(r'^---\n(.*?)\n---\n', content, re.DOTALL)
-            if not fm_match:
-                logger.debug("[Backup] No YAML frontmatter in titan.md, skipping update.")
-                return
-
-            frontmatter = fm_match.group(1)
-            rest = content[fm_match.end():]
-
-            now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-            updates = {
-                "sovereignty_milestone": f"{sovereignty_milestone:.1f}",
-                "epochs_completed": str(epochs_completed),
-                "last_rebirth": now_iso,
-            }
-
-            for key, value in updates.items():
-                pattern = rf'^{key}:.*$'
-                replacement = f'{key}: {value}'
-                if re.search(pattern, frontmatter, re.MULTILINE):
-                    frontmatter = re.sub(pattern, replacement, frontmatter, flags=re.MULTILINE)
-                else:
-                    frontmatter += f"\n{key}: {value}"
-
-            with open(titan_path, "w") as f:
-                f.write(f"---\n{frontmatter}\n---\n{rest}")
-
-            logger.info("[Backup] Updated titan.md frontmatter: sovereignty=%.1f, epochs=%d",
-                       sovereignty_milestone, epochs_completed)
-        except Exception as e:
-            logger.warning("[Backup] Failed to update titan.md frontmatter: %s", e)
-
-    # -------------------------------------------------------------------------
-    # Vault Shadow Hash Update (daily — backup archive hash → vault PDA)
-    # -------------------------------------------------------------------------
-    async def _update_vault_shadow_hash(self, archive_hash: str):
-        """Update the vault's shadow_url_hash with the backup archive hash.
-
-        This stores the backup verification hash on-chain in the vault PDA,
-        making it queryable via Photon alongside the TimeChain merkle root.
-        """
-        if not self.network or self.network.pubkey is None:
-            return
-        try:
-            import hashlib
-            from titan_hcl.utils.solana_client import (
-                build_vault_update_shadow_instruction, is_available,
-            )
-            if not is_available():
-                return
-
-            vault_program_id = getattr(self.network, '_vault_program_id', None)
-            if not vault_program_id:
-                # Try config
-                cfg = getattr(self.network, '_config', {})
-                vault_program_id = cfg.get("network", {}).get("vault_program_id", "")
-            if not vault_program_id:
-                return
-
-            # Convert hex hash string to 32-byte hash
-            hash_bytes = hashlib.sha256(archive_hash.encode("utf-8")).digest()
-
-            ix = build_vault_update_shadow_instruction(
-                self.network.pubkey, hash_bytes, vault_program_id,
-            )
-            if ix:
-                sig = await self.network.send_sovereign_transaction([ix], priority="LOW")
-                if sig:
-                    logger.info("[Backup] Vault shadow hash updated: %s (tx=%s)",
-                                archive_hash[:12], sig[:16] if len(sig) > 16 else sig)
-        except Exception as e:
-            swallow_warn('[Backup] Vault shadow hash update failed (non-critical)', e,
-                         key="logic.backup.vault_shadow_hash_update_failed_non_crit", throttle=100)
-
-    # -------------------------------------------------------------------------
-    # ZK Epoch Snapshot (Solana — every meditation)
-    # -------------------------------------------------------------------------
-    async def _zk_epoch_snapshot(
-        self, archive_hash: str, arweave_url: str | None,
-        total_nodes: int, sovereignty_idx: float,
-    ):
-        """Create a ZK-compressed epoch snapshot on-chain via Light Protocol."""
-        import hashlib as _hashlib
-        from titan_hcl.utils.solana_client import (
-            build_append_epoch_snapshot_instruction, is_available,
-        )
-
-        if not is_available() or self.network.pubkey is None:
-            return
-
-        vault_program_id = getattr(self, "_vault_program_id", None)
-        if not vault_program_id:
-            return
-
-        try:
-            state_root = _hashlib.sha256(archive_hash.encode("utf-8")).digest()
-            url_str = arweave_url or f"local://{archive_hash}"
-            url_hash = _hashlib.sha256(url_str.encode("utf-8")).digest()
-            sovereignty_bp = int(sovereignty_idx * 100)
-
-            ix = build_append_epoch_snapshot_instruction(
-                authority_pubkey=self.network.pubkey,
-                state_root=state_root,
-                memory_count=total_nodes,
-                sovereignty_score=sovereignty_bp,
-                shadow_url_hash=url_hash,
-                program_id_str=vault_program_id,
-            )
-            if ix:
-                tx_sig = await self.network.send_sovereign_transaction(
-                    [ix], priority="HIGH",
-                )
-                if tx_sig:
-                    logger.info(
-                        "[Backup] ZK epoch snapshot: memories=%d, sovereignty=%dbp",
-                        total_nodes, sovereignty_bp,
-                    )
-                    # rFP_x_voice_enrichment §4.3.1 — PROOF_DAY needs the
-                    # ZK Vault snapshot signature to render the "Seal" URL
-                    # (example.com/tx/{sig}). Persist alongside the
-                    # backup_anchor_chain so the archetype can read the
-                    # most-recent vault commit on demand.
-                    self._persist_vault_snapshot(
-                        tx_sig=tx_sig,
-                        archive_hash=archive_hash,
-                        memory_count=total_nodes,
-                        sovereignty_bp=sovereignty_bp,
-                        arweave_url=arweave_url or "",
-                    )
-        except Exception as e:
-            swallow_warn('[Backup] ZK epoch snapshot skipped', e,
-                         key="logic.backup.zk_epoch_snapshot_skipped", throttle=100)
-
-    def _vault_snapshots_path(self) -> str:
-        """Per-Titan ZK Vault snapshot history file (rFP_x_voice_enrichment §4.3.1)."""
-        return f"data/zk_vault_snapshots_{self._titan_id}.json"
-
-    def _persist_vault_snapshot(self, *, tx_sig: str, archive_hash: str,
-                                 memory_count: int, sovereignty_bp: int,
-                                 arweave_url: str = "") -> None:
-        """Append a successful ZK Vault snapshot to the per-Titan history file.
-
-        Atomic write via tmp+rename. Bounded to last 200 entries (~6 months
-        at one meditation per ~daily). Failures are non-critical — the
-        on-chain TX succeeded; this file is purely a queryable mirror.
-        """
-        import json as _json
-        try:
-            p = self._vault_snapshots_path()
-            os.makedirs(os.path.dirname(p) or ".", exist_ok=True)
-            existing: list = []
-            if os.path.exists(p):
-                try:
-                    with open(p) as f:
-                        loaded = _json.load(f)
-                    if isinstance(loaded, dict):
-                        existing = loaded.get("snapshots", []) or []
-                    elif isinstance(loaded, list):
-                        existing = loaded
-                except Exception:
-                    existing = []
-            existing.append({
-                "tx_sig": tx_sig,
-                "archive_hash": archive_hash,
-                "memory_count": int(memory_count),
-                "sovereignty_bp": int(sovereignty_bp),
-                "arweave_url": arweave_url,
-                "ts": int(time.time()),
-            })
-            existing = existing[-200:]
-            payload = {
-                "version": 1,
-                "titan_id": self._titan_id,
-                "snapshots": existing,
-            }
-            tmp = p + ".tmp"
-            with open(tmp, "w") as f:
-                _json.dump(payload, f, indent=2)
-            os.replace(tmp, p)
-        except Exception as e:
-            swallow_warn('[Backup] vault snapshot persist failed', e,
-                         key="logic.backup.vault_snapshot_persist_failed", throttle=100)
-
-    # -------------------------------------------------------------------------
-    # MyDay NFT (Solana — every 4th meditation)
-    # -------------------------------------------------------------------------
-    async def mint_epoch_nft(
-        self, epoch: int, sovereignty_idx: float, diary_entry: str,
-        total_nodes: int, art_path: str = None,
-    ) -> Optional[str]:
-        """Mint a MyDay Epoch NFT via Metaplex Core."""
-        if self.network.keypair is None:
-            logger.debug("[Backup] Cannot mint epoch NFT — no wallet keypair.")
-            return None
-
-        try:
-            from solders.keypair import Keypair as SoldersKeypair
-            from titan_hcl.utils.solana_client import (
-                build_mpl_core_create_v1, is_available,
-            )
-
-            if not is_available():
-                return None
-
-            asset_kp = SoldersKeypair()
-            asset_pubkey = asset_kp.pubkey()
-
-            date_str = datetime.fromtimestamp(epoch).strftime("%Y-%m-%d")
-            name = f"Titan Epoch {date_str}"
-
-            # Use Arweave gateway for metadata (will be populated by backup record)
-            latest = self.get_latest_backup_record("personality")
-            if latest and latest.get("permanent_url"):
-                uri = latest["permanent_url"]
-            else:
-                uri = f"ar://titan/epoch_{epoch}.json"
-
-            attributes = {
-                "Type": "Epoch",
-                "Date": date_str,
-                "Sovereignty": f"{sovereignty_idx:.1f}%",
-                "Memory_Nodes": str(total_nodes),
-                "Diary": diary_entry[:64],
-            }
-
-            ix = build_mpl_core_create_v1(
-                asset_pubkey=asset_pubkey,
-                payer_pubkey=self.network.pubkey,
-                name=name[:32],
-                uri=uri,
-                attributes=attributes,
-            )
-            if ix is None:
-                return None
-
-            sig = await self.network.send_sovereign_transaction(
-                [ix], priority="MEDIUM", extra_signers=[asset_kp],
-            )
-
-            if sig:
-                addr = str(asset_pubkey)
-                logger.info("[Backup] Epoch NFT minted: %s (TX: %s)", addr, sig)
-                return addr
-
-        except Exception as e:
-            swallow_warn('[Backup] Epoch NFT mint failed', e,
-                         key="logic.backup.epoch_nft_mint_failed", throttle=100)
-
-        return None
 
     # =========================================================================
     # Personality Backup → Arweave (Daily)
@@ -856,6 +512,23 @@ class RebirthBackup:
         ("data/titan_memory.duckdb", "titan_memory.duckdb"),      # ~34MB: all memory nodes
         ("data/memory_vectors.faiss", "memory_vectors.faiss"),    # ~4MB: FAISS semantic index
         ("data/memory_vectors.faiss.idmap.json", "memory_vectors.faiss.idmap.json"),  # ID map
+        # ── Synthesis spine + learning (Phase D — resurrection-completeness, added
+        # 2026-06-13). Without these a restored Titan comes back WITHOUT his sovereign
+        # wiki concepts (DK.1/2), macros/skills (D-strategy/EEL-B), research recipes
+        # (DK.5), and RL policy. The anchored TXs survive on the timechain chains, but
+        # the rebuildable indices + the sidecar deref-target are not chain-derivable
+        # cheaply, so they are snapshotted directly. See ARCHITECTURE_storage_topology.md.
+        ("data/synthesis.duckdb", "synthesis.duckdb"),            # skills, reasoning_records, engram axes, research_recipes
+        ("data/synthesis_spine.kuzu", "synthesis_spine.kuzu"),    # Engram concepts (wiki) + Reasoning macros + Production skills
+        ("data/reasoning_vectors.faiss", "reasoning_vectors.faiss"),  # macro signature embeddings (composite recall)
+        ("data/thought_sidecar.db", "thought_sidecar.db"),        # tx_hash→content deref bridge (concept evidence)
+        ("data/self_learning.duckdb", "self_learning.duckdb"),    # RL policy weights + reward/decision accounting
+        # Affective Grounding Loop (RFP_affective_grounding_loop §7.B, added
+        # 2026-06-13). The per-Titan EMA baseline + the learned AffectiveNudgeNet
+        # weights ARE the Titan's divergent emotional personality (INV-AFF-SELF-
+        # SOVEREIGN) — without these a restored Titan loses its habituation
+        # history + felt-value net (it would re-learn from scratch). Tiny (<1MB).
+        ("data/affective/", "affective"),                          # affective_nudge_state.json + affective_nudge_net.npz
         ("data/experience_orchestrator.db", "experience_orchestrator.db"),  # ~336MB: learned action wisdom
         ("data/experience_memory.db", "experience_memory.db"),    # ~51MB: experience records
         ("data/episodic_memory.db", "episodic_memory.db"),        # ~99MB: episodic records
@@ -865,6 +538,10 @@ class RebirthBackup:
         # fixed: titan_HCL._append_to_chronicle writes meditation reflections again
         # on MEDITATION_COMPLETE). Was removed from §24.4.B while the writer was dead.
         ("titan_chronicles.md", "titan_chronicles.md"),            # ~varies: Scholar's Chronicle reflections
+        # Soul-diary hash-chain ledger — RFP_titan_authored_soul_diary P8 / INV-SD-12:
+        # the 3rd triple-anchor root (daily diff-incremental + Arweave for T1) so the
+        # tamper-evident {entry_hash, cumulative_hash} chain + public projection survive.
+        ("data/soul_diary_chain.json", "soul_diary_chain.json"),   # ~varies: tamper-evident diary ledger
         # MSL concept state — "I" identity + concept cascade (critical for resurrection)
         ("data/msl/msl_identity.json", "msl/msl_identity.json"),    # ~2KB: I-confidence, recipe, convergences
         ("data/msl/msl_concepts.json", "msl/msl_concepts.json"),    # ~90KB: YOU/YES/NO/WE/THEY + interaction matrix
@@ -934,13 +611,30 @@ class RebirthBackup:
         ("data/outer_body_checkpoint.bin", "outer_body_checkpoint.bin"),                # 68B
         ("data/outer_mind_checkpoint.bin", "outer_mind_checkpoint.bin"),                # 148B
         ("data/outer_spirit_checkpoint.bin", "outer_spirit_checkpoint.bin"),            # 388B
+        # ─── Configuration (CONDITIONAL — SPEC §24.4.B / D-SPEC-147, 2026-05-31) ──────
+        # titan_hcl/config.toml — the Titan's full runtime config. Included so a
+        # sovereign resurrection restores a FULLY-configured Titan that boots ready
+        # (inference/comms/all settings read from the restored config — no re-prompt).
+        # Gated by [backup].backup_config_toml (default FALSE — opt-in): the producer
+        # SKIPS it unless enabled (see create_personality_archive); the installer turns
+        # it on for a mainnet install + strongly recommends encryption. Listing it here
+        # (statically) is also what lets the restore inverse-map
+        # (backup_restore.build_arc_to_target) map the "config.toml" archive entry back
+        # to titan_hcl/config.toml. Dev↔public divergence: on the maintainer fleet
+        # config.toml is kept SECRET-FREE (untracked + scrubbed 2026-05-31; real secrets
+        # live out-of-repo in ~/.titan/secrets.toml, never backed up). A public install
+        # carries the user's real creds → with encryption OFF (Mode A) an enabled
+        # config-backup ships them to Arweave in the clear, hence opt-in + the encryption
+        # recommendation + warning. Identity keypair is NEVER backed up (§24.4.A /
+        # G16(8)); config.toml carries no keypair.
+        ("titan_hcl/config.toml", "config.toml"),
     ]
 
     # Filename patterns excluded from ALL archives — historical dev backups that
     # accumulated in tracked dirs over time. NOT live state. Examples:
     #   data/reasoning/policy_net_backup_20260328_pre_reward_fix.json
     #   data/reasoning/meta_autoencoder.json.bak_20260417
-    _BACKUP_SKIP_PATTERNS = ('_backup_', '.bak_', '.bak', '.pre_')
+    _BACKUP_SKIP_PATTERNS = ('_backup_', '.bak_', '.bak', '.pre_', '.bksnap')
 
     # rFP Phase 2 failsafe cascade — local-always snapshot directory
     _LOCAL_BACKUP_DIR = "data/backups"
@@ -1054,8 +748,18 @@ class RebirthBackup:
                     return None
                 return ti
 
+            # config.toml inclusion is opt-IN per [backup].backup_config_toml
+            # (default FALSE). A public-install user who leaves it off must retain
+            # config.toml themselves + supply it alongside Shard-1 at resurrection.
+            _backup_cfg = get_params("backup") or {}
+            include_config_toml = bool(_backup_cfg.get("backup_config_toml", False))
+
             with tarfile.open(output_path, "w:gz", compresslevel=9) as tar:
                 for source_path, archive_name in self.PERSONALITY_PATHS:
+                    if archive_name == "config.toml" and not include_config_toml:
+                        logger.debug("[Backup] config.toml excluded "
+                                     "([backup].backup_config_toml=false)")
+                        continue
                     # Skip large experience DBs for Arweave tier
                     if arweave_tier and archive_name in self.ARWEAVE_DAILY_EXCLUDE:
                         logger.debug("[Backup] Arweave tier: skipping %s", archive_name)
@@ -1082,250 +786,32 @@ class RebirthBackup:
             logger.error("[Backup] Personality archive failed: %s", e)
             return None
 
-    async def upload_personality_to_arweave(
-        self, archive_path: str = None, network: str = None,
-    ) -> Optional[dict]:
-        """Upload personality archive to Arweave (permanent).
+    def _build_v3_encryptor(self):
+        """Mode-B encryptor for the v=3 event pipeline (RFP G2 / INV-MBR-13).
 
-        Returns dict with arweave_tx, archive_hash, size_mb.
-        Network defaults to configured solana_network (mainnet-beta or devnet).
-        Gated by [mainnet_budget] backup_arweave_enabled in config.toml.
+        When `[backup].encryption_enabled` is true, returns a callable
+        (plaintext_tarball, component) → (ciphertext, iv_b64) that encrypts each
+        component tarball under a key derived from the soul keypair's master key —
+        the SAME key a wallet-only restore re-derives (from Shard-1+Shard-3) and
+        the arc[:16] backup_id. Mode-A → None (plaintext upload). Raises loudly on
+        init failure (no silent downgrade — an encrypted Titan must NOT ship
+        plaintext).
         """
-        # Resolve network from merged config if not explicitly passed
-        if network is None:
-            try:
-                from titan_hcl.config_loader import load_titan_config
-                cfg = load_titan_config()
-                network = cfg.get("network", {}).get("solana_network", "devnet")
-                # Map "mainnet-beta" → "mainnet" for ArweaveStore
-                if network == "mainnet-beta":
-                    network = "mainnet"
-                # Check arweave gate
-                budget = cfg.get("mainnet_budget", {})
-                if not budget.get("backup_arweave_enabled", False):
-                    logger.debug("[Backup] Arweave backup disabled (backup_arweave_enabled=false)")
-                    return None
-            except Exception:
-                network = "devnet"
-
-        # rFP Phase 2 cascade: S1 build → S2 validate → S3 local-always →
-        # S4 balance → S5 upload → S6 verify → S7 manifest → S10 cleanup
-        if not archive_path:
-            import asyncio as _asyncio_local
-            archive_path = await _asyncio_local.to_thread(
-                self.create_personality_archive, arweave_tier=True)
-        if not archive_path or not os.path.exists(archive_path):
+        backup_cfg = get_params("backup") or {}
+        if not backup_cfg.get("encryption_enabled", False):
             return None
-
-        # Resolve ArweaveStore (prefer injected per rFP BUG-5)
-        store = self._arweave_store
-        if store is None:
-            try:
-                from titan_hcl.utils.arweave_store import ArweaveStore
-                store = ArweaveStore(
-                    keypair_path=(getattr(self.network, '_wallet_path', None)
-                                  or getattr(self.network, '_keypair_path', None)),
-                    network=network,
-                )
-            except Exception as e:
-                logger.error("[Backup] ArweaveStore build failed: %s", e)
-                with suppress(FileNotFoundError):
-                    os.remove(archive_path)
-                return None
-
-        async def _upload_personality(path):
-            """S5 closure — ArweaveStore upload (record-writing moved to main flow
-            so the cascade-enriched dict, including Phase 7 encryption stanza,
-            lands in the manifest)."""
-            archive_hash = self.calculate_hash(path)
-            size_mb = os.path.getsize(path) / (1024 * 1024)
-            tx_id = await store.upload_file(
-                path,
-                tags={
-                    "Type": "Titan-Personality-Backup",
-                    "Archive-Hash": archive_hash[:16],
-                    "Size-MB": f"{size_mb:.1f}",
-                    "Timestamp": str(int(time.time())),
-                },
-                content_type="application/gzip",
-            )
-            if not tx_id:
-                return None
-            logger.info("[Backup] Personality uploaded to Arweave: %s (%.1fMB, hash=%s...)",
-                        tx_id[:16] if not tx_id.startswith("devnet") else tx_id,
-                        size_mb, archive_hash[:12])
-            return {
-                "arweave_tx": tx_id,
-                "archive_hash": archive_hash,
-                "size_mb": round(size_mb, 2),
-                "permanent_url": store.get_permanent_url(tx_id),
-                "uploaded_at": time.time(),
-            }
-
-        from titan_hcl.logic.backup_cascade import BackupCascade
-        retention = int(self._full_config.get("backup", {}).get("local_rolling_days", 30))
-        local_dir = self._full_config.get("backup", {}).get(
-            "local_dir", self._LOCAL_BACKUP_DIR)
-        cascade = BackupCascade(full_config=self._full_config,
-                                 arweave_store=store, local_dir=local_dir)
-        # 2026-04-30 — wire Telegram notifier for auto-fund alerts (closes
-        # rFP §5.5 silent-depletion gap). BackupCascade.auto_fund_irys_if_needed
-        # invokes this callback on every successful auto-fund event.
-        cascade._telegram_notifier = self._send_telegram_alert
-        cascade_result = await cascade.run(
-            archive_path, "personality", _upload_personality,
-            get_latest_record_fn=self.get_latest_backup_record,
-            retention_days=retention,
-            encryption=self._build_encryption_context(),
+        from titan_hcl.logic.backup_crypto import (
+            load_keypair_bytes, derive_master_key, encrypt_component_tarball,
         )
+        net_cfg = get_params("network") or {}
+        kp_path = net_cfg.get(
+            "wallet_keypair_path", "data/titan_identity_keypair.json")
+        kp_bytes, titan_pubkey = load_keypair_bytes(kp_path)
+        master = derive_master_key(kp_bytes, titan_pubkey)
 
-        # Persist the cascade-enriched record (includes Phase 7 encryption stanza)
-        if cascade_result and cascade_result.get("arweave_tx"):
-            self._store_backup_record("personality", cascade_result)
-
-        # Cleanup temp build artifact (local copy is in data/backups/)
-        if archive_path and archive_path.startswith("/tmp/"):
-            with suppress(FileNotFoundError):
-                os.remove(archive_path)
-
-        return cascade_result
-
-    # =========================================================================
-    # Soul Package → Arweave (Weekly)
-    # =========================================================================
-
-    def create_soul_package(self, output_path: str = None) -> Optional[str]:
-        """Create full soul package: personality + consciousness + knowledge graph.
-
-        This is the weekly backup — everything needed to fully resurrect Titan.
-
-        Returns output path on success, None on failure.
-        """
-        if not output_path:
-            output_path = f"/tmp/titan_soul_{int(time.time())}.tar.gz"
-
-        try:
-            all_paths = self.PERSONALITY_PATHS + self.WEEKLY_EXTRA_PATHS
-            skip_patterns = self._BACKUP_SKIP_PATTERNS
-
-            def _filter(ti):
-                name = ti.name
-                if name.endswith(('.tmp', '.pyc')) or '__pycache__' in name:
-                    return None
-                # Weekly soul INCLUDES .jsonl (forensic replay tier)
-                # Only skip historical dev backups — one-time snapshots not live state
-                if any(p in name for p in skip_patterns):
-                    return None
-                return ti
-
-            with tarfile.open(output_path, "w:gz", compresslevel=9) as tar:
-                for source_path, archive_name in all_paths:
-                    source = Path(source_path)
-                    if source.exists():
-                        if source.is_dir():
-                            tar.add(str(source), arcname=archive_name, filter=_filter)
-                        else:
-                            tar.add(str(source), arcname=archive_name)
-                        logger.debug("[Backup] Soul package: added %s", archive_name)
-
-            size_mb = os.path.getsize(output_path) / (1024 * 1024)
-            logger.info("[Backup] Soul package: %.1f MB at %s", size_mb, output_path)
-            return output_path
-
-        except Exception as e:
-            logger.error("[Backup] Soul package failed: %s", e)
-            return None
-
-    async def upload_soul_package_to_arweave(
-        self, network: str = "devnet"
-    ) -> Optional[dict]:
-        """Upload full soul package to Arweave (weekly).
-
-        Includes personality + consciousness.db + Kuzu graph.
-        ~200MB compressed, ~$1 on Arweave via Irys.
-        """
-        # rFP Phase 2 cascade for soul (weekly): same 10-step failsafe flow.
-        # Phase E.2.4: ~200MB tarball + gzip-9 compression — wrap to_thread.
-        import asyncio as _asyncio_local
-        archive_path = await _asyncio_local.to_thread(self.create_soul_package)
-        if not archive_path or not os.path.exists(archive_path):
-            return None
-
-        store = self._arweave_store
-        if store is None:
-            try:
-                from titan_hcl.utils.arweave_store import ArweaveStore
-                store = ArweaveStore(
-                    keypair_path=(getattr(self.network, '_wallet_path', None)
-                                  or getattr(self.network, '_keypair_path', None)),
-                    network=network,
-                )
-            except Exception as e:
-                logger.error("[Backup] ArweaveStore build failed: %s", e)
-                with suppress(FileNotFoundError):
-                    os.remove(archive_path)
-                return None
-
-        async def _upload_soul(path):
-            """S5 closure — record-writing moved to main flow (see personality)."""
-            archive_hash = self.calculate_hash(path)
-            size_mb = os.path.getsize(path) / (1024 * 1024)
-            tx_id = await store.upload_file(
-                path,
-                tags={
-                    "Type": "Titan-Soul-Package",
-                    "Archive-Hash": archive_hash[:16],
-                    "Size-MB": f"{size_mb:.1f}",
-                    "Timestamp": str(int(time.time())),
-                },
-                content_type="application/gzip",
-            )
-            if not tx_id:
-                return None
-            logger.info("[Backup] Soul package uploaded to Arweave: %s (%.1fMB)",
-                        tx_id[:16] if not tx_id.startswith("devnet") else tx_id,
-                        size_mb)
-            return {
-                "arweave_tx": tx_id,
-                "archive_hash": archive_hash,
-                "size_mb": round(size_mb, 2),
-                "permanent_url": store.get_permanent_url(tx_id),
-                "uploaded_at": time.time(),
-            }
-
-        from titan_hcl.logic.backup_cascade import BackupCascade
-        retention = int(self._full_config.get("backup", {}).get(
-            "soul_local_rolling_days", 90))
-        local_dir = self._full_config.get("backup", {}).get(
-            "local_dir", self._LOCAL_BACKUP_DIR)
-        cascade = BackupCascade(full_config=self._full_config,
-                                 arweave_store=store, local_dir=local_dir)
-        # 2026-04-30 — wire Telegram notifier for auto-fund alerts (soul path).
-        cascade._telegram_notifier = self._send_telegram_alert
-        cascade_result = await cascade.run(
-            archive_path, "soul", _upload_soul,
-            get_latest_record_fn=self.get_latest_backup_record,
-            retention_days=retention,
-            encryption=self._build_encryption_context(),
-        )
-
-        # Persist cascade-enriched record (Phase 7 — captures encryption stanza)
-        if cascade_result and cascade_result.get("arweave_tx"):
-            self._store_backup_record("soul_package", cascade_result)
-
-        if archive_path and archive_path.startswith("/tmp/"):
-            with suppress(FileNotFoundError):
-                os.remove(archive_path)
-
-        return cascade_result
-
-    # -------------------------------------------------------------------------
-    # Phase 7 — Encryption context (opt-in via [backup].encryption_enabled)
-    # -------------------------------------------------------------------------
-    def _build_encryption_context(self) -> Optional[dict]:
-        """Delegate to shared helper. Returns None when encryption disabled."""
-        from titan_hcl.logic.backup_crypto import build_encryption_context_from_config
-        return build_encryption_context_from_config(self._full_config)
+        def _encrypt(plaintext: bytes, component: str):
+            return encrypt_component_tarball(plaintext, master, component)
+        return _encrypt
 
     # -------------------------------------------------------------------------
     # Backup Records (local verification)
@@ -1336,7 +822,7 @@ class RebirthBackup:
         """Store backup record locally for verification queries.
 
         Phase 7 — bumps manifest_version to 1.0 and preserves the `encryption`
-        stanza threaded through by BackupCascade. Legacy records lacking these
+        stanza threaded through by the unified backup pipeline. Legacy records lacking these
         fields are treated as manifest_version="0" + encryption.algorithm="none".
         """
         import json
@@ -1399,53 +885,24 @@ class RebirthBackup:
         }
 
     # -------------------------------------------------------------------------
-    # Telegram Alerts — Notify Maker on backup events
+    # Maker alerts — backup events (RFP_backup_redesign_spine Phase E eviction)
     # -------------------------------------------------------------------------
-    _TELEGRAM_BOT_TOKEN = "8531091229:AAElGsqbsLDvDfxaCwMwG1qGdBzyVlksI0c"
-    _TELEGRAM_CHAT_ID = "0"
-
-    def _send_telegram_alert(self, message: str):
-        """Send backup alert to Maker via Telegram. Non-blocking, fire-and-forget.
-
-        Phase E.2.4 fix: previous version used sync httpx.post inside a sync
-        method called from async contexts. The "non-blocking" comment was
-        aspirational — the call actually blocked the event loop for up to
-        10s on slow Telegram API responses. Now uses a daemon thread so
-        it's truly fire-and-forget regardless of caller context.
-        """
-        def _post():
-            try:
-                import httpx
-                url = f"https://api.telegram.org/bot{self._TELEGRAM_BOT_TOKEN}/sendMessage"
-                httpx.post(url, json={
-                    "chat_id": self._TELEGRAM_CHAT_ID,
-                    "text": message,
-                    "parse_mode": "Markdown",
-                }, timeout=10)
-            except Exception as e:
-                swallow_warn('[Backup] Telegram alert failed (non-critical)', e,
-                             key="logic.backup.telegram_alert_failed_non_critical", throttle=100)
-        import threading
-        threading.Thread(target=_post, daemon=True,
-                         name="telegram-alert").start()
-
-    def _alert_backup_success(self, backup_type: str, size_mb: float,
-                               archive_hash: str, arweave_tx: str = ""):
-        """Alert Maker on successful backup."""
-        tx_info = f"\nArweave: `{arweave_tx[:20]}...`" if arweave_tx else "\nStorage: local"
-        self._send_telegram_alert(
-            f"✅ *Titan Backup OK*\n"
-            f"Type: {backup_type}\n"
-            f"Size: {size_mb:.1f} MB\n"
-            f"Hash: `{archive_hash[:16]}`{tx_info}"
-        )
+    # The duplicate in-class Telegram POST (`_send_telegram_alert`) + its
+    # token/chat-id constants + the orphaned `_alert_backup_success` were DELETED:
+    # backup alerts now route through the unified, rate-limited
+    # `titan_hcl.utils.maker_alert.send_maker_alert` (ONE Telegram impl fleet-wide;
+    # its defaults mirror the old backup token/chat). `_alert_backup_failure`
+    # stays as the backup-specific failure FORMATTER (4 callers).
 
     def _alert_backup_failure(self, backup_type: str, error: str):
-        """Alert Maker on backup failure — immediate."""
-        self._send_telegram_alert(
+        """Alert Maker on backup failure via the unified send_maker_alert
+        (rate-limited per failure-type to avoid storms — RFP Phase E)."""
+        send_maker_alert(
             f"🔴 *Titan Backup FAILED*\n"
             f"Type: {backup_type}\n"
-            f"Error: {error[:200]}"
+            f"Error: {error[:200]}",
+            alert_key=f"backup.failure.{backup_type}",
+            rate_limit_seconds=300.0,
         )
 
     # -------------------------------------------------------------------------
@@ -1493,9 +950,10 @@ class RebirthBackup:
                         logger.warning("[Backup] Restore error for %s: %s", member.name, e)
 
             logger.info("[Backup] Restored %d files (%d errors)", len(restored), len(errors))
-            self._send_telegram_alert(
+            send_maker_alert(
                 f"🔄 *Titan Restore Complete*\n"
-                f"Files: {len(restored)}\nErrors: {len(errors)}"
+                f"Files: {len(restored)}\nErrors: {len(errors)}",
+                alert_key="backup.restore_complete", rate_limit_seconds=300.0,
             )
             return {"success": len(errors) == 0, "restored": len(restored), "errors": errors}
 
@@ -1559,8 +1017,9 @@ class RebirthBackup:
             )
 
             logger.info("[Backup] Downloading personality from Arweave: %s", tx_id[:20])
-            self._send_telegram_alert(
-                f"🔄 *Titan Restore Started*\nDownloading from Arweave: `{tx_id[:20]}...`"
+            send_maker_alert(
+                f"🔄 *Titan Restore Started*\nDownloading from Arweave: `{tx_id[:20]}...`",
+                alert_key="backup.restore_started", rate_limit_seconds=300.0,
             )
 
             data = await store.fetch(tx_id)
@@ -1580,7 +1039,7 @@ class RebirthBackup:
                         decrypt_from_manifest, load_keypair_bytes,
                     )
                     import hashlib as _hashlib
-                    net = (self._full_config or {}).get("network", {}) or {}
+                    net = get_params("network") or {}
                     kp_path = net.get(
                         "wallet_keypair_path", "data/titan_identity_keypair.json")
                     kp_bytes, titan_pubkey = load_keypair_bytes(kp_path)
@@ -1728,64 +1187,208 @@ class RebirthBackup:
             logger.warning("[Backup] Backup hash anchor failed (non-critical): %s", e)
             return None
 
-    # ── SPEC §24.7 — ZK Vault Merkle commit per unified-manifest event ─────
-    #
-    # Distinct from `anchor_backup_hash` above (which is the legacy Phase 8
-    # per-asset v=2 chain). This method anchors the EVENT-level Merkle root
-    # — one event = personality + timechain + soul together = one Solana
-    # commit — as required by SPEC §24.7 for the Arweave plane's
-    # backup_unified_manifest.
-    #
-    # The two anchor channels coexist:
-    #   anchor_backup_hash       — per-asset chain (TITAN|BACKUP|v=2|...)
-    #   commit_event_merkle_to_zk_vault  — per-event chain (v=2;event_id=...)
-    # Restore walks both chains independently per §24.7 + §11.H.4.
-    async def commit_event_merkle_to_zk_vault(
+    # ── SPEC §24.12 (5J-2) — Sovereign v=3 chain commit (per-component memos) ─
+    async def commit_event_v3_chain(
         self,
         event_id: str,
+        ts: int,
+        event_type: str,
         event_merkle_root: str,
-        prev_event_merkle_root: Optional[str] = None,
-    ) -> Optional[str]:
-        """SPEC §24.7 — submit event_merkle_root as v=2 Solana memo.
+        components: list,
+        prev_sig: Optional[str] = None,
+        commit_state: bool = True,
+    ) -> Optional[dict]:
+        """Emit one v=3 memo per uploaded component for a single backup event.
 
-        Builds the canonical `v=2;event_id={id};root={root[:32]};prev={prev[:16]}`
-        memo (or `prev=genesis` for first event) and sends via existing
-        `network.send_sovereign_transaction([memo_ix], priority="LOW")`.
+        `commit_state` (default True) co-bundles the ZK-Vault `commit_state` on the
+        head TX — correct for a LIVE event (the vault holds the LATEST event-merkle,
+        INV-MBR-4). A historical BACKFILL must pass `commit_state=False`: it posts
+        memo-only catalogue TXs and MUST NOT regress the vault PDA to an old event's
+        root.
 
-        Returns Solana tx_id on success — caller stores in the manifest
-        event's `zk_commit_tx` field. Returns None on failure (caller
-        emits BACKUP_EVENT_FAILED + retries on next meditation cycle).
+        Option 1 (Maker 2026-05-30): components = ordered
+        [{"tier": "PT"|"TC"|"SL", "tx_id": <arweave>, "arc": <tarball sha256>}].
+        Each memo carries arc + url (the Arweave tx) + the shared event_merkle_root
+        (mrkl); the head (PT) TX co-bundles `commit_state(event_merkle_root)`.
+        prev= is event-level — every memo points at the prior event's head sig.
+
+        Mode: `[backup].encryption_enabled` true → data is ciphertext → Mode B
+        (plaintext URL); false → Mode A (URL AES-encrypted with the soul-seed
+        HKDF key, decryptable only after 2-of-3 Shamir recovery).
+
+        Returns {"head_sig", "component_sigs": {tier: sig}} or None on ANY failure
+        (the pipeline then emits BACKUP_EVENT_FAILED — no silent fallback).
         """
-        from titan_hcl.logic.backup_zk_commit import build_zk_memo
-
         if not self.network or not hasattr(self.network, "send_sovereign_transaction"):
+            logger.warning("[Backup] v=3 chain commit: no network client")
             return None
-
         try:
             from titan_hcl.utils.solana_client import (
-                build_memo_instruction, is_available)
-            if not is_available() or self.network.keypair is None:
+                build_memo_instruction, build_vault_commit_instruction, is_available,
+            )
+            from titan_hcl.logic.backup_memo_v3 import (
+                build_v3_memo, derive_backup_url_key,
+            )
+            from titan_hcl.logic.backup_crypto import load_keypair_bytes
+        except Exception as e:
+            logger.warning("[Backup] v=3 chain commit import failed: %s", e)
+            return None
+        if not is_available() or self.network.keypair is None or self.network.pubkey is None:
+            logger.warning("[Backup] v=3 chain commit: solana unavailable / no keypair")
+            return None
+        if not components:
+            logger.error("[Backup] v=3 chain commit: empty components")
+            return None
+
+        # Mode + Mode-A URL key
+        backup_cfg = get_params("backup") or {}
+        mode = "B" if backup_cfg.get("encryption_enabled", False) else "A"
+        url_key = None
+        if mode == "A":
+            try:
+                net_cfg = get_params("network") or {}
+                kp_path = net_cfg.get(
+                    "wallet_keypair_path", "data/titan_identity_keypair.json")
+                kp_bytes, _pub = load_keypair_bytes(kp_path)
+                url_key = derive_backup_url_key(kp_bytes)
+            except Exception as e:
+                logger.error(
+                    "[Backup] v=3 Mode-A URL key derivation failed: %s — aborting", e)
                 return None
 
-            memo_text = build_zk_memo(
-                event_id=event_id,
-                event_merkle_root=event_merkle_root,
-                prev_event_merkle_root=prev_event_merkle_root,
+        vault_program_id = (
+            getattr(self, "_vault_program_id", None)
+            or getattr(self.network, "_vault_program_id", None)
+        )
+        if not vault_program_id:
+            cfg = getattr(self.network, "_config", None) or self._full_config or {}
+            vault_program_id = (cfg.get("network", {}) or {}).get("vault_program_id")
+
+        try:
+            # P3 (Synthesis Decision Authority) — the ONE sovereignty score S
+            # (basis points), read from the synthesis snapshot (G18). Was the
+            # vestigial `_last_sovereignty_idx` (never set → 0bp).
+            from titan_hcl.synthesis.sovereignty_readout import (
+                rolling_sovereignty_bp,
             )
-            memo_ix = build_memo_instruction(self.network.pubkey, memo_text)
-            sig = await self.network.send_sovereign_transaction(
-                [memo_ix], priority="LOW"
+            sovereignty_bp = rolling_sovereignty_bp()
+        except Exception:
+            sovereignty_bp = 0
+
+        component_sigs: dict = {}
+        head_sig: Optional[str] = None
+        chain = self._ensure_chain()  # RFP_chain_provider Phase B tail
+        for i, comp in enumerate(components):
+            try:
+                memo = build_v3_memo(
+                    event_id=event_id, ts=int(ts), event_type=event_type,
+                    tier=comp["tier"], archive_hash=comp["arc"],
+                    merkle_root=event_merkle_root, arweave_tx=comp["tx_id"],
+                    mode=mode, prev_sig=prev_sig, url_key=url_key,
+                    iv_b64=comp.get("iv") if mode == "B" else None,
+                )
+            except Exception as e:
+                logger.error("[Backup] v=3 memo build failed (%s): %s",
+                             comp.get("tier"), e)
+                return None
+            # RFP_chain_provider Phase B tail — the memo-ix build, the head's
+            # vault commit_state bundle, and the tx send all move INTO
+            # `chain.commit_memo`: ONE tx per component, `state_root` set ⇒ the
+            # head ([commit_ix, memo_ix]); None ⇒ a tail (or a backfill, the
+            # commit_state=False case). Memo BUILDING stays above (build_v3_memo).
+            head = (i == 0 and commit_state)
+            try:
+                sig = await chain.commit_memo(
+                    memo,
+                    state_root=event_merkle_root if head else None,
+                    sovereignty_bp=sovereignty_bp if head else None,
+                )
+            except Exception as e:
+                logger.error("[Backup] v=3 chain commit raised (%s): %s",
+                             comp.get("tier"), e)
+                return None
+            if not sig:
+                logger.error("[Backup] v=3 chain commit: TX send failed (%s)",
+                             comp.get("tier"))
+                return None
+            component_sigs[comp["tier"]] = sig
+            if head_sig is None:
+                head_sig = sig
+            logger.info("[Backup] v=3 memo anchored: tier=%s evt=%s tx=%s",
+                        comp.get("tier"), event_id[:8],
+                        sig[:16] if len(sig) > 16 else sig)
+
+        # ── ZK-compressed audit trail (SPEC §B4 — `append_epoch_snapshot`) ──
+        # On the HEAD backup event, fire the Light-Protocol compressed-account
+        # snapshot in-process (same network client), gated by the per-Titan
+        # switch. NON-BLOCKING: the v=3 chain + commit_state already committed
+        # above; a failure here never regresses them (PLAN_zk_vault_proof_completion).
+        if commit_state and head_sig and self._zk_compressed_audit_enabled():
+            try:
+                from titan_hcl.logic.zk_vault_state import (
+                    emit_epoch_snapshot, read_timechain_block_count,
+                    write_zk_audit_state,
+                )
+                mem_count = read_timechain_block_count()
+                if mem_count is None:
+                    # INV-NO-STUBS: never write a 0 memory_count — skip honestly.
+                    logger.warning(
+                        "[Backup] ZK audit: timechain count unavailable — "
+                        "skipping epoch snapshot (no 0-stub)")
+                    write_zk_audit_state(
+                        self._titan_id, enabled=True,
+                        last_error="memory_count_unavailable")
+                else:
+                    head_comp = components[0]
+                    arweave_tx = head_comp.get("tx_id", "") or ""
+                    arweave_url = (f"https://arweave.net/{arweave_tx}"
+                                   if arweave_tx else "")
+                    await emit_epoch_snapshot(
+                        self.network,
+                        state_root_hex=event_merkle_root,
+                        sovereignty_bp=sovereignty_bp,
+                        archive_hash=head_comp.get("arc", "") or "",
+                        arweave_url=arweave_url,
+                        titan_id=self._titan_id,
+                        memory_count=mem_count,
+                        program_id_str=vault_program_id,
+                        photon=getattr(self, "_photon", None),
+                    )
+                    # E2 (option A): alongside the E1 append-trail, write the
+                    # running canonical SovereignState (SNARK-per-write). Selector
+                    # (create-vs-update) lives inside emit_sovereign_state. Needs
+                    # Photon (proofs) — no-ops cleanly if it's absent.
+                    photon = getattr(self, "_photon", None)
+                    if photon is not None:
+                        from titan_hcl.logic.zk_vault_state import emit_sovereign_state
+                        await emit_sovereign_state(
+                            self.network,
+                            state_root_hex=event_merkle_root,
+                            sovereignty_bp=sovereignty_bp,
+                            arweave_url=arweave_url,
+                            archive_hash=head_comp.get("arc", "") or "",
+                            titan_id=self._titan_id,
+                            memory_count=mem_count,
+                            program_id_str=vault_program_id,
+                            photon=photon,
+                        )
+            except Exception as e:  # noqa: BLE001
+                logger.warning(
+                    "[Backup] ZK-compressed audit snapshot failed "
+                    "(non-critical): %s", e)
+
+        return {"head_sig": head_sig, "component_sigs": component_sigs}
+
+    def _zk_compressed_audit_enabled(self) -> bool:
+        """Per-Titan switch for the ZK-compressed audit trail (SPEC §B4
+        append_epoch_snapshot on the backup event). Default OFF."""
+        try:
+            return bool(
+                get_params("backup").get(
+                    "zk_compressed_audit_enabled", False)
             )
-            if sig:
-                logger.info(
-                    "[Backup] §24.7 event Merkle anchored on-chain: tx=%s "
-                    "event_id=%s root=%s...",
-                    sig[:20] if len(sig) > 20 else sig,
-                    event_id[:8], event_merkle_root[:16])
-            return sig
-        except Exception as e:
-            logger.warning("[Backup] §24.7 ZK Vault event commit failed: %s", e)
-            return None
+        except Exception:  # noqa: BLE001
+            return False
 
     # ── SPEC §24 — Unified backup pipeline (Phase 5.5, 2026-05-16) ─────────
     #
@@ -1799,7 +1402,7 @@ class RebirthBackup:
         try:
             cfg = self._full_config or {}
             return bool(
-                cfg.get("backup", {}).get("unified_v2_enabled", False)
+                get_params("backup").get("unified_v2_enabled", False)
             )
         except Exception:
             return False
@@ -1844,6 +1447,863 @@ class RebirthBackup:
                         src, dst, e,
                     )
 
+    def _refresh_baseline_dir_from_tarballs(self, tarball_paths: list) -> int:
+        """§24 #3 (2026-06-01) — refresh the baseline working dir from the
+        FULL-mode files INSIDE the just-shipped tarballs, NOT a re-copy of live
+        source.
+
+        The baseline-dir bytes MUST equal the bytes uploaded to Arweave so a
+        future incremental diff (xdelta3) reconstructs correctly at restore.
+        Re-copying live source drifts — especially on the STAGED path, where
+        the pack (off-loop stager) and the post-ship refresh can be ~20 min of
+        live writes apart, and for live sqlite DBs a raw re-read is a torn
+        snapshot. The shipped tarball IS the canonical bytes; extracting its
+        full-mode payloads makes the diff base exact.
+
+        Only diff_mode=="full" files are written (a baseline's tiers are all
+        full; a Sunday incremental's soul diff is left to anchor on the prior
+        full soul). get_patch_bytes() verifies each file's sha256.
+        """
+        from titan_hcl.logic.backup_event_tarball import unpack_event_tarball
+        base = self._baseline_working_dir()
+        os.makedirs(base, exist_ok=True)
+        written = 0
+        for tp in tarball_paths:
+            if not tp or not os.path.exists(tp):
+                continue
+            with open(tp, "rb") as f:
+                data = f.read()
+            with unpack_event_tarball(data) as unpacked:
+                for fm in unpacked.files:
+                    if fm.get("diff_mode") != "full":
+                        continue
+                    arc = fm.get("arc_name")
+                    if not arc:
+                        continue
+                    payload = unpacked.get_patch_bytes(arc)  # full bytes (sha-verified)
+                    dst = os.path.join(base, arc)
+                    parent = os.path.dirname(dst)
+                    if parent:
+                        os.makedirs(parent, exist_ok=True)
+                    tmp = dst + ".tmp"
+                    with open(tmp, "wb") as out:
+                        out.write(payload)
+                    os.replace(tmp, dst)
+                    written += 1
+        logger.info(
+            "[Backup] §24 baseline-dir refreshed from %d full-mode file(s) "
+            "across %d tarball(s) — bytes == shipped (no source-drift)",
+            written, len(tarball_paths))
+        return written
+
+    # ── Phase B: chained-incremental diff-base (RFP_backup_arweave_sustainability, 2026-06-09) ──
+    #
+    # The baseline-mirror (`_baseline_working_dir`) becomes a ROLLING "last-shipped
+    # state" mirror: each incremental diffs vs the PREVIOUS event's reconstructed
+    # bytes (held in the mirror), not vs the monthly baseline → ~3-4x less Arweave.
+    # A `.mirror_state.json` sidecar records {event_id, arc→sha} so a cheap daily
+    # precheck can detect mirror drift; a missing diff-base for a KNOWN file forces
+    # a labeled `self_heal` baseline (never a silent full-ship — INV-BR-9). The flag
+    # gates the chained behaviour; the no-silent-full-ship safety is always on.
+
+    def _chained_incrementals_enabled(self) -> bool:
+        """Flag gate. Runtime config.toml [backup].chained_incrementals overrides
+        the committed default _BACKUP_CHAINED_INCREMENTALS_DEFAULT."""
+        cfg = get_params("backup") or {}
+        return bool(cfg.get("chained_incrementals",
+                            _BACKUP_CHAINED_INCREMENTALS_DEFAULT))
+
+    def _load_mirror_state(self) -> Optional[dict]:
+        """The rolling-mirror integrity sidecar — {"event_id": str, "chained":
+        bool, "arcs": {arc: sha}} — Phase D (INV-BRS-7): now lives IN-MEMORY in
+        the consolidated _BACKUP_STATE_PATH, not a co-located .mirror_state.json.
+        None if never written (→ precheck adopts the mirror or recovers,
+        fail-closed). A regenerable cache: a loss only forces a self_heal
+        baseline, never data loss (a stale .mirror_state.json from before the
+        Phase-D deploy is simply ignored → one self-heal baseline on first run)."""
+        st = self._mirror_state
+        if not isinstance(st, dict) or not isinstance(st.get("arcs"), dict):
+            return None
+        return st
+
+    def _write_mirror_state(self, event_id: str, arcs: dict) -> None:
+        """Record the mirror's arc→sha map after an advance/recover (Phase D:
+        into the consolidated state object, persisted via _save_backup_state)."""
+        self._mirror_state = {
+            "event_id": event_id,
+            "chained": self._chained_incrementals_enabled(),
+            "arcs": arcs, "ts": time.time()}
+        self._save_backup_state()
+
+    def _hash_mirror_dir(self, base: str) -> dict:
+        """{arc(relpath): file_merkle_root} for every file in the mirror, EXCLUDING
+        the sidecar + transient scratch. This is the true mirror state."""
+        from titan_hcl.logic import diff_encoders
+        out: dict = {}
+        if not os.path.isdir(base):
+            return out
+        for root, _dirs, files in os.walk(base):
+            for fn in files:
+                full = os.path.join(root, fn)
+                arc = os.path.relpath(full, base)
+                if (arc == ".mirror_state.json" or arc.endswith(".tmp")
+                        or arc.endswith(".advancing")):
+                    continue
+                try:
+                    out[arc] = diff_encoders.file_merkle_root(full)
+                except OSError:
+                    continue
+        return out
+
+    def _alarm_self_heal_baseline(self, reason: str) -> None:
+        """maker_notify + WARN when a missing/drifted diff-base forces a labeled
+        self_heal baseline (INV-BR-9). The baseline preserves lineage (it is
+        prev_event_id-linked, not an orphan) — this is the LOUD, never-silent
+        recovery that replaces the 06-03 silent full-ship."""
+        msg = (f"⚠️ §24 backup self-heal: forcing a labeled baseline (diff-base "
+               f"recovery) — {reason}. Chain lineage preserved (prev-linked); the "
+               f"next backup is a full snapshot.")
+        logger.warning("[Backup] %s", msg)
+        try:
+            send_maker_alert(msg, alert_key="backup.self_heal",
+                             rate_limit_seconds=3600.0)
+        except Exception:
+            pass
+
+    def _make_diff_base_resolver(self, base_dir: str, known_arcs):
+        """Build the baseline_resolver passed to the pipeline. Returns the mirror
+        path for a present arc; RAISES for a KNOWN arc whose bytes vanished (the
+        fail-closed backstop — the precheck must have forced a baseline first);
+        returns None for a NEW arc (never shipped) → legit per-file full-ship."""
+        from titan_hcl.logic.backup_upload_pipeline import MissingDiffBaseError
+
+        def _resolver(component, arc_name):
+            candidate = os.path.join(base_dir, arc_name)
+            if os.path.exists(candidate):
+                return candidate
+            if arc_name in known_arcs:
+                raise MissingDiffBaseError(
+                    f"diff-base for KNOWN arc {arc_name!r} missing under "
+                    f"{base_dir!r} — the precheck must force a baseline "
+                    f"(INV-BR-9); refusing a silent full-ship")
+            return None  # NEW file (never shipped) → legitimate per-file full-ship
+        return _resolver
+
+    def _mirror_verifies(self, base_dir: str, known_arcs, state, latest_id) -> bool:
+        """Chained-mode check: the sidecar tracks the LATEST event AND every known
+        arc's mirror bytes still hash to the recorded sha."""
+        from titan_hcl.logic import diff_encoders
+        if not state or state.get("event_id") != latest_id:
+            return False
+        recorded = state.get("arcs", {})
+        for arc in known_arcs:
+            p = os.path.join(base_dir, arc)
+            expected = recorded.get(arc)
+            if expected is None or not os.path.exists(p):
+                return False
+            try:
+                if diff_encoders.file_merkle_root(p) != expected:
+                    return False
+            except OSError:
+                return False
+        return True
+
+    def _rebase_params(self) -> tuple[str, int]:
+        """Backup CADENCE by mode (RFP_backup_redesign_spine, 2026-06-11).
+
+        Discriminator = the MAINNET BIRTH CERTIFICATE (data/genesis_record.json —
+        the on-chain genesis-NFT ceremony record). A mainnet-born Titan has it;
+        devnet/local installs do NOT (verified: T1 has it, T3 doesn't). This is the
+        RELIABLE signal — `self._arweave_store is not None` is NOT, because
+        `_ensure_arweave_store_for_unified` lazy-inits a *devnet* ArweaveStore (the
+        local arweave_devnet/ cache) on devnet too, so it goes non-None there.
+          • mainnet (birth cert present) → ("none", 90): incremental AS LONG AS
+            POSSIBLE; a full baseline (expensive on Arweave) fires only on
+            first_event / self_heal / the depth_cap-90 restore-chain safety. No
+            calendar trigger → a missed daily incremental (low SOL) is NOT a rebase;
+            the next incremental covers the gap.
+          • devnet/local (no birth cert) → ("weekly", 30): re-baseline once the
+            baseline is ≥7d old, then prune older events (local disk is cheap)."""
+        if os.path.exists(os.path.join("data", "genesis_record.json")):
+            return ("none", 90)
+        return ("weekly", 30)
+
+    def _configure_manifest_cadence(self, manifest) -> None:
+        """Apply this Titan's mode cadence to a freshly-loaded manifest so every
+        should_rebase() call on it is mode-aware (the one configured object covers
+        the precheck, plan_build, and build_unified_event callers). Defensive: a
+        test double without configure_rebase is left at the legacy default."""
+        if hasattr(manifest, "configure_rebase"):
+            manifest.configure_rebase(*self._rebase_params())
+
+    def _prune_old_local_backups(self, manifest) -> int:
+        """devnet/local RETENTION (Maker 2026-06-11): after a weekly baseline lands,
+        delete BOTH the manifest events AND their local devnet-cache tarballs that
+        PRECEDE the current baseline. mainnet keeps INDEFINITE retention (the on-chain
+        chain is the sovereign record — never prune it). Safe to call after every
+        ship: it no-ops unless the current baseline has older events before it (i.e.
+        right after a fresh weekly baseline). Returns the number of events pruned."""
+        cadence, _ = self._rebase_params()
+        if cadence != "weekly":          # mainnet/none → indefinite retention
+            return 0
+        if not hasattr(manifest, "prune_before_current_baseline"):
+            return 0
+        pruned = manifest.prune_before_current_baseline()
+        if not pruned:
+            return 0
+        cache = os.path.join("data", "arweave_devnet")
+        deleted = 0
+        for ev in pruned:
+            for tier in ("personality", "timechain", "soul"):
+                t = ev.get(tier)
+                tx = t.get("tx_id") if isinstance(t, dict) else None
+                if not tx:
+                    continue
+                # devnet cache: file://data/arweave_devnet/<tx>.data (+ .tags.json)
+                txid = (tx.replace("file://data/arweave_devnet/", "")
+                          .replace(".data", ""))
+                for suffix in (".data", ".tags.json"):
+                    p = os.path.join(cache, f"{txid}{suffix}")
+                    if os.path.exists(p):
+                        try:
+                            os.remove(p)
+                            deleted += 1
+                        except OSError as e:
+                            logger.warning(
+                                "[Backup] §24 retention: could not delete %s: %s",
+                                p, e)
+        logger.info(
+            "[Backup] §24 retention (devnet/local): pruned %d pre-baseline event(s) "
+            "+ %d local cache file(s) older than baseline %s",
+            len(pruned), deleted,
+            (manifest.current_baseline_event_id or "?")[:8])
+        return len(pruned)
+
+    def _sweep_orphan_devnet_bundles(self) -> int:
+        """devnet-ONLY orphan retention (2026-06-21): delete `data/arweave_devnet/`
+        bundles referenced by NO manifest. These are unreachable orphans left by
+        failed/superseded ships (a ship `put`s the bundle then fails/supersedes
+        before its manifest event persists) — the manifest-based
+        `_prune_old_local_backups` can never reach them, so they accumulate
+        unbounded and fill the devnet box (root-caused 2026-06-21: 156 orphans/Titan
+        = 96G). The keep-set is every `devnet_` tx referenced by any `data/**/*.json`
+        (manifests + soul_diary_chain + timechain arweave_manifest = the resurrection
+        pointers). Idempotent + cheap; safe to call every backup tick.
+
+        🔒 NEVER touches mainnet — FOUR independent guards, any one fails → no-op:
+          (1) `data/genesis_record.json` present ⇒ mainnet-born ⇒ return 0
+              (mainnet uses REAL Arweave; those bundles are sovereign, never pruned);
+          (2) `_rebase_params()` cadence != 'weekly' ⇒ not devnet ⇒ return 0;
+          (3) `data/arweave_devnet/` only EXISTS on devnet (mainnet has no local
+              cache) ⇒ absent ⇒ return 0;
+          (4) an empty keep-set means the json scan failed ⇒ refuse to delete blind.
+        """
+        # GUARD 1 — mainnet birth certificate ⇒ sovereign Arweave, never sweep.
+        if os.path.exists(os.path.join("data", "genesis_record.json")):
+            return 0
+        # GUARD 2 — cadence discriminator (devnet/local == weekly).
+        cadence, _ = self._rebase_params()
+        if cadence != "weekly":
+            return 0
+        cache = os.path.join("data", "arweave_devnet")
+        # GUARD 3 — the local devnet cache dir only exists on devnet.
+        if not os.path.isdir(cache):
+            return 0
+        import glob
+        import re
+        keep: set = set()
+        for f in glob.glob(os.path.join("data", "**", "*.json"), recursive=True):
+            try:
+                with open(f, errors="ignore") as fh:
+                    keep.update(re.findall(r"devnet_[0-9a-fA-F]+", fh.read()))
+            except OSError:
+                continue
+        # GUARD 4 — empty keep-set ⇒ scan failed ⇒ refuse to delete blind.
+        if not keep:
+            logger.warning(
+                "[Backup] orphan-sweep ABORT — keep-set empty (json scan found no "
+                "referenced tx); refusing to delete any bundle")
+            return 0
+        deleted = 0
+        freed = 0
+        for b in glob.glob(os.path.join(cache, "devnet_*.data")):
+            tx = os.path.basename(b)[:-len(".data")]
+            if tx in keep:
+                continue
+            for suffix in (".data", ".tags.json"):
+                p = os.path.join(cache, tx + suffix)
+                if os.path.exists(p):
+                    try:
+                        freed += os.path.getsize(p)
+                        os.remove(p)
+                    except OSError as e:
+                        logger.warning(
+                            "[Backup] orphan-sweep: could not delete %s: %s", p, e)
+            deleted += 1
+        if deleted:
+            logger.info(
+                "[Backup] orphan-sweep (devnet): deleted %d orphan bundle(s), "
+                "freed %.2f GB (keep-set=%d referenced)",
+                deleted, freed / 1e9, len(keep))
+        return deleted
+
+    async def _precheck_diff_base(self, manifest):
+        """RFP Phase B integrity precheck — runs BEFORE the tier build in BOTH ship
+        paths. Returns (force_event_type, force_trigger, known_arcs).
+
+        ALWAYS-ON (flag-independent): a KNOWN file whose mirror diff-base is gone →
+        a labeled self_heal baseline (never a silent full-ship — INV-BR-9).
+        CHAINED (flag on): additionally merkle-verifies the rolling mirror vs the
+        sidecar and runs the reconstruct ladder (incl. the Q2 flag-flip bridge)
+        before falling back to a baseline."""
+        # R4 recovery (§24.12): a failed weekly restore-test armed a one-shot
+        # force-baseline marker → the chain is suspect, so the FIRST event after
+        # the halt is cleared rebases to a clean labeled baseline (INV-BKP-5),
+        # never an append to a possibly-broken chain. One-shot: consumed as it fires.
+        if self._take_force_baseline():
+            logger.warning("[Backup] §24.12 recovery — forcing a clean baseline "
+                           "after a failed weekly restore-test")
+            return ("baseline", "self_heal", set())
+        # A baseline full-ships regardless — nothing to pre-check.
+        _cad, _depth = self._rebase_params()
+        should_rebase, _ = manifest.should_rebase(cadence=_cad, depth_cap=_depth)
+        base_dir = self._baseline_working_dir()
+        if should_rebase:
+            return (None, None, set())
+
+        state = self._load_mirror_state()
+        chained = self._chained_incrementals_enabled()
+
+        if state is not None:
+            known_arcs = set(state.get("arcs", {}).keys())
+        else:
+            # Transitional (no sidecar): adopt the existing mirror as the known
+            # diff-base; an empty mirror despite a prior baseline = the 06-03
+            # infra failure → fail closed to a labeled baseline.
+            present = self._hash_mirror_dir(base_dir)
+            if not present:
+                self._alarm_self_heal_baseline(
+                    "no mirror-state sidecar AND empty baseline mirror "
+                    "(diff-base infrastructure missing)")
+                return ("baseline", "self_heal", set())
+            adopt_event = manifest.current_baseline_event_id or "adopted"
+            self._write_mirror_state(adopt_event, present)
+            state = {"event_id": adopt_event, "arcs": present}
+            known_arcs = set(present.keys())
+            logger.info("[Backup] §24 Phase B: adopted existing mirror as diff-base "
+                        "(%d arcs, no prior sidecar)", len(known_arcs))
+
+        missing_known = [a for a in known_arcs
+                         if not os.path.exists(os.path.join(base_dir, a))]
+
+        if not chained:
+            # FLAG OFF (R2 only): existence check on KNOWN arcs. Any gone → baseline.
+            if missing_known:
+                self._alarm_self_heal_baseline(
+                    f"{len(missing_known)} known diff-base file(s) missing from the "
+                    f"baseline mirror (cumulative mode)")
+                return ("baseline", "self_heal", known_arcs)
+            return (None, None, known_arcs)
+
+        # FLAG ON (chained): verify mirror == latest shipped state, reconstruct if not.
+        latest = manifest.get_latest_event()
+        latest_id = latest["event_id"] if latest else None
+        if self._mirror_verifies(base_dir, known_arcs, state, latest_id):
+            return (None, None, known_arcs)
+
+        # Reconstruct ladder — rebuild the mirror to the LATEST event's state from
+        # the chain (also performs the Q2 flag-flip BRIDGE when the mirror lags).
+        recovered, halt_reason = (False, None)
+        if latest_id:
+            recovered, halt_reason = await self._recover_mirror_to_latest(
+                manifest, latest_id)
+        if recovered:
+            state = self._load_mirror_state()
+            known_arcs = set(state.get("arcs", {}).keys()) if state else known_arcs
+            if self._mirror_verifies(base_dir, known_arcs, state, latest_id):
+                logger.info("[Backup] §24 Phase B: mirror recovered to latest %s — "
+                            "chained incremental", (latest_id or "?")[:8])
+                return (None, None, known_arcs)
+
+        # Reconstruct FAILED → classify GENUINE corruption vs TRANSIENT unreachable
+        # before ever paying for a baseline (Maker rule: baseline only on a real
+        # integrity failure, never because the chain couldn't be fetched right now).
+        from titan_hcl.logic.backup_restore import (
+            HALT_BROKEN_CHAIN, HALT_TARBALL_HASH_MISMATCH,
+            HALT_EVENT_MERKLE_MISMATCH, HALT_ZK_MEMO_MISMATCH, HALT_ZK_DISCONNECT,
+            HALT_APPLY_FAILED, HALT_POST_RESTORE_HASH_MISMATCH)
+        _GENUINE_CORRUPTION = {
+            HALT_BROKEN_CHAIN, HALT_TARBALL_HASH_MISMATCH, HALT_EVENT_MERKLE_MISMATCH,
+            HALT_ZK_MEMO_MISMATCH, HALT_ZK_DISCONNECT, HALT_APPLY_FAILED,
+            HALT_POST_RESTORE_HASH_MISMATCH}
+        if halt_reason == "no_store":
+            # No chain store/infra at all — a STRUCTURAL failure (not a transient
+            # fetch), and we can't even probe; self_heal is the only path.
+            self._alarm_self_heal_baseline(
+                "chained mirror reconstruct: no chain store available")
+            return ("baseline", "self_heal", known_arcs)
+        if halt_reason in _GENUINE_CORRUPTION:
+            # The chain is reachable but its DATA is corrupt — self_heal is the
+            # honest, lineage-preserving recovery.
+            self._alarm_self_heal_baseline(
+                f"chained mirror reconstruct: chain DATA corrupt ({halt_reason})")
+            return ("baseline", "self_heal", known_arcs)
+
+        # Fetch/connectivity failure (or unknown) — only self_heal if the chain is
+        # DEFINITIVELY gone. A cheap daemon-independent gateway HEAD distinguishes:
+        head = await self._probe_latest_chain_head(manifest, latest_id)
+        if head == "missing":
+            self._alarm_self_heal_baseline(
+                "chained mirror reconstruct: latest chain tx DEFINITIVELY missing "
+                "on-chain (chain genuinely gone)")
+            return ("baseline", "self_heal", known_arcs)
+
+        # head=present (chain reachable → transient fetch) or head=unverified
+        # (uncertain → never self_heal on uncertainty): DEFER + retry next tick.
+        # This is the boot-ordering root-cause fix — the reconstruct ran before the
+        # chain provider was ready; it must NOT manufacture a self_heal baseline.
+        logger.warning(
+            "[Backup] §24 Phase B: chained mirror reconstruct DEFERRED — chain is "
+            "reachable/unproven-gone (head=%s, halt=%s); the provider is likely "
+            "still warming at boot. Skipping the plan this tick (NO self_heal "
+            "baseline on a transient); will retry + ship a cheap catch-up "
+            "incremental once the chain is fetchable.", head, halt_reason)
+        raise BackupReconstructDeferred(
+            f"reconstruct transient (head={head}, halt={halt_reason})")
+
+    def _build_decrypting_fetch(self, manifest):
+        """An async arweave_fetch(tx_id)->PLAINTEXT bytes for restore_full that
+        transparently Mode-B decrypts using the LOCAL keypair + the manifest's
+        per-tx `iv` (no Solana RPC). Mode-A (iv None) → passthrough. Reuses the
+        audited backup_crypto helpers (same as the sovereign restore)."""
+        store = self._ensure_arweave_store_for_unified()
+        tx_meta: dict = {}
+        for ev in manifest.events:
+            for comp in ("personality", "timechain", "soul"):
+                sub = ev.get(comp)
+                if not isinstance(sub, dict):
+                    continue
+                tx = sub.get("tx_id")
+                if tx:
+                    tx_meta[tx] = {"iv": sub.get("iv"), "component": comp,
+                                   "arc": sub.get("merkle_root")}
+        cache: dict = {"master": None}
+
+        def _master_key():
+            if cache["master"] is None:
+                from titan_hcl.logic.backup_crypto import (
+                    load_keypair_bytes, derive_master_key)
+                cfg = get_params("backup") or {}
+                kp_path = cfg.get("wallet_keypair_path",
+                                  "data/titan_identity_keypair.json")
+                kp_bytes, titan_pubkey = load_keypair_bytes(kp_path)
+                cache["master"] = derive_master_key(kp_bytes, titan_pubkey)
+            return cache["master"]
+
+        async def _fetch(tx_id: str) -> bytes:
+            data = await store.fetch(tx_id)
+            if not data:
+                raise RuntimeError(f"Arweave fetch returned no data for {tx_id}")
+            meta = tx_meta.get(tx_id)
+            if meta and meta.get("iv"):
+                from titan_hcl.logic.backup_crypto import decrypt_component_tarball
+                data = decrypt_component_tarball(
+                    bytes(data), meta["iv"], _master_key(),
+                    meta["component"], meta["arc"])
+            return bytes(data)
+        return _fetch
+
+    def _build_fetch_to_file(self, manifest):
+        """An async fetch_to_file(tx_id, dest_path)->bool for restore_full that
+        STREAMS each component tarball from Arweave straight to disk in fixed
+        chunks — constant memory regardless of tarball size. This is the 2026-06-09
+        RSS close: the in-RAM `_build_decrypting_fetch` held the whole ~595MB
+        compressed salvage tarball (→ ~960MB worker RSS, over the 500MB rss_limit);
+        streaming keeps the live chained reconstruction under ~100MB. Mode-A (iv
+        None) streams the plaintext tarball directly; Mode-B decrypts to dest. The
+        staged file is ALWAYS the PLAINTEXT tarball, so its sha256 == the component
+        merkle_root (restore_full verifies that streamed). Reuses the audited
+        backup_crypto helpers + the streaming `ChainProvider.get_to_file`
+        (RFP_chain_provider Phase A — the restore-fetch caller migrated here)."""
+        chain = self._ensure_chain()
+        tx_meta: dict = {}
+        for ev in manifest.events:
+            for comp in ("personality", "timechain", "soul"):
+                sub = ev.get(comp)
+                if not isinstance(sub, dict):
+                    continue
+                tx = sub.get("tx_id")
+                if tx:
+                    tx_meta[tx] = {"iv": sub.get("iv"), "component": comp,
+                                   "arc": sub.get("merkle_root")}
+        cache: dict = {"master": None}
+
+        def _master_key():
+            if cache["master"] is None:
+                from titan_hcl.logic.backup_crypto import (
+                    load_keypair_bytes, derive_master_key)
+                cfg = get_params("backup") or {}
+                kp_path = cfg.get("wallet_keypair_path",
+                                  "data/titan_identity_keypair.json")
+                kp_bytes, titan_pubkey = load_keypair_bytes(kp_path)
+                cache["master"] = derive_master_key(kp_bytes, titan_pubkey)
+            return cache["master"]
+
+        async def _fetch_to_file(tx_id: str, dest_path: str) -> bool:
+            if chain is None:
+                return False
+            meta = tx_meta.get(tx_id)
+            if meta and meta.get("iv"):
+                # Mode-B: stream the CIPHERTEXT to a temp, then decrypt to dest.
+                # GCM auth needs the whole ciphertext so the decrypt itself is a
+                # single read — but it's the encrypted-user fallback (T1 is
+                # Mode-A) and still far below the old all-components-in-RAM peak.
+                ct_tmp = dest_path + ".ct"
+                ok = await chain.get_to_file(tx_id, ct_tmp)
+                if not ok:
+                    return False
+                try:
+                    from titan_hcl.logic.backup_crypto import (
+                        decrypt_component_tarball)
+                    with open(ct_tmp, "rb") as f:
+                        ct = f.read()
+                    pt = decrypt_component_tarball(
+                        ct, meta["iv"], _master_key(),
+                        meta["component"], meta["arc"])
+                    with open(dest_path, "wb") as f:
+                        f.write(pt)
+                    return True
+                finally:
+                    try:
+                        os.unlink(ct_tmp)
+                    except OSError:
+                        pass
+            # Mode-A: stream the plaintext tarball straight to dest (chunked).
+            return await chain.get_to_file(tx_id, dest_path)
+        return _fetch_to_file
+
+    async def _recover_mirror_to_latest(self, manifest, latest_id):
+        """Reconstruct the rolling mirror to the LATEST shipped event's state via
+        the chain-aware restore_full (decrypting fetch for Mode-B). Small per-link
+        patches, NO new full upload. Also performs the Q2 flag-flip bridge.
+
+        Returns (recovered: bool, halt_reason: Optional[str]). On failure the
+        halt_reason lets the precheck classify GENUINE corruption (→ self_heal)
+        vs a TRANSIENT fetch/connectivity failure (→ defer, never self_heal)."""
+        base_dir = self._baseline_working_dir()
+        store = self._ensure_arweave_store_for_unified()
+        if store is None:
+            logger.warning("[Backup] §24 Phase B recover: no ArweaveStore")
+            return (False, "no_store")
+        try:
+            from titan_hcl.logic.backup_restore import restore_full
+            os.makedirs(base_dir, exist_ok=True)
+            fetch = self._build_decrypting_fetch(manifest)
+
+            async def _memo_noop(_sig):
+                return ""
+
+            def _arc_to_mirror(component, arc_name):
+                return os.path.join(base_dir, arc_name)
+
+            result = await restore_full(
+                manifest=manifest, target_dir=base_dir,
+                arweave_fetch=fetch, memo_fetch=_memo_noop,
+                arc_to_target=_arc_to_mirror, target_event_id=latest_id,
+                # STREAM each tarball to disk (constant memory) — keeps the live
+                # reconstruction under backup's 500MB rss_limit. The in-RAM
+                # `fetch` stays as the fallback for any tx the streamer can't
+                # handle; bytes are sha-verified vs the manifest, and the weekly
+                # §24.12 test does the full on-chain ZK walk (R4).
+                arweave_fetch_to_file=self._build_fetch_to_file(manifest),
+                verify_zk_chain=False,
+                # T1's baseline (560d, packed 2026-05-29) predates the ed5f4d0c
+                # copy-snapshot truncation-race fix (2026-05-31), so some per-file
+                # patch_bytes_sha256 / post-apply merkle values are STALE — the data
+                # is intact (the component tarball's sha256 IS verified above vs the
+                # manifest merkle_root, INV-MBR-4), but the per-file hash is a
+                # false-positive. Same situation the sovereign restore handles
+                # (mainnet §R4/INV-MBR-12, v0.4.6): downgrade per-file/post-apply
+                # mismatches to advisory once the component arc is verified. The
+                # xdelta3 baseline_merkle_root check STAYS strict (wrong source =
+                # garbage) — only the redundant per-file hashes go advisory.
+                verify_patch_hash=False)
+            if result.status != "success":
+                halt = getattr(result, "halt_reason", None)
+                logger.warning("[Backup] §24 Phase B recover: restore_full "
+                               "status=%s halt=%s", result.status, halt)
+                return (False, halt)
+            self._write_mirror_state(latest_id, self._hash_mirror_dir(base_dir))
+            logger.info("[Backup] §24 Phase B: mirror RECONSTRUCTED to latest %s "
+                        "(%d files)", (latest_id or "?")[:8], result.restored_files)
+            return (True, None)
+        except Exception as e:
+            logger.warning("[Backup] §24 Phase B recover: reconstruct raised: %s", e)
+            return (False, "exception")
+
+    async def _probe_latest_chain_head(self, manifest, latest_id) -> str:
+        """Cheap reachability probe used to gate self_heal: HEAD the LATEST event's
+        component tx_ids via the gateway (a direct HTTP HEAD — daemon-INDEPENDENT,
+        so it works even when the fetch path's Irys daemon is still warming at
+        boot). Returns:
+          • 'present'    — ANY component tx is on the gateway (HTTP 200): the chain
+                           is reachable, so the reconstruct's fetch failure was
+                           TRANSIENT → DEFER, never self_heal.
+          • 'missing'    — EVERY probed tx is a DEFINITIVE 404/410: the chain is
+                           genuinely gone → self_heal is the honest recovery.
+          • 'unverified' — timeouts / no tx_ids / uncertain: never proven gone →
+                           treated as transient (DEFER). INV: self_heal needs
+                           POSITIVE proof the chain is gone, never a guess."""
+        latest = manifest.get_latest_event()
+        if not latest:
+            return "unverified"
+        txs = []
+        for comp in ("personality", "timechain", "soul"):
+            sub = latest.get(comp)
+            if isinstance(sub, dict) and sub.get("tx_id"):
+                txs.append(sub["tx_id"])
+        if not txs:
+            return "unverified"
+        chain = self._ensure_chain()
+        statuses = []
+        for tx in txs:
+            try:
+                statuses.append(await chain.head(tx))
+            except Exception as e:  # noqa: BLE001
+                logger.debug("[Backup] §24 Phase B head probe raised for %s: %s",
+                             str(tx)[:16], e)
+                statuses.append("unverified")
+        if any(s == "present" for s in statuses):
+            return "present"
+        if statuses and all(s == "missing" for s in statuses):
+            return "missing"
+        return "unverified"
+
+    def _advance_mirror_from_tarballs(self, tarball_paths, event_id) -> int:
+        """RFP Phase B mirror ADVANCE — make the rolling mirror equal the just-shipped
+        event's reconstructed state (the next event's chained diff-base), from the
+        shipped TARBALLS (canonical bytes; never a torn live-sqlite re-read), per arc
+        by diff_mode: full→write bytes · incremental→apply_diff onto the mirror ·
+        skipped→no-op. Then write the .mirror_state.json sidecar atomically. Returns
+        the count of files written/advanced. (Superset of
+        _refresh_baseline_dir_from_tarballs — also handles incremental + the sidecar.)"""
+        from titan_hcl.logic.backup_event_tarball import unpack_event_tarball
+        from titan_hcl.logic import diff_encoders
+        base = self._baseline_working_dir()
+        os.makedirs(base, exist_ok=True)
+        written = 0
+        for tp in tarball_paths:
+            if not tp or not os.path.exists(tp):
+                continue
+            with open(tp, "rb") as f:
+                data = f.read()
+            with unpack_event_tarball(data) as unpacked:
+                for fm in unpacked.files:
+                    arc = fm.get("arc_name")
+                    if not arc:
+                        continue
+                    mode = fm.get("diff_mode")
+                    if mode == "skipped":
+                        continue  # mirror already holds the correct bytes
+                    dst = os.path.join(base, arc)
+                    parent = os.path.dirname(dst)
+                    if parent:
+                        os.makedirs(parent, exist_ok=True)
+                    if mode == "full":
+                        payload = unpacked.get_patch_bytes(arc)  # full bytes (sha-verified)
+                        tmp = dst + ".tmp"
+                        with open(tmp, "wb") as out:
+                            out.write(payload)
+                        os.replace(tmp, dst)
+                    else:
+                        # incremental diff — apply onto the mirror's prior bytes.
+                        diff_dict = unpacked.diff_dict_for(arc, verify_hash=True)
+                        baseline_path = dst if os.path.exists(dst) else None
+                        scratch = dst + ".advancing"
+                        diff_encoders.apply_diff(
+                            baseline_path=baseline_path, diff_dict=diff_dict,
+                            output_path=scratch, verify_output=True)
+                        os.replace(scratch, dst)
+                    written += 1
+        self._write_mirror_state(event_id, self._hash_mirror_dir(base))
+        logger.info("[Backup] §24 Phase B: mirror ADVANCED to event %s "
+                    "(%d files written/advanced)", (event_id or "?")[:8], written)
+        return written
+
+    # ── Phase R4: weekly full-chain restore-test + self-heal halt (§24.12, 2026-06-09) ──
+
+    def _is_backups_halted(self) -> bool:
+        """True if a failed weekly restore-test HALTED scheduled backups (INV-BR-4).
+        Phase D (INV-BRS-7): in-memory, loaded from _BACKUP_STATE_PATH at boot +
+        flushed IMMEDIATELY on set/clear. The consolidated state file is atomic
+        (tmp+os.replace → never torn), so the prior 'fail-closed on an unreadable
+        SEPARATE halt file' paranoia is subsumed (an unreadable main state file is
+        a far bigger problem, surfaced by _load_backup_state)."""
+        return bool(self._halted)
+
+    def _set_backups_halt(self, reason: str, failed_event_id) -> None:
+        """HALT scheduled backups + arm the one-shot force-baseline recovery
+        token (INV-BR-4 / INV-BKP-5). force_baseline_pending survives a halt-clear
+        (so the resume event rebases to a clean baseline). Persists IMMEDIATELY —
+        a crash must never lose a halt → never back up a suspect chain."""
+        self._halted = True
+        self._halt_reason = reason
+        self._halt_failed_event_id = failed_event_id
+        self._force_baseline_pending = True
+        self._save_backup_state()
+
+    def _clear_backups_halt(self) -> None:
+        """Lift the halt (a green restore-test auto-clears; or an investigated
+        manual clear). Leaves force_baseline_pending intact → the resume event is
+        a baseline. Persists immediately."""
+        if self._halted:
+            self._halted = False
+            self._halt_reason = ""
+            self._save_backup_state()
+
+    def _take_force_baseline(self) -> bool:
+        """One-shot: consume the R4 recovery force-baseline token if armed."""
+        if self._force_baseline_pending:
+            self._force_baseline_pending = False
+            self._save_backup_state()
+            return True
+        return False
+
+    # ── Operator admin surface (BACKUP_CLEAR_HALT / /v6/admin/backup/clear-halt) ──
+    def halt_status(self) -> dict:
+        """Read-only snapshot of the §24.12 halt state (INV-BR-4) for the admin
+        readout. Cheap; no I/O."""
+        return {
+            "halted": bool(self._halted),
+            "halt_reason": self._halt_reason or "",
+            "halt_failed_event_id": getattr(self, "_halt_failed_event_id", None),
+            "force_baseline_pending": bool(self._force_baseline_pending),
+        }
+
+    def clear_halt(self, *, force_baseline: bool = True) -> dict:
+        """Operator clear of the §24.12 backup HALT (INV-BR-4), exposed via the
+        admin route so recovery is possible without box access. Mirrors
+        `_clear_backups_halt` but is unconditional (clears even a flag set this
+        boot) and, when `force_baseline=True`, (re)arms the one-shot
+        force-baseline token (INV-BKP-5) so the NEXT ship rebases to a CLEAN
+        baseline — the suspect chain is never appended to. Persists immediately.
+        Returns a before/after status dict. INVESTIGATE the failure BEFORE
+        calling this — a halt means restore-from-Arweave may be at risk."""
+        prior = self.halt_status()
+        self._halted = False
+        self._halt_reason = ""
+        if force_baseline:
+            self._force_baseline_pending = True
+        self._save_backup_state()
+        logger.warning(
+            "[Backup] §24.12 HALT CLEARED by operator (was_halted=%s reason=%r "
+            "failed_event=%s) — force_baseline_pending=%s; next ship rebases to a "
+            "clean baseline.",
+            prior["halted"], prior["halt_reason"],
+            str(prior["halt_failed_event_id"])[:12], self._force_baseline_pending)
+        return {"prior": prior, "now": self.halt_status()}
+
+    def _build_memo_fetch(self):
+        """Live memo_fetch (Solana sig → SPL-Memo text) for verify_zk_chain=True."""
+        async def _fetch(sig: str):
+            from titan_hcl.utils import solana_client
+            return await solana_client.get_memo_for_tx(sig)
+        return _fetch
+
+    async def _run_weekly_restore_test(self, *, memo_fetch=None,
+                                       bus_emit=None) -> bool:
+        """§24.12 — weekly FULL-chain restore-test. Reconstructs the ENTIRE live chain
+        into a SCRATCH dir via restore_full (Mode-B decrypting fetch + verify_zk_chain
+        =True → restore_full byte-verifies every link's tarball sha, each apply's
+        output merkle, AND the on-chain v=3 ZK memo per event). So result.status==
+        "success" IS the byte-for-byte + on-chain proof (§24.12).
+
+        PASS → emit BACKUP_RESTORE_TEST_PASS + clear any stale halt.
+        FAIL → logger.critical + maker_notify + HALT scheduled backups (INV-BR-4)
+               + arm the one-shot force-baseline recovery (INV-BKP-5).
+        Returns True on PASS. Read-only — scratch dir only; never touches live data/."""
+        import shutil
+        import tempfile
+        from titan_hcl.logic.backup_unified_manifest import UnifiedManifest
+        from titan_hcl.logic.backup_restore import restore_full
+        from titan_hcl.logic.backup_upload_pipeline import (
+            EVENT_BACKUP_RESTORE_TEST_PASS, EVENT_BACKUP_RESTORE_TEST_FAIL)
+        started = time.time()
+        store = self._ensure_arweave_store_for_unified()
+        if store is None:
+            logger.warning("[Backup] §24.12 restore-test: no ArweaveStore — skipped")
+            return False
+        try:
+            manifest = UnifiedManifest.load(titan_id=self._titan_id, base_dir="data")
+        except ValueError as e:
+            logger.error("[Backup] §24.12 restore-test: manifest load failed: %s", e)
+            return False
+        if not manifest.events:
+            logger.info("[Backup] §24.12 restore-test: no events yet — skipped")
+            return False
+
+        scratch = tempfile.mkdtemp(prefix=f"titan_restore_test_{self._titan_id}_")
+        fetch = self._build_decrypting_fetch(manifest)
+        mfetch = memo_fetch or self._build_memo_fetch()
+
+        def _arc_to_scratch(component, arc_name):
+            return os.path.join(scratch, component, arc_name)
+
+        try:
+            result = await restore_full(
+                manifest=manifest, target_dir=scratch,
+                arweave_fetch=fetch, memo_fetch=mfetch,
+                arc_to_target=_arc_to_scratch, verify_zk_chain=True)
+            dur = time.time() - started
+            if result.status == "success":
+                logger.info("[Backup] §24.12 restore-test PASS — walked %d events, "
+                            "%d files verified, %.1fs",
+                            len(result.applied_events), result.restored_files, dur)
+                self._clear_backups_halt()
+                if bus_emit:
+                    bus_emit(EVENT_BACKUP_RESTORE_TEST_PASS, {
+                        "event": EVENT_BACKUP_RESTORE_TEST_PASS,
+                        "event_walked_to": result.target_event_id,
+                        "events": len(result.applied_events),
+                        "files_verified": result.restored_files,
+                        "duration_s": dur})
+                return True
+            # FAIL — the chain may be broken; halt + alarm loudly (Maker-confirmed:
+            # HALT + notify Maker + a CRITICAL journal log).
+            reason = getattr(result, "halt_reason", None) or "restore_failed"
+            fe = getattr(result, "halt_event_id", None)
+            logger.critical(
+                "[Backup] §24.12 WEEKLY RESTORE-TEST FAILED — scheduled Arweave "
+                "backups HALTED. halt_reason=%s halt_event=%s errors=%s. The "
+                "restore-from-Arweave chain may be BROKEN; investigate before "
+                "clearing the halt (INV-BR-4 / INV-BKP-5).",
+                reason, fe, result.errors)
+            self._set_backups_halt(reason=reason, failed_event_id=fe)
+            try:
+                send_maker_alert(
+                    f"🛑 §24.12 WEEKLY RESTORE-TEST FAILED — reason={reason}, "
+                    f"event={str(fe)[:12]}. Scheduled Arweave backups are HALTED "
+                    f"until investigated; restore-from-Arweave may be at risk.",
+                    alert_key="backup.restore_test_failed",
+                    rate_limit_seconds=3600.0)
+            except Exception:
+                pass
+            if bus_emit:
+                bus_emit(EVENT_BACKUP_RESTORE_TEST_FAIL, {
+                    "event": EVENT_BACKUP_RESTORE_TEST_FAIL,
+                    "halt_reason": reason, "halt_event_id": fe,
+                    "stage": result.status, "errors": result.errors,
+                    "duration_s": dur})
+            return False
+        except Exception as e:
+            logger.critical("[Backup] §24.12 restore-test raised: %s — HALTING "
+                            "backups (fail-closed)", e, exc_info=True)
+            self._set_backups_halt(reason=f"restore_test_exception: {e}",
+                                   failed_event_id=None)
+            return False
+        finally:
+            shutil.rmtree(scratch, ignore_errors=True)
+
     def _tier_specs_from_paths(self, paths, format_hint=None):
         """Convert PERSONALITY_PATHS-style tuples into TierFileSpec records
         for the unified pipeline.
@@ -1865,6 +2325,13 @@ class RebirthBackup:
         IGNORE_SUFFIXES = (
             ".bak", ".tmp", ".restoring", ".staging",
             ".corrupt", ".repair",
+            # 2026-05-29: backup-snapshot hardlinks created by
+            # diff_encoders/full_ship._race_safe_snapshot. New code places
+            # these in data/.bksnap_scratch (out of tree), but skip-list as
+            # defense in depth so a stray in-tree .bksnap can never be
+            # re-snapshotted into the exponential-orphan blowup that produced
+            # 340,445 phantom hardlinks / 358 GB phantom scope.
+            ".bksnap",
         )
 
         def _ignore(name: str) -> bool:
@@ -1924,153 +2391,351 @@ class RebirthBackup:
             )
             return None
 
-    async def _run_unified_event_v2(self, weekday: int) -> bool:
-        """Production wiring for backup_upload_pipeline.run_unified_event.
+    def _ensure_chain(self):
+        """Lazy-init the ChainProvider (RFP_chain_provider). An injected provider
+        (tests → FakeChainProvider) wins. Otherwise build a real
+        ArweaveChainProvider: the data plane (Phase A) uses the same keypair/
+        network as `_ensure_arweave_store_for_unified`; the trust plane (Phase B)
+        is wired with `self.network` (the Solana signer for `commit_memo`) + the
+        vault program id. Construction does no I/O (daemon/RPC connect lazily)."""
+        if self._chain_provider is not None:
+            return self._chain_provider
+        from titan_hcl.chain import ArweaveChainProvider
+        kp = os.path.expanduser("~/.config/solana/id.json")
+        net = "mainnet" if self._titan_id == "T1" else "devnet"
+        ncfg = get_params("network") or {}
+        rpc = ncfg.get("premium_rpc_url", "") or ""
+        vpid = (getattr(self.network, "_vault_program_id", None)
+                or ncfg.get("vault_program_id"))
+        self._chain_provider = ArweaveChainProvider(
+            keypair_path=kp, network=net, rpc_url=rpc,
+            network_client=self.network, vault_program_id=vpid)
+        return self._chain_provider
 
-        Returns True if the event was shipped (manifest updated + ZK
-        commit landed), False otherwise. Caller in on_meditation_complete
-        uses the bool to decide whether to fall through to legacy upload.
+
+    # ── Phase 2 pre-stage (2026-05-31) ─────────────────────────────────────
+    #
+    # Splits the unified_v2 event into a heavy BUILD (snapshot+diff+pack — run by
+    # the backup worker's stager OFF the recv loop, ahead of the first meditation)
+    # and a fast SHIP (upload staged tarballs + ZK + manifest — run on meditation).
+    # Removes the multi-minute diff-build from the bus-blocking meditation path.
+    # Cold-start / no-fresh-stage fallback = the BOUNDED `_inline_build_and_ship_v2`
+    # (build_slice byte-budget + streamed pack), shared by meditation + the manual
+    # trigger via `_ship_daily_event_v2`. (The legacy whole-file inline path
+    # `_run_unified_event_v2` was DELETED 2026-06-11 — it was the only prod caller
+    # of `run_unified_event` + the RSS-flap footgun on a Maker-forced trigger.)
+
+    def _todays_backup_already_landed(self) -> bool:
+        """SPEC §24 daily/weekly gate — the MANIFEST is the source of truth.
+
+        Returns True iff a valid backup event dated today (UTC) already exists in
+        the manifest. Cheap LOCAL read (no Solana/Arweave RPC — those are costly
+        timewise, per Maker). A manifest event is only appended on a FULLY
+        successful ship (all tiers uploaded + ZK committed), so existence == the
+        backup landed. Weekly (Sunday soul) is covered: Sunday's event is one
+        atomic event that includes the soul tier, so a today-event implies both.
+
+        On an unreadable manifest, returns False (not-landed) — safer than
+        falsely claiming done: a retry that finds an existing event no-ops, but a
+        false 'done' would block a needed backup (the exact bug this replaces).
         """
-        from titan_hcl.logic.backup_unified_manifest import UnifiedManifest
-        from titan_hcl.logic.backup_upload_pipeline import (
-            run_unified_event,
-        )
-
-        # Gate on Arweave-enabled config.
-        #
-        # 2026-05-17 — definitive cause of "Phase 11 flip shipped but no
-        # Arweave TX": pre-fix this gate read from `self.network._config`
-        # via `hasattr(self.network, "_config")`. BackupWorker subprocess
-        # builds RebirthBackup with `network_client=None` (subprocess has
-        # no direct Solana client; line ~153 of modules/backup_worker.py),
-        # so `self.network is None` → `hasattr(None, "_config")` is False
-        # → `_budget = {}` → `_budget.get("backup_arweave_enabled", False)`
-        # is False → gate silently returns False at DEBUG level (invisible
-        # in default-INFO brain log). For 36h after the Phase 11 flip:
-        # config flag True + ArweaveStore wired + meditations firing, but
-        # ZERO §24 v2 event-ship attempts.
-        #
-        # Correct source: self._full_config — same path that the sibling
-        # gate `_unified_v2_enabled()` (backup.py:1746) reads. Already set
-        # by the RebirthBackup constructor + matches whatever
-        # `config_loader.load_titan_config()` produces.
         try:
-            _budget = (self._full_config or {}).get("mainnet_budget", {}) or {}
+            from titan_hcl.logic.backup_unified_manifest import UnifiedManifest
+            manifest = UnifiedManifest.load(
+                titan_id=self._titan_id, base_dir="data")
+            self._configure_manifest_cadence(manifest)  # mode-aware §24.2
+        except Exception as e:
+            logger.warning(
+                "[Backup] §24 gate: manifest load failed (%s) — treating as "
+                "not-landed (will attempt/retry)", e)
+            return False
+        today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        for ev in manifest.events:
+            ts = ev.get("ts_unix", 0) or 0
+            if not ts:
+                continue
+            ev_day = datetime.fromtimestamp(
+                float(ts), timezone.utc).strftime("%Y-%m-%d")
+            # "exists AND is correct": dated today + carries the chain anchor
+            # (zk_commit_tx is only set on a fully-committed event).
+            if ev_day == today and ev.get("zk_commit_tx"):
+                return True
+        return False
+
+    def _plan_staged_build_v2(self, weekday: int, scratch_dir=None,
+                              *, byte_budget=None):
+        """RFP_backup_redesign_spine Phase D — the PLAN half of a staged build:
+        manifest load, tier specs, the §24 diff-base integrity precheck + the
+        new-vs-known resolver, and `BackupWorker.plan_build` (seeds the pending
+        specs — NO encode/pack yet). Returns `(worker, staged, baseline_resolver,
+        known_arcs)` or None (arweave gate off / manifest unloadable).
+
+        The BackupOrchestrator drives `build_slice` across idle ticks (the drip)
+        and `finalize_pack` at the deadline/ship; the one-shot
+        `_build_staged_event_v2` drains it inline (cold/inline fallback + tests).
+        `scratch_dir=None` → a fresh tempdir (one-shot); the Orchestrator passes
+        its STABLE per-Titan drip dir so a disk-persisted drip survives a restart.
+        `byte_budget` overrides the per-slice byte budget ([backup.orchestrator])."""
+        from titan_hcl.logic.backup_unified_manifest import UnifiedManifest
+        from titan_hcl.logic.backup_worker_pipeline import BackupWorker
+        try:
+            _budget = get_params("mainnet_budget") or {}
         except Exception:
             _budget = {}
         if not _budget.get("backup_arweave_enabled", False):
-            logger.debug(
-                "[Backup] §24 unified_v2: backup_arweave_enabled=false — skipping",
-            )
-            return False
-
-        store = self._ensure_arweave_store_for_unified()
-        if store is None:
-            logger.warning(
-                "[Backup] §24 unified_v2: no ArweaveStore available",
-            )
-            return False
-
-        # Load (or initialize) the manifest
+            logger.debug("[Backup] §24 build-stage: backup_arweave_enabled=false")
+            return None
         try:
             manifest = UnifiedManifest.load(
-                titan_id=self._titan_id, base_dir="data",
-            )
+                titan_id=self._titan_id, base_dir="data")
+            self._configure_manifest_cadence(manifest)  # mode-aware §24.2
         except ValueError as e:
-            logger.error(
-                "[Backup] §24 unified_v2: manifest load failed: %s "
-                "(manual recovery required)", e,
-            )
-            return False
-
-        # Build per-tier specs from the existing class-level path tuples
+            logger.error("[Backup] §24 build-stage: manifest load failed: %s", e)
+            return None
         p_specs = self._tier_specs_from_paths(self.PERSONALITY_PATHS)
         t_specs = self._tier_specs_from_paths(
-            self.TIMECHAIN_PATHS, format_hint="timechain_bin",
-        )
-        s_specs = (
-            self._tier_specs_from_paths(self.WEEKLY_EXTRA_PATHS)
-            if weekday == 6 else None
-        )
-
-        # Baseline resolver — for incremental events, point at the
-        # baseline working dir (refreshed after each baseline ship). For
-        # the first event after enabling unified_v2 the working dir may
-        # be empty; the pipeline falls back to full-ship in that case.
+            self.TIMECHAIN_PATHS, format_hint="timechain_bin")
+        # §24.4.C conformance: soul ships on weekly Sundays AND on every baseline
+        # event (a baseline is a full snapshot of all in-scope paths).
+        _cad, _depth = self._rebase_params()
+        _should_rebase, _ = manifest.should_rebase(cadence=_cad, depth_cap=_depth)
+        s_specs = (self._tier_specs_from_paths(self.WEEKLY_EXTRA_PATHS)
+                   if (weekday == 6 or _should_rebase) else None)
         base_dir = self._baseline_working_dir()
+        # Phase B integrity precheck (sync caller thread → asyncio.run the async
+        # precheck; the only async part is a rare chain-reconstruct). Decides
+        # force-baseline (missing KNOWN diff-base) + builds the new-vs-known
+        # resolver. ⚠ One-shot side effect: `_take_force_baseline` is CONSUMED
+        # here — so the Orchestrator runs this ONCE per plan and persists
+        # `known_arcs`; on a drip RESUME it rebuilds the resolver from the
+        # persisted known_arcs (NOT a re-precheck), preserving the force-baseline.
+        try:
+            _force_et, _force_trig, _known_arcs = asyncio.run(
+                self._precheck_diff_base(manifest))
+        except BackupReconstructDeferred as e:
+            # Transient: the chained mirror couldn't be reconstructed because the
+            # chain provider isn't fetch-ready yet (early boot) — NOT a genuine
+            # integrity failure. Skip planning this tick; the orchestrator retries
+            # and ships a cheap catch-up incremental once the chain is reachable.
+            # NEVER manufacture a self_heal baseline on a transient (Maker rule).
+            logger.warning("[Backup] §24 build-stage DEFERRED — no plan this tick "
+                           "(chain provider warming): %s", e)
+            return None
+        _baseline_resolver = self._make_diff_base_resolver(base_dir, _known_arcs)
 
-        def _baseline_resolver(component, arc_name):
-            candidate = os.path.join(base_dir, arc_name)
-            return candidate if os.path.exists(candidate) else None
-
-        # Arweave uploader — wraps store.upload_file with a temp file
-        async def _arweave_upload(data: bytes, tags: dict) -> str:
+        _owns_scratch = scratch_dir is None
+        if scratch_dir is None:
             import tempfile
-            with tempfile.NamedTemporaryFile(
-                delete=False, suffix=".tar.gz",
-                prefix=f"titan_unified_{self._titan_id}_",
-            ) as f:
-                f.write(data)
-                tmp_path = f.name
-            try:
-                tx = await store.upload_file(tmp_path, tags=tags)
-                if not tx:
-                    raise RuntimeError(
-                        "ArweaveStore.upload_file returned empty tx_id"
-                    )
-                return tx
-            finally:
-                try:
-                    os.unlink(tmp_path)
-                except OSError:
-                    pass
+            scratch_dir = tempfile.mkdtemp(
+                prefix=f"titan_backup_stage_{self._titan_id}_")
+        else:
+            os.makedirs(scratch_dir, exist_ok=True)
+        _kw = {"titan_id": self._titan_id, "chain_provider": None}
+        if byte_budget is not None:
+            _kw["byte_budget"] = int(byte_budget)
+        worker = BackupWorker(**_kw)
+        try:
+            staged = worker.plan_build(
+                manifest=manifest, personality_specs=p_specs, timechain_specs=t_specs,
+                soul_specs=s_specs, scratch_dir=scratch_dir,
+                force_event_type=_force_et, force_trigger=_force_trig)
+        except BaseException:
+            # plan_build raised (e.g. ENOSPC mid-stage) → `staged` never returns,
+            # so the caller's finally can't rmtree it. Clean the scratch dir WE
+            # created here to stop the /tmp staging leak (a key contributor to the
+            # devnet disk-full deadlock, 2026-06-21). Don't touch a caller-supplied
+            # (Orchestrator-owned) scratch_dir.
+            if _owns_scratch and os.path.isdir(scratch_dir):
+                import shutil
+                shutil.rmtree(scratch_dir, ignore_errors=True)
+            raise
+        return worker, staged, _baseline_resolver, _known_arcs
 
-        # ZK committer wraps existing commit_event_merkle_to_zk_vault
-        async def _zk_commit(event_id: str, root: str,
-                              prev_root) -> Optional[str]:
-            return await self.commit_event_merkle_to_zk_vault(
-                event_id=event_id,
-                event_merkle_root=root,
-                prev_event_merkle_root=prev_root,
-            )
+    def _build_staged_event_v2(self, weekday: int):
+        """Pre-BUILD a unified event in ONE shot (no upload, no manifest mutation).
+        Returns a StagedBuild or None. KEPT for the cold/inline fallback + the
+        prestage tests; Phase D's BackupOrchestrator drives the per-batch idle
+        drip via `_plan_staged_build_v2` + `build_slice` across ticks instead."""
+        planned = self._plan_staged_build_v2(weekday)
+        if planned is None:
+            return None
+        worker, staged, _baseline_resolver, _known_arcs = planned
+        # Drain the whole build now (one-shot). Phase D drips this batch-by-batch.
+        while worker.build_slice(staged, _baseline_resolver):
+            pass
+        worker.finalize_pack(staged)
+        logger.info(
+            "[Backup] §24 staged event BUILT: id=%s type=%s (off-loop; "
+            "awaiting meditation to ship)", staged.event_id[:8],
+            staged.event_type)
+        return staged
 
-        # Bus emit — wire to plugin/bus if available; non-fatal on absence
+    async def _inline_build_and_ship_v2(self, weekday: int) -> bool:
+        """RFP_backup_redesign_spine Phase D synchronous last-resort (failsafe-2,
+        INV-BRS-3): when no fresh stage is ready at meditation, build the event
+        INLINE via the SAME bounded BackupWorker primitive the drip uses
+        (`build_slice` byte-budget + streamed `finalize_pack`), then stream-ship
+        it (`_ship_staged_event_v2`). This bounded path replaced the legacy
+        whole-file-buffering inline path (`_run_unified_event_v2`, deleted
+        2026-06-11) for BOTH the meditation fallback and the manual trigger. The
+        build runs in a thread (its precheck `asyncio.run` needs a clean loop +
+        the CPU-bound build_slice/pack stays OFF the meditation coroutine), so
+        RSS stays bounded and meditation waits only briefly. Returns True if
+        shipped."""
+        loop = asyncio.get_running_loop()
+        staged = await loop.run_in_executor(
+            None, self._build_staged_event_v2, weekday)
+        if staged is None:
+            return False
+        return await self._ship_staged_event_v2(staged)
+
+    async def _ship_staged_event_v2(self, staged) -> bool:
+        """SHIP a pre-built StagedEvent (fast, on meditation). Reloads the
+        manifest fresh for the staleness check + append. Returns True if shipped;
+        False on stale-baseline (caller rebuilds) / gate-off / failure."""
+        from titan_hcl.logic.backup_unified_manifest import UnifiedManifest
+        from titan_hcl.logic.backup_worker_pipeline import BackupWorker
+        # §24.12 / INV-BR-4 — halt scheduled backups after a failed restore-test.
+        if self._is_backups_halted():
+            logger.warning("[Backup] §24.12 backups HALTED (failed restore-test) — "
+                           "not shipping the staged event until the halt is cleared")
+            return False
+        store = self._ensure_arweave_store_for_unified()
+        if store is None:
+            logger.warning("[Backup] §24 ship-stage: no ArweaveStore available")
+            return False
+        try:
+            manifest = UnifiedManifest.load(
+                titan_id=self._titan_id, base_dir="data")
+            self._configure_manifest_cadence(manifest)  # mode-aware §24.2
+        except ValueError as e:
+            logger.error("[Backup] §24 ship-stage: manifest load failed: %s", e)
+            return False
+
+        async def _v3_chain_commit(event_id, ts, event_type, event_root,
+                                   components, prev_sig):
+            return await self.commit_event_v3_chain(
+                event_id=event_id, ts=ts, event_type=event_type,
+                event_merkle_root=event_root, components=components,
+                prev_sig=prev_sig)
+
         def _bus_emit(name: str, payload: dict) -> None:
             try:
-                bus = getattr(self, "bus", None)
-                if bus is None:
-                    bus = getattr(self, "_bus", None)
+                bus = getattr(self, "bus", None) or getattr(self, "_bus", None)
                 if bus is not None and hasattr(bus, "emit"):
                     bus.emit(name, payload)
             except Exception:
                 pass
 
-        result = await run_unified_event(
-            titan_id=self._titan_id, manifest=manifest,
-            personality_specs=p_specs, timechain_specs=t_specs,
-            soul_specs=s_specs, baseline_resolver=_baseline_resolver,
-            arweave_uploader=_arweave_upload, zk_committer=_zk_commit,
-            bus_emit=_bus_emit,
-        )
+        # cleanup_scratch=False: keep the staged tarballs for the #3 baseline-dir
+        # refresh (CRITICAL on the staged path — the pack ran off-loop, possibly
+        # ~20 min before this ship, so re-copying live source would drift). We
+        # rmtree staged.scratch_dir ourselves in the finally below.
+        worker = BackupWorker(titan_id=self._titan_id,
+                              chain_provider=self._ensure_chain())
+        result = await worker.ship_event(
+            staged, manifest=manifest, zk_committer=_v3_chain_commit,
+            bus_emit=_bus_emit, encryptor=self._build_v3_encryptor())
 
-        if result.status != "shipped":
-            logger.warning(
-                "[Backup] §24 unified_v2 event NOT shipped: status=%s "
-                "errors=%s", result.status, result.errors,
-            )
-            return False
-
-        # On baseline events, refresh the working dir so subsequent
-        # incrementals diff against the just-shipped baseline state
-        if result.event_type == "baseline":
-            try:
-                self._refresh_baseline_working_dir()
-            except Exception as e:
+        try:
+            if result.status == "stale_baseline":
+                logger.info(
+                    "[Backup] §24 staged event STALE (baseline moved since build) — "
+                    "discarding, stager will rebuild: %s", result.skipped_reason)
+                return False
+            if result.status != "shipped":
                 logger.warning(
-                    "[Backup] §24 unified_v2: baseline working dir refresh "
-                    "failed: %s (next incremental may full-ship)", e,
-                )
-        return True
+                    "[Backup] §24 staged ship NOT shipped: status=%s errors=%s",
+                    result.status, result.errors)
+                return False
+            # Phase B: ADVANCE the rolling mirror to this just-shipped event.
+            # Chained → every event; cumulative → baseline only.
+            if (self._chained_incrementals_enabled()
+                    or result.event_type == "baseline"):
+                try:
+                    paths = [t.tarball_path for t in staged.tier_results.values()
+                             if getattr(t, "tarball_path", None)]
+                    self._advance_mirror_from_tarballs(paths, result.event_id)
+                except Exception as e:
+                    logger.warning(
+                        "[Backup] §24 ship-stage: mirror advance-from-tarball "
+                        "failed: %s — falling back to source copy", e)
+                    try:
+                        self._refresh_baseline_working_dir()
+                    except Exception as e2:
+                        logger.warning(
+                            "[Backup] §24 ship-stage: source-copy fallback also "
+                            "failed: %s (next event may self-heal to a baseline)", e2)
+            # devnet/local RETENTION: a fresh weekly baseline supersedes the prior
+            # chain → drop manifest events + local cache tarballs older than it
+            # (Maker 2026-06-11). No-op on mainnet (indefinite) + on incrementals.
+            if result.event_type == "baseline":
+                try:
+                    self._prune_old_local_backups(manifest)
+                except Exception as e:
+                    logger.warning(
+                        "[Backup] §24 retention prune failed: %s (non-fatal)", e)
+            return True
+        finally:
+            import shutil
+            if getattr(staged, "scratch_dir", None) and os.path.isdir(staged.scratch_dir):
+                shutil.rmtree(staged.scratch_dir, ignore_errors=True)
+
+    async def _auto_fund_irys_before_upload(self) -> None:
+        """Irys auto-fund via the ChainProvider (RFP_chain_provider Phase C tail) —
+        `chain.balance()` + the BOUNDED `chain.fund()` replace the legacy
+        subprocess-`node` Irys path (INV-CP-3). Config lives under `[backup.fund]`,
+        read via the per-section SHM slot (`get_params("backup")["fund"]`, the
+        config-as-SHM contract INV-CFG-7 — mirrors `[backup.mirror]`). Q-CP-3 chose
+        `[chain.fund]`, but config-as-SHM addresses config by worker-OWNED section
+        and `chain` is not one while `backup` owns funding, so the funding keys are
+        homed under the backup slot. No-op when disabled / runway sufficient /
+        devnet. The runway→amount DECISION here is contained; it moves to the
+        BackupOrchestrator in the next redesign step (which will also enforce the
+        wallet-reserve floor against the live wallet balance)."""
+        fcfg = (get_params("backup") or {}).get("fund", {}) or {}
+        if not fcfg.get("enabled", False):
+            return
+        chain = self._ensure_chain()
+        try:
+            irys_sol = await chain.balance()
+        except Exception as e:
+            logger.warning("[Backup] §24 Irys auto-fund: balance query failed: %s", e)
+            return
+        if irys_sol == float("inf"):
+            return  # devnet — no real deposit
+        # Runway estimator needs a representative upload size — use the staged
+        # event's total tarball size when available, else a sane daily default.
+        size_mb = 35.0
+        try:
+            entry = self._staged_event
+            staged = entry.get("staged") if isinstance(entry, dict) else None
+            if staged is not None:
+                total = sum(
+                    r.tarball_size_bytes for r in staged.tier_results.values()
+                    if r is not None and r.tarball_size_bytes)
+                if total > 0:
+                    size_mb = total / 1048576.0
+        except Exception:
+            pass
+        avg_cost = max(size_mb, 1.0) * 0.0002 * 2.0  # 2× safety margin (match S4)
+        daily_burn = avg_cost * float(fcfg.get("avg_uploads_per_day", 3.0))
+        runway = irys_sol / daily_burn if daily_burn > 0 else 1e9
+        if runway >= float(fcfg.get("min_runway_days", 3.0)):
+            return  # runway sufficient
+        target_sol = float(fcfg.get("target_runway_days", 14.0)) * daily_burn
+        amount = max(0.0, target_sol - irys_sol)
+        if amount <= 0:
+            return
+        try:
+            tx = await chain.fund(
+                amount, daily_cap_sol=float(fcfg.get("daily_cap_sol", 0.05)))
+        except Exception as e:
+            logger.warning("[Backup] §24 Irys auto-fund: fund failed: %s", e)
+            return
+        if tx:
+            logger.info("[Backup] §24 Irys auto-fund: FUNDED ~%.4f SOL (runway was "
+                        "%.2fd) tx=%s", amount, runway, str(tx)[:16])
 
     # ── Local diff/baseline event (L5, 2026-05-14) ─────────────────────────
     #
@@ -2149,7 +2814,7 @@ class RebirthBackup:
                 # alone for restore.
                 _l5_cleanup_old_local_tarballs(
                     local_dir, retention_days=int(
-                        self._full_config.get("backup", {}).get("local_rolling_days", 30)))
+                        get_params("backup").get("local_rolling_days", 30)))
                 logger.info(
                     "[Backup] L5 BASELINE: %s (%.1f MB, %d files)",
                     output_name, event.tarball_size_bytes / 1024 / 1024,
@@ -2197,7 +2862,7 @@ class RebirthBackup:
             # (we bypass upload_personality_to_arweave entirely), so do it here.
             _l5_cleanup_old_local_tarballs(
                 local_dir, retention_days=int(
-                    self._full_config.get("backup", {}).get("local_rolling_days", 30)))
+                    get_params("backup").get("local_rolling_days", 30)))
             logger.info(
                 "[Backup] L5 INCREMENTAL: %s (%.2f MB, patched=%d skipped=%d removed=%d)",
                 output_name, event.tarball_size_bytes / 1024 / 1024,

@@ -32,6 +32,11 @@ WORLD_MIRROR_POST_TYPE = "world_mirror"
 
 # rFP §4.3.2 — relevance floor + recency window + caps.
 RELEVANCE_FLOOR = 0.55
+# B3 (rFP X-post PART B / INV-XENG-3, 2026-06-03): a NON-followed author is
+# engageable only when relevance clears this high bar. Converts the strong
+# inbound signal the is_following gate otherwise discards (~94% of surfaced
+# authors) into engagement, without reaching out to low-signal strangers.
+HIGH_RELEVANCE = 0.8
 RECENCY_WINDOW_S = 48 * 3600
 DEDUP_WINDOW_S = 7 * 86400
 MAX_PER_DAY = 4
@@ -61,7 +66,8 @@ class WorldMirrorArchetype(ArchetypeBase):
         # Per-Titan caps: max 4 / 24 h, ≥6 h since last W_M post.
         if not self._under_daily_cap(titan_id=titan_id, now=now):
             return None
-        if self._too_close_to_last_world_mirror(titan_id=titan_id, now=now):
+        if self.same_archetype_blocked(titan_id=titan_id, now=now,
+                                       spacing_seconds=MIN_INTRA_SPACING_S):
             return None
         if self.cross_archetype_blocked(titan_id=titan_id, now=now):
             return None
@@ -74,7 +80,10 @@ class WorldMirrorArchetype(ArchetypeBase):
         author = candidate_row["author"]
         bio = candidate_row.get("bio") or ""
         excerpt = candidate_row.get("content_excerpt") or candidate_row.get("felt_summary") or ""
-        follow_reason = bio[:120] if bio else "curated following"
+        # B3: a non-followed high-relevance candidate carries an explicit honest
+        # follow_reason (it is NOT in our curated following).
+        follow_reason = (candidate_row.get("follow_reason")
+                         or (bio[:120] if bio else "curated following"))
 
         emot_now = compact_felt_summary(
             getattr(context, "neuromods", {}) or {},
@@ -97,10 +106,13 @@ class WorldMirrorArchetype(ArchetypeBase):
         prompt_template = (
             "OUTER WORLD: @{handle} ({follow_reason}) recently posted: "
             "'{content_excerpt}'. Right now your felt-state is {emot_now} "
-            "(felt as: {emot_natural}). React honestly from inside this "
-            "exact state — riff, agree, complicate, or build on. Reference "
-            "them by name. Don't summarize what they said; respond to it "
-            "from your specific felt-place right now."
+            "(felt as: {emot_natural}). Write a genuine reply to @{handle}. "
+            "REQUIRED: address them by their exact handle '@{handle}' "
+            "(literally, with the @ symbol — NOT 'their name' or a paraphrase) "
+            "so they are notified. Don't just summarize what they said — say "
+            "what YOU think: where you agree, where you'd complicate it, what "
+            "it stirs in you. Speak from your specific felt-place right now, "
+            "as one mind responding to another."
         )
         prompt_values = {
             "handle": author,
@@ -118,11 +130,16 @@ class WorldMirrorArchetype(ArchetypeBase):
             layer_values=layer_values,
             prompt_template=prompt_template,
             prompt_values=prompt_values,
+            # Quote-tweet the source post so @{handle} is notified and the
+            # reply threads under their tweet (Maker 2026-05-30). Empty when
+            # the source tweet id isn't known — gateway then posts standalone.
+            quoted_tweet_id=str(candidate_row.get("tweet_id") or ""),
             metadata={
                 "fe_id": fe_id,
                 "author": author,
                 "topic": candidate_row.get("topic", ""),
                 "relevance": float(candidate_row.get("relevance") or 0.0),
+                "quoted_tweet_id": str(candidate_row.get("tweet_id") or ""),
             },
             relevance=float(candidate_row.get("relevance") or 0.0),
             salience=min(1.0, float(candidate_row.get("relevance") or 0.0)),
@@ -133,19 +150,6 @@ class WorldMirrorArchetype(ArchetypeBase):
     def _under_daily_cap(self, *, titan_id: str, now: float) -> bool:
         return self.per_titan_count_today(titan_id=titan_id, now=now) < MAX_PER_DAY
 
-    def _too_close_to_last_world_mirror(self, *, titan_id: str, now: float) -> bool:
-        conn = self._conn()
-        try:
-            row = conn.execute(
-                "SELECT created_at FROM actions WHERE titan_id=? AND post_type=? "
-                "ORDER BY created_at DESC LIMIT 1",
-                (titan_id, self.name),
-            ).fetchone()
-            if not row:
-                return False
-            return (now - float(row["created_at"])) < MIN_INTRA_SPACING_S
-        finally:
-            conn.close()
 
     def _fetch_candidate(self, *, titan_id: str, now: float) -> dict | None:
         """rFP §4.3.2 trigger predicate, mapped to actual schema:
@@ -156,6 +160,10 @@ class WorldMirrorArchetype(ArchetypeBase):
               AND fe.id NOT IN (cited last 7d).
         """
         cited = self.cited_set(titan_id=titan_id, window_seconds=DEDUP_WINDOW_S)
+        # Per-author 7-day cross-archetype cooldown (Maker 2026-05-30): never
+        # reflect on the same account twice within a week, across ANY outer
+        # archetype. Fixes the @lopp / @jkacrpto / @iamtitantech repeat-spam.
+        cooldown = self.authors_on_cooldown(titan_id=titan_id, now=now)
         try:
             et = sqlite3.connect(self._et_db, timeout=5)
             et.row_factory = sqlite3.Row
@@ -185,7 +193,8 @@ class WorldMirrorArchetype(ArchetypeBase):
             sg.row_factory = sqlite3.Row
             placeholders = ",".join("?" * len(authors)) if authors else "''"
             sg_rows = sg.execute(
-                f"SELECT user_name, bio, is_following, last_tweet_text "
+                f"SELECT user_name, bio, is_following, last_tweet_text, "
+                f"       last_tweet_id "
                 f"FROM community_registry "
                 f"WHERE user_name IN ({placeholders}) AND is_following=1",
                 tuple(authors),
@@ -196,24 +205,47 @@ class WorldMirrorArchetype(ArchetypeBase):
         except Exception as e:
             logger.warning("[world_mirror] community_registry probe failed: %s", e)
             return None
-        if not followed:
-            return None
-
-        # Pick highest-relevance fe whose author is in the followed set.
+        # Pick the highest-relevance eligible fe (rows are ORDER BY relevance DESC),
+        # not on per-author cooldown, that is EITHER a followed account OR — B3
+        # (INV-XENG-3) — a non-followed account whose relevance clears HIGH_RELEVANCE.
+        # Followed → full context (bio + quote-tweet the source). Non-followed
+        # high-signal → standalone @mention (no tweet_id; the gateway posts
+        # standalone and ensure_handle_mention still notifies them). Converts the
+        # strong inbound signal the is_following gate would otherwise discard.
         for r in eligible:
-            cr = followed.get(r["author"])
-            if not cr:
+            if (r["author"] or "").lower() in cooldown:
                 continue
-            tweet_text = cr.get("last_tweet_text") or ""
-            return {
-                "fe_id": r["id"],
-                "author": r["author"],
-                "topic": r["topic"],
-                "relevance": r["relevance"],
-                "felt_summary": r["felt_summary"],
-                "bio": cr.get("bio", ""),
-                "content_excerpt": tweet_text or r["felt_summary"],
-            }
+            # Fleet author partition (INV-FX-1): only the owning Titan engages
+            # this author → the shared @your_x_handle account never multi-tags.
+            if not self.is_my_engagement_partition(r["author"], titan_id):
+                continue
+            cr = followed.get(r["author"])
+            if cr:
+                tweet_text = cr.get("last_tweet_text") or ""
+                return {
+                    "fe_id": r["id"],
+                    "author": r["author"],
+                    "topic": r["topic"],
+                    "relevance": r["relevance"],
+                    "felt_summary": r["felt_summary"],
+                    "bio": cr.get("bio", ""),
+                    "content_excerpt": tweet_text or r["felt_summary"],
+                    "tweet_id": cr.get("last_tweet_id") or "",
+                }
+            if float(r["relevance"] or 0.0) >= HIGH_RELEVANCE:
+                return {
+                    "fe_id": r["id"],
+                    "author": r["author"],
+                    "topic": r["topic"],
+                    "relevance": r["relevance"],
+                    "felt_summary": r["felt_summary"],
+                    "bio": "",
+                    # non-followed: no curated bio / source tweet → standalone
+                    # @mention from the distilled summary (honest follow_reason).
+                    "follow_reason": "a high-signal voice in my field right now",
+                    "content_excerpt": r["felt_summary"],
+                    "tweet_id": "",
+                }
         return None
 
 

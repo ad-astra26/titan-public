@@ -55,7 +55,7 @@ from ..core.state_registry import (
     ensure_shm_root,
     resolve_titan_id,
 )
-from ..guardian import Guardian
+from ..guardian_hcl import Guardian
 from ..logic.memory_state_specs import MEMORY_STATE_SLOT, MEMORY_STATE_SPEC
 
 logger = logging.getLogger(__name__)
@@ -279,11 +279,17 @@ class MemoryProxy:
         ):
             self._started = True
 
-    async def query(self, text: str, top_k: int = 5) -> list:
+    async def query(self, text: str, top_k: int = 5, vec=None) -> list:
         """Query semantic + episodic memory.
 
         Phase C Session 4 (rFP §4.C.13): true work-RPC (FAISS+Kuzu+DuckDB
         parameterized query — runs in worker). Migrated sync→async per G19.
+
+        P4 (RFP_synthesis_decision_authority) embed-once: ``vec`` is an optional
+        precomputed prompt embedding (a plain ``list[float]`` — the shared
+        get_text_embedder() vector from the agno PreHook). When supplied it
+        rides the bus payload so the worker's FAISS + mempool cosine reuse it
+        and skip embedding entirely (1 embed/turn fleet-wide, gate G9).
         """
         self._ensure_started()
         # Phase B (rFP §3.4.1) §B6 — G19 closure: 15s → 5s. The query LRU+TTL
@@ -292,10 +298,17 @@ class MemoryProxy:
         # <50ms (cache hit) or 200-1500ms (cache miss FAISS+Kuzu read). 5s
         # cap is bounded against tail latency; on persistent timeout this is
         # a real worker problem to investigate, not to paper over.
+        _q_payload = {"action": "query", "text": text, "top_k": top_k}
+        if vec is not None:
+            # Embed-once: ship the shared vector (list[float]); the worker reuses
+            # it instead of re-embedding. Kept OFF the query cache key (which is
+            # (text, top_k)) — vec is a pure function of text, so the cache stays
+            # correct whether or not the vector was supplied.
+            _q_payload["vec"] = vec
         try:
             reply = await self._bus.request_async(
                 "memory_proxy", "memory",
-                {"action": "query", "text": text, "top_k": top_k},
+                _q_payload,
                 5.0, self._reply_queue,
             )
         except Exception as e:
@@ -506,8 +519,26 @@ class MemoryProxy:
         }
 
     async def add_to_mempool(self, user_prompt: str, agent_response: str,
-                            user_identifier: str = "Anonymous") -> None:
+                            user_identifier: str = "Anonymous",
+                            neuromod_context: dict = None,
+                            tags: Optional[list] = None,
+                            source: Optional[str] = None) -> None:
         """Add conversation to mempool — ONE-WAY fire-and-forget bus event.
+
+        `neuromod_context` (§7.C): the felt-at-lived-time snapshot, forwarded in
+        the bus payload so the promoted chat thought carries felt into the
+        synthesis felt axis (memory_worker._handle_mempool_add → core add_to_mempool).
+
+        `tags` + `source` (provenance — EEL-A1 / INV-SD-15): advisory tags +
+        origin label carried onto the mempool node. The canonical
+        `TitanMemory.add_to_mempool` (core/memory.py:959), the
+        `MEMORY_MEMPOOL_ADD` handler (memory_worker._handle_mempool_add reads
+        payload `tags`/`source`), and the PostHook caller (agno_hooks.py:3288)
+        ALL carry these — this proxy signature had drifted stale and lacked
+        them, so the agno PostHook's `add_to_mempool(..., tags=…, source=…)`
+        threw `unexpected keyword argument 'tags'` → the chat→mempool write
+        SILENTLY FAILED every turn (load-bearing for ~all outer systems +
+        the EEL self-learning confirm feed). Restored 2026-06-15.
 
         2026-05-12 migration: was bus.request_async("add_to_mempool", ...)
         which serialized through memory_worker's single-threaded dispatch
@@ -530,10 +561,107 @@ class MemoryProxy:
                     "user_prompt": user_prompt,
                     "agent_response": agent_response,
                     "user_identifier": user_identifier,
+                    "neuromod_context": neuromod_context,
+                    "tags": tags,
+                    "source": source,
                 },
             ))
         except Exception as e:
             logger.warning("[MemoryProxy] add_to_mempool publish raised: %s", e)
+
+    def add_research_topic(self, topic: str) -> None:
+        """Record a research topic (synchronicity tracking). SYNC — callers
+        invoke it un-awaited, matching the canonical `TieredMemoryGraph`.
+
+        On the agno-worker MemoryProxy this is a best-effort NO-OP by design:
+        the canonical `ResearchTopicNode` store + its only reader
+        (`get_recent_research_topics` → `expressive/social.py:498`, already
+        `hasattr`-guarded) live with the real memory in memory_worker; the proxy
+        is an explicit *partial* drop-in (SHM reads + one-way write events).
+
+        WHY THIS EXISTS: the 3 agno research callers (`agno_tools.py:171` the
+        TOOL, `reflex_executors.py:477` the reflex, `agno_hooks.py:2745` the
+        PreHook) called this unconditionally → `AttributeError` → the agno
+        research TOOL reported failure → the agent RETRIED with reformulated
+        queries → multi-round → 90s CHAT_REQUEST timeout (research returned real
+        findings then crashed on the write — verified live T1 2026-06-15).
+        Defining it here (never raises) closes that breakage; it removes nothing
+        that ever worked (this call always threw from the proxy).
+
+        FOLLOW-UP (RFP_research_resilience §7.F): forward via a one-way
+        `MEMORY_RESEARCH_TOPIC_ADD` bus event + a memory_worker handler so
+        agno-path topics actually feed social synchronicity (the established
+        `add_to_mempool` MEMORY_MEMPOOL_ADD pattern)."""
+        return None
+
+    # ── EEL-A2 confirmation gate + recall methods (interface-drift fix, ──
+    # 2026-06-15; audit: titan-docs/audits/AUDIT_memoryproxy_interface_drift_*).
+    # The canonical TieredMemoryGraph exposes these; the agno-worker proxy
+    # lacked them → AttributeError (swallowed at debug) → the EEL confirm→seed
+    # self-learning feed was silently dead. Reads = work-RPC (G19, the `query`
+    # pattern); writes = one-way bus events (G19, the `add_to_mempool` pattern).
+
+    async def find_pending_confirmation_nodes(self, user_identifier: str) -> list:
+        """READ work-RPC → memory.find_pending_confirmation_nodes (core:481).
+        ASYNC: the only caller is the agno PreHook EEL-A2 gate, which runs INSIDE
+        the worker event loop — a sync work-RPC there hits `_work_rpc_sync`'s
+        in-loop fallback `self._bus.request`, which the worker `_WorkerBusClient`
+        does NOT implement (only `request_async`). So this is async + awaited at
+        the call site (the canonical TieredMemoryGraph method is sync; the proxy
+        transport requires async, like `query`)."""
+        reply = await self._work_rpc_async(
+            {"action": "find_pending_confirmation_nodes",
+             "user_identifier": user_identifier}, 5.0)
+        if reply:
+            return reply.get("payload", {}).get("nodes", []) or []
+        return []
+
+    def reinforce_mempool_node(self, node_id, delta=None) -> None:
+        """WRITE one-way event → memory.reinforce_mempool_node (core:446).
+        SYNC fire-and-forget (the EEL-A2 confirm/dispute path doesn't use a
+        return value); writes never block the chat hot path (G19)."""
+        from titan_hcl.bus import make_msg, MEMORY_REINFORCE_NODE
+        try:
+            self._bus.publish(make_msg(
+                MEMORY_REINFORCE_NODE, "memory_proxy", "memory",
+                {"node_id": node_id, "delta": delta}))
+        except Exception as e:
+            logger.warning(
+                "[MemoryProxy] reinforce_mempool_node publish raised: %s", e)
+
+    def tick_confirmation_window(self, node_id, weak_delta) -> str:
+        """WRITE one-way event → memory.tick_confirmation_window (core:498).
+        SYNC fire-and-forget; the real status string ("expired_weak"/"pending"/
+        "gone") lives in the worker — the proxy returns "" (the EEL-A2 neutral
+        path does not consume the return)."""
+        from titan_hcl.bus import make_msg, MEMORY_TICK_CONFIRMATION
+        try:
+            self._bus.publish(make_msg(
+                MEMORY_TICK_CONFIRMATION, "memory_proxy", "memory",
+                {"node_id": node_id, "weak_delta": weak_delta}))
+        except Exception as e:
+            logger.warning(
+                "[MemoryProxy] tick_confirmation_window publish raised: %s", e)
+        return ""
+
+    async def graph_completion_search(self, prompt: str, top_k: int = 3) -> list:
+        """READ work-RPC → memory.graph_completion_search (core:878). ASYNC."""
+        reply = await self._work_rpc_async(
+            {"action": "graph_completion_search",
+             "prompt": prompt, "top_k": top_k}, 5.0)
+        if reply:
+            return reply.get("payload", {}).get("results", []) or []
+        return []
+
+    async def query_user_memories(self, prompt: str, user_id: str,
+                                  limit: int = 3) -> list:
+        """READ work-RPC → memory.query_user_memories (core:645). ASYNC."""
+        reply = await self._work_rpc_async(
+            {"action": "query_user_memories",
+             "prompt": prompt, "user_id": user_id, "limit": limit}, 5.0)
+        if reply:
+            return reply.get("payload", {}).get("memories", []) or []
+        return []
 
     def get_growth_metrics(self, node_saturation_24h: int = 30) -> dict:
         """Get growth metrics (learning velocity, directive alignment).

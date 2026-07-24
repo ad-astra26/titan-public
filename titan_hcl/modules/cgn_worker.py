@@ -20,12 +20,29 @@ See: titan-docs/rFP_cgn_cognitive_kernel_v2.md
 import logging
 import os
 import sys
+import threading
 import time
 from queue import Empty
 from titan_hcl.utils.silent_swallow import swallow_warn
 from titan_hcl import bus
+from titan_hcl.core.module_error_handler import with_error_envelope
+from titan_hcl.errors import Severity as _phase11_sev
 
 logger = logging.getLogger(__name__)
+
+
+# Phase 11 §11.I.3 / §11.I.5 (Chunk 11N) — module-level readiness sentinel.
+# Flipped True after CGN load + SHM writer init complete. Gates SHM
+# slot heartbeat: while False, the slot stays at state="starting"/"booted"
+# so titan_hcl's 1Hz SHM poll + MODULE_PROBE_REQUEST dispatcher see real
+# liveness rather than a boot-time "subscribed-but-not-warm" lie.
+from titan_hcl.modules._heartbeat_grace import (
+    boot_deadline_from_now, shm_heartbeat_allowed,
+)
+from titan_hcl.params import load_titan_params
+
+_WORKER_READY: bool = False
+_BOOT_DEADLINE = None  # boot-grace deadline (monotonic); None=no grace
 
 
 # ─────────────────────────────────────────────────────────────────────
@@ -60,6 +77,10 @@ CODE_AUTHORITATIVE_CONSUMERS = frozenset({
     "social",
     "knowledge",
     "meta",
+    # Inner↔Outer Felt-Teaching Bridge §7.4 — the felt_teaching_worker consumer
+    # (RFP_inner_outer_felt_teaching_bridge). Pre-registered below + self-registers
+    # via CGN_REGISTER; listed here so it is code-authoritative (no schema-drift warn).
+    "felt_teaching",
 })
 
 
@@ -67,18 +88,57 @@ CODE_AUTHORITATIVE_CONSUMERS = frozenset({
 # CGN_TRANSITION outcome handler and the periodic test pump (_run_haov_pump).
 # Routes CGN_HAOV_VERIFY_REQ to the worker that owns the consumer's
 # verifier branch. All 9 registered consumers covered (zero silent drops).
+# HAOV verify routing — ONLY the consumers with a live specialist verifier for
+# their topic-ful CONCEPT-GROUNDING hypotheses. IMPASSE-sourced hypotheses
+# (the dominant class, all consumers) are verified in-process by
+# `cgn.verify_impasse_resolution` (see `_local_haov_verify`) and never routed
+# here. Per rFP_haov_efficacy_closure (F4): the 7 prior `"spirit"` entries
+# black-holed verification after the 2026-05-16 spirit retirement (spirit has no
+# CGN_HAOV_VERIFY_REQ subscriber) — they are removed. Consumers absent from this
+# map fall through to in-process verification. `dreaming` was a phantom entry
+# (never registered) and is dropped.
 _HAOV_DEST_MAP = {
     "language": "language",
-    "social": "spirit",
-    "reasoning": "spirit",
     "knowledge": "knowledge",
-    "coding": "spirit",
-    "self_model": "spirit",
     "emotional": "emot_cgn",
-    "meta": "spirit",
-    "reasoning_strategy": "spirit",
-    "dreaming": "spirit",
 }
+
+
+def _local_haov_verify(cgn, tracker, consumer):
+    """Verify a tracker's active HAOV test IN-PROCESS when no live bus verifier
+    applies. Returns True if handled here (caller must NOT emit a bus verify).
+
+    Two cases verify locally (per rFP_haov_efficacy_closure, Option A):
+      1. IMPASSE-sourced hypotheses (`source == "soar_impasse"`, any consumer) —
+         verified by `cgn.verify_impasse_resolution` (reward-trend resolution).
+         This is the dominant class and the fix for F4 (dead `"spirit"` routing).
+      2. CONCEPT-GROUNDING hypotheses for consumers with no specialist verifier
+         (not in `_HAOV_DEST_MAP`) — fall back to a reward-based check instead of
+         black-holing. Consumers WITH a specialist verifier
+         (language/knowledge/emot_cgn) return False so the caller routes via bus.
+    """
+    at = tracker._active_test
+    if not at or not isinstance(at, dict):
+        return False
+    h = at.get("hypothesis")
+    if h is None:
+        return False
+    if getattr(h, "source", "") == "soar_impasse":
+        imp_type = ""
+        if isinstance(getattr(h, "action_context", None), dict):
+            imp_type = h.action_context.get("impasse_type", "")
+        if not imp_type and "_impasse_" in getattr(h, "rule", ""):
+            imp_type = h.rule.split("_impasse_", 1)[1]
+        _confirmed, reward = cgn.verify_impasse_resolution(consumer, imp_type)
+        tracker.verify(getattr(h, "action_context", {}), {}, reward)
+        return True
+    if consumer in _HAOV_DEST_MAP:
+        return False  # live specialist verifier — caller routes via bus
+    # Concept-grounding hypothesis, no specialist verifier → reward-based local.
+    pre = at.get("pre_observation", {}) or {}
+    reward = float(pre.get("reward", 0.0)) if isinstance(pre, dict) else 0.0
+    tracker.verify(getattr(h, "action_context", {}), {}, reward)
+    return True
 
 
 def _run_haov_pump(cgn, send_queue, name, stuck_timeout_s):
@@ -115,10 +175,19 @@ def _run_haov_pump(cgn, send_queue, name, stuck_timeout_s):
             if not test_ctx:
                 continue
 
-            # 3. Stamp + route + emit
+            # 2b. In-process verification — impasse hypotheses (any consumer) +
+            # consumers with no specialist verifier. Fixes F4 (dead "spirit"
+            # routing) per rFP_haov_efficacy_closure: no bus round-trip, no
+            # dead dst. Counts as a completed verification.
+            if _local_haov_verify(cgn, tracker, consumer_name):
+                continue
+
+            # 3. Concept-grounding hypothesis → route to a LIVE specialist verifier.
+            dest = _HAOV_DEST_MAP.get(consumer_name)
+            if dest is None:
+                continue  # no specialist verifier; local path handles these
             if tracker._active_test is not None:
                 tracker._active_test["ts"] = now
-            dest = _HAOV_DEST_MAP.get(consumer_name, consumer_name)
 
             # Pre-emit guard for consumer="knowledge": knowledge_worker
             # expects test_ctx.topic/concept to query knowledge_concepts.
@@ -157,6 +226,7 @@ def _run_haov_pump(cgn, send_queue, name, stuck_timeout_s):
     return (expired, attempted, sent)
 
 
+@with_error_envelope(module_name="cgn", subsystem="entry", severity=_phase11_sev.FATAL)
 def cgn_worker_main(recv_queue, send_queue, name: str, config: dict) -> None:
     """Main loop for the CGN Cognitive Kernel process.
 
@@ -166,6 +236,13 @@ def cgn_worker_main(recv_queue, send_queue, name: str, config: dict) -> None:
         name: module name ("cgn")
         config: dict from [cgn] config section
     """
+    # Phase 11 §11.I.5 (Chunk 11N) — module-level readiness flag reset on
+    # every entry (fork-mode re-entries inherit parent's True; spawn-mode
+    # re-spawns get fresh False; explicit reset covers both).
+    global _WORKER_READY, _BOOT_DEADLINE
+    _WORKER_READY = False
+    _BOOT_DEADLINE = boot_deadline_from_now()
+
     project_root = os.path.normpath(
         os.path.join(os.path.dirname(__file__), "..", ".."))
     if project_root not in sys.path:
@@ -173,6 +250,29 @@ def cgn_worker_main(recv_queue, send_queue, name: str, config: dict) -> None:
 
     logger.info("[CGNWorker] Initializing Cognitive Kernel...")
     init_start = time.time()
+
+    # ── Phase 11 §11.I.5 / Chunk 11N — SHM state-slot writer (G21 per worker) ──
+    # Constructed BEFORE slow CGN init so the slot publishes state="starting"
+    # immediately. state_writer.heartbeat() (via _send_heartbeat below) keeps
+    # the slot's last_heartbeat fresh during init so guardian_hcl's staleness
+    # detector doesn't kill the worker mid-boot. Transition to "booted" happens
+    # after CGN load + SHM writer init completes (search for _state_writer.write_state("booted")).
+    _state_writer = None
+    try:
+        from titan_hcl.core.module_state import (
+            BootPriority,
+            ModuleStateWriter,
+        )
+        _state_writer = ModuleStateWriter(
+            module_name="cgn",
+            layer="L2",
+            boot_priority=BootPriority.OPTIONAL_POST_BOOT,
+        )
+        _state_writer.write_state("starting")
+    except Exception as _sw_err:  # noqa: BLE001
+        logger.warning(
+            "[CGNWorker] Phase 11 ModuleStateWriter init failed "
+            "(continuing on legacy path): %s", _sw_err)
 
     # ── Load CGN ────────────────────────────────────────────────────────
     from titan_hcl.logic.cgn import (
@@ -201,8 +301,7 @@ def cgn_worker_main(recv_queue, send_queue, name: str, config: dict) -> None:
     haov_config = {}
     try:
         import json as _hc_json
-        from titan_hcl.config_loader import load_titan_config as _hc_load
-        _params = _hc_load()
+        _params = load_titan_params()
         _haov_raw = _params.get("cgn", {}).get("haov", {})
         # Base config: all non-dict values from [cgn.haov]
         haov_config = {k: v for k, v in _haov_raw.items()
@@ -237,6 +336,8 @@ def cgn_worker_main(recv_queue, send_queue, name: str, config: dict) -> None:
                 "anti_pattern_enabled": bool(_cg_cfg.get("anti_pattern_enabled", True)),
                 "staleness_decay_per_tick": float(
                     _cg_cfg.get("staleness_decay_per_tick", 0.999)),
+                "stale_grace_ticks": int(
+                    _cg_cfg.get("stale_grace_ticks", 30)),
             },
             "per_consumer": dict(_cg_cfg.get("per_consumer", {}) or {}),
         }
@@ -251,12 +352,45 @@ def cgn_worker_main(recv_queue, send_queue, name: str, config: dict) -> None:
         logger.info("[CGNWorker] Using default causal_generator config: %s", _cg_err)
         causal_generator_config = {"enabled": False}
 
+    # Canonical IQL learner config (RFP_cgn_canonical_iql_upgrade).
+    # Flag-default-false: legacy advantage-REINFORCE until soak-green.
+    iql_config: dict = {}
+    try:
+        iql_config = {
+            "enabled": bool(config.get("cgn_iql_enabled", False)),
+            "tau": float(config.get("cgn_iql_tau", 0.7)),
+            "beta": float(config.get("cgn_iql_beta", 3.0)),
+            "adv_clip": float(config.get("cgn_iql_adv_clip", 100.0)),
+            "polyak": float(config.get("cgn_iql_polyak", 0.005)),
+            "gamma": float(config.get("cgn_iql_gamma", 0.99)),
+        }
+        logger.info("[CGNWorker] IQL learner: enabled=%s (tau=%.2f beta=%.2f "
+                    "gamma=%.2f polyak=%.4f)", iql_config["enabled"],
+                    iql_config["tau"], iql_config["beta"],
+                    iql_config["gamma"], iql_config["polyak"])
+    except Exception as _iq_err:
+        logger.info("[CGNWorker] Using default (disabled) IQL config: %s", _iq_err)
+        iql_config = {"enabled": False}
+
     cgn = ConceptGroundingNetwork(
         db_path=db_path, state_dir=state_dir, haov_config=haov_config,
-        causal_generator_config=causal_generator_config)
+        causal_generator_config=causal_generator_config,
+        iql_config=iql_config)
     # _load_state() called in __init__
 
+    # RFP_supervision_lifecycle §7.D / Phase D.1 — bus-INDEPENDENT save of the
+    # CGN's learned IQL state on any shutdown (SIGTERM/control-group/PDEATHSIG).
+    # _save_state is idempotent + atomic (also called periodically in-loop).
+    from titan_hcl.core.worker_shutdown import register_shutdown_save
+    register_shutdown_save(name, lambda: cgn._save_state())
+
     # ── Pre-register "reasoning" consumer for ARC (runs as standalone script) ──
+    # §7.D-A2 NOTE: this consumer is ARC-GEOMETRIC (grid ops below) and fed ONLY
+    # by the ARC standalone session (arc/session.py get_haov("reasoning")). It is
+    # dormant on the live fleet BY DESIGN — the live reasoning faculty is
+    # represented by `meta` (meta-reasoning chains) + `reasoning_strategy` (wired
+    # IQL-complete from chain commits). Not a wiring bug; do not "wake" it without
+    # ARC. (The stray language reverse-feedback emit was retired, not re-homed.)
     if "reasoning" not in cgn._consumers:
         cgn.register_consumer(CGNConsumerConfig(
             name="reasoning",
@@ -328,10 +462,17 @@ def cgn_worker_main(recv_queue, send_queue, name: str, config: dict) -> None:
         cgn.register_consumer(CGNConsumerConfig(
             name="emotional",
             feature_dims=30,
-            action_dims=8,
+            # RFP_affective_grounding_loop §7.D (D.4) — 8→9: MAKER_PRESENCE appended
+            # (matches emotion_cluster.EMOT_PRIMITIVES order = EMOT_PRIMITIVE_INDEX,
+            # which the CGN transition's action_idx uses). On an EXISTING Titan this
+            # static block is skipped (consumer already restored) — the dynamic
+            # CGN_REGISTER(9) from emot_cgn grows the loaded 8-net 8→9 (zero-init
+            # append, learned weights preserved); fresh installs register at 9 here.
+            action_dims=9,
             action_names=[
                 "FLOW", "IMPASSE_TENSION", "RESOLUTION",
                 "PEACE", "CURIOSITY", "GRIEF", "WONDER", "LOVE",
+                "MAKER_PRESENCE",
             ],
             # v1 uses chain terminal_reward as reward signal. True
             # emotional_coherence metric (e.g., 1 - variance(V_across_primitives))
@@ -378,6 +519,28 @@ def cgn_worker_main(recv_queue, send_queue, name: str, config: dict) -> None:
             consolidation_priority=2,
         ))
         logger.info("[CGNWorker] Pre-registered 'social' consumer (A5 cross-Titan symmetry)")
+
+    # ── Pre-register "felt_teaching" consumer ──
+    # Inner↔Outer Felt-Teaching Bridge §7.4 (RFP_inner_outer_felt_teaching_bridge):
+    # the felt_teaching_worker feeds outer→inner felt-grounding evidence as a FULL
+    # CGN consumer (value_net + IQL participant) — but propose-only (record_outcome
+    # only; never writes a grounding). Pre-registered here as the safety net so its
+    # CGN_TRANSITION sends are not silently dropped (BUG-CGN-SILENT-UNREGISTERED-
+    # CONSUMER); the worker also sends CGN_REGISTER at init.
+    if "felt_teaching" not in cgn._consumers:
+        cgn.register_consumer(CGNConsumerConfig(
+            name="felt_teaching",
+            feature_dims=30,
+            action_dims=8,
+            action_names=["reinforce", "explore", "differentiate",
+                          "consolidate", "associate", "dissociate",
+                          "deepen", "stabilize"],
+            reward_source="felt_grounding_evidence",
+            max_buffer_size=500,
+            consolidation_priority=2,
+        ))
+        logger.info("[CGNWorker] Pre-registered 'felt_teaching' consumer "
+                    "(Inner↔Outer Felt-Teaching Bridge §7.4)")
 
     # ── Audit: disk consumers vs code-authoritative manifest (A5 — 2026-04-21) ──
     # After all static pre-registrations complete, cross-check: any consumer
@@ -483,9 +646,11 @@ def cgn_worker_main(recv_queue, send_queue, name: str, config: dict) -> None:
     _last_haov_pump_ts = 0.0
 
     # H.4 Phase 1 (v1) — staleness-decay tick for causal-generator candidates.
-    # Slower cadence than the HAOV test pump; once per minute is plenty for
-    # multiplicative slow-bleed (factor ~0.999/tick → 1000 ticks ≈ 16-17 hours
-    # before a stale candidate decays below 1 and evicts).  No-op when
+    # Slower cadence than the HAOV test pump; once per minute.  Only candidates
+    # that got NO observation since the previous tick are bled (the staleness
+    # gate — see CausalGenerator.decay_stale); actively-fed candidates are
+    # exempt.  Decay is true multiplicative (factor ~0.999/tick → ~16 h before a
+    # genuinely-quiet candidate decays below 1 and evicts).  No-op when
     # cgn.causal_generator.enabled = false.
     CAUSAL_DECAY_INTERVAL_S = float(
         config.get("causal_decay_interval_s", 60.0))
@@ -503,7 +668,21 @@ def cgn_worker_main(recv_queue, send_queue, name: str, config: dict) -> None:
                 "shm=%s)", init_ms,
                 list(cgn._consumers.keys()),
                 cgn._buffer.size(), shm_path)
-    _send_msg(send_queue, bus.MODULE_READY, name, "guardian", {})
+
+    # Phase 11 §11.I.2 — slot transition: starting → booted (D-SPEC-141 / v1.65.0).
+    # MODULE_READY bus emit DELETED per locked D2 (no shim, no dual-publish).
+    # SHM slot is the contract; titan_hcl's 1Hz poll detects "booted" and
+    # dispatches MODULE_PROBE_REQUEST → handler below transitions slot to "running".
+    _WORKER_READY = True
+    if _state_writer is not None:
+        try:
+            _state_writer.write_state("booted")
+            logger.info(
+                "[CGNWorker] Phase 11 §11.I.2 — SHM slot state=booted "
+                "(awaiting MODULE_PROBE_REQUEST from titan_hcl)")
+        except Exception as _swb_err:  # noqa: BLE001
+            logger.warning(
+                "[CGNWorker] Phase 11 write_state(booted) failed: %s", _swb_err)
 
     # ── Main loop ──────────────────────────────────────────────────────
     # ── Microkernel v2 Phase B.1 §6 — readiness/hibernate reporter ──
@@ -514,6 +693,49 @@ def cgn_worker_main(recv_queue, send_queue, name: str, config: dict) -> None:
         worker_name=name, layer="L2", send_queue=send_queue,
         save_state_cb=_b1_save_state,
     )
+
+    # ── Phase 8.Y fold-in: lexicon snapshot exporter (D-SPEC-PHASE8) ────
+    # Writes data/cgn_lexicon_snapshot.json on a 5-min cadence + emits
+    # CGN_LEXICON_UPDATED so agno_worker refreshes its `plugin.cgn_lexicon`
+    # cache (P7 `_ground_for_goal_hook` becomes able to return real
+    # concept_ids). Soft-fail throughout.
+    _LEXICON_EXPORT_INTERVAL_S = 300.0  # 5 minutes
+    _last_lexicon_export = 0.0
+
+    # ── Periodic cgn_state.pt disk checkpoint (CRITICAL persistence) ──
+    # cgn_state.pt was otherwise written ONLY on dream consolidation
+    # (CGN_CONSOLIDATE) + graceful SAVE_NOW/MODULE_SHUTDOWN. Under shm_pid_dead
+    # restart churn the worker dies before any of those fire, so ALL learning
+    # since the last dream (groundings, consolidations, value_net, consumer_freq)
+    # was lost on every restart — cgn_state.pt was observed frozen for 1.5 days
+    # across the fleet. This time-gated checkpoint makes persistence independent
+    # of graceful shutdown (loses at most the interval on an ungraceful death).
+    # Time-gated (not per-consolidation) to bound torch.save frequency.
+    _STATE_CHECKPOINT_INTERVAL_S = 300.0  # 5 min
+    _last_state_checkpoint = time.time()  # first checkpoint ~5min after boot
+    _ckpt_thread = [None]                 # single-slot non-blocking writer
+
+    def _maybe_export_lexicon_snapshot() -> None:
+        nonlocal _last_lexicon_export
+        now_ts = time.time()
+        if now_ts - _last_lexicon_export < _LEXICON_EXPORT_INTERVAL_S:
+            return
+        _last_lexicon_export = now_ts
+        try:
+            from titan_hcl.cgn.lexicon_exporter import export_lexicon
+            payload = export_lexicon()
+            if payload is None:
+                return
+            _send_msg(send_queue, bus.CGN_LEXICON_UPDATED, name, "all", {
+                "ts": payload.get("ts", now_ts),
+                "lexicon_size": payload.get("lexicon_size", 0),
+            })
+            logger.debug(
+                "[CGNWorker] cgn_lexicon_snapshot exported — size=%d",
+                payload.get("lexicon_size", 0),
+            )
+        except Exception as e:
+            logger.debug("[CGNWorker] lexicon export failed: %s", e)
 
     def _maybe_publish_cgn_stats() -> None:
         """Periodic (30s) publish of CGN_STATS_UPDATED + cgn_engine_state SHM.
@@ -547,6 +769,37 @@ def cgn_worker_main(recv_queue, send_queue, name: str, config: dict) -> None:
             _last_cgn_stats_pub = now
         except Exception as _csp_err:
             logger.debug("[CGNWorker] CGN_STATS_UPDATED publish: %s", _csp_err)
+
+    def _maybe_checkpoint_state() -> None:
+        """Periodic cgn_state.pt disk checkpoint (every _STATE_CHECKPOINT_INTERVAL_S).
+        Called from BOTH the idle (Empty) path AND the message path so it fires
+        regardless of inbound traffic (avoids the recv_queue_except_empty trap).
+        This is the robust persistence guarantee: cgn survives an ungraceful
+        (shm_pid_dead / SIGKILL) death losing at most one interval, rather than
+        reverting to the last dream-consolidation snapshot.
+
+        NON-BLOCKING: the torch.save() is offloaded to a single-slot daemon
+        thread so a slow disk (swap / IO pressure) never stalls the heartbeat
+        and trips a false shm_pid_dead. The single-slot guard prevents pile-up
+        if a write runs longer than the interval."""
+        nonlocal _last_state_checkpoint
+        now_ts = time.time()
+        if now_ts - _last_state_checkpoint < _STATE_CHECKPOINT_INTERVAL_S:
+            return
+        if _ckpt_thread[0] is not None and _ckpt_thread[0].is_alive():
+            return  # prior checkpoint still writing — skip, retry next tick
+        _last_state_checkpoint = now_ts
+
+        def _do_ckpt():
+            try:
+                cgn._save_state()
+            except Exception as _ckpt_err:  # noqa: BLE001
+                logger.warning(
+                    "[CGNWorker] periodic state checkpoint failed: %s",
+                    _ckpt_err)
+        _ckpt_thread[0] = threading.Thread(
+            target=_do_ckpt, daemon=True, name="cgn-checkpoint")
+        _ckpt_thread[0].start()
 
     while True:
         # H.3 (2026-04-28): periodic HAOV test pump. Runs at fixed cadence
@@ -585,36 +838,98 @@ def cgn_worker_main(recv_queue, send_queue, name: str, config: dict) -> None:
         except Empty:
             # Heartbeat on idle
             _send_heartbeat(send_queue, name)
+            # Phase 11 §11.I.5 — SHM-slot heartbeat sidecar (guardian_hcl
+            # staleness detector + observatory /v6/readiness consume this).
+            # Suppressed until _WORKER_READY so slot stays starting/booted.
+            if _state_writer is not None and _WORKER_READY:
+                try:
+                    _state_writer.heartbeat()
+                except Exception:  # noqa: BLE001
+                    pass
             _last_heartbeat = time.time()
             # Periodic stats publish ALSO on the idle path (Phase C — see
             # _maybe_publish_cgn_stats docstring; idle is the common case on a
             # low-traffic Titan, where the in-message-path block never ran).
             _maybe_publish_cgn_stats()
+            _maybe_export_lexicon_snapshot()
+            _maybe_checkpoint_state()
             continue
 
         msg_type = msg.get("type", "")
         payload = msg.get("payload", {})
 
+        # ── Phase 11 §11.I.3 — MODULE_PROBE_REQUEST handler ─────────────
+        # titan_hcl dispatches this after detecting our SHM slot transitioned
+        # to "booted". probe_dispatcher.handle_module_probe_request writes
+        # state="probing", runs probe_fn (None=trivial-pass), then writes
+        # state="running" or "unhealthy" and publishes MODULE_PROBE_RESPONSE.
+        if msg_type == bus.MODULE_PROBE_REQUEST and _state_writer is not None:
+            try:
+                from titan_hcl.core.probe_dispatcher import (
+                    handle_module_probe_request,
+                )
+                handle_module_probe_request(
+                    msg,
+                    probe_fn=None,
+                    send_queue=send_queue,
+                    module_name=name,
+                    state_writer=_state_writer,
+                )
+            except Exception as _probe_err:  # noqa: BLE001
+                logger.warning(
+                    "[CGNWorker] MODULE_PROBE_REQUEST handler failed: %s",
+                    _probe_err)
+            continue
+
         # ── Heartbeat check ──
         now = time.time()
         if now - _last_heartbeat > _heartbeat_interval:
             _send_heartbeat(send_queue, name)
+            if _state_writer is not None and shm_heartbeat_allowed(_WORKER_READY, _BOOT_DEADLINE):
+                try:
+                    _state_writer.heartbeat()
+                except Exception:  # noqa: BLE001
+                    pass
             _last_heartbeat = now
 
         # CGN_STATS_UPDATED + cgn_engine_state periodic publish (30s) — also on
         # the message path (high-traffic case). See _maybe_publish_cgn_stats.
         _maybe_publish_cgn_stats()
+        # P8.Y fold-in: lexicon snapshot export on 5-min cadence
+        _maybe_export_lexicon_snapshot()
+        # CRITICAL persistence: periodic cgn_state.pt disk checkpoint
+        _maybe_checkpoint_state()
 
         # ── CGN_TRANSITION — experience from any consumer ──────────
         if msg_type == "CGN_TRANSITION":
             try:
-                if payload.get("type") == "outcome":
-                    # Delayed reward for existing transition
-                    cgn.record_outcome(
-                        consumer=payload["consumer"],
-                        concept_id=payload["concept_id"],
-                        reward=payload["reward"],
-                        outcome_context=payload.get("outcome_context"))
+                _ptype = payload.get("type")
+                if _ptype in ("outcome", "experience"):
+                    if _ptype == "experience":
+                        # (b) Single-shot COMPLETE transition (action+reward in one
+                        # message). record_experience buffers the action as pending
+                        # then self-matches via record_outcome → FULL Sigma + journey
+                        # + causal observe_for + (the HAOV select_test below). For
+                        # simultaneous-outcome consumers (emotional / meta / self_model
+                        # / reasoning_strategy / knowledge); SPEC §6.5 / DEFERRED G1 —
+                        # the dormant-consumer wake the two-phase pending→outcome split
+                        # otherwise blocked. Falls through to the same downstream.
+                        cgn.record_experience(
+                            consumer=payload["consumer"],
+                            concept_id=payload["concept_id"],
+                            reward=payload["reward"],
+                            action=payload.get("action", 0),
+                            state=payload.get("state"),
+                            action_params=payload.get("action_params"),
+                            outcome_context=payload.get("outcome_context"),
+                            metadata=payload.get("metadata", {}))
+                    else:
+                        # Delayed reward for an existing pending transition
+                        cgn.record_outcome(
+                            consumer=payload["consumer"],
+                            concept_id=payload["concept_id"],
+                            reward=payload["reward"],
+                            outcome_context=payload.get("outcome_context"))
                     _stats["outcomes_recorded"] += 1
 
                     # Sigma micro-update happened inside record_outcome()
@@ -622,6 +937,32 @@ def cgn_worker_main(recv_queue, send_queue, name: str, config: dict) -> None:
                     if config.get("shm_write_on_every_outcome", True):
                         _write_incremental_shm(cgn, shm_writer)
                         _stats["shm_writes"] += 1
+
+                    # ── Phase B (RFP_cgn_enhancements §9.2) — emit CGN_CONCEPT_GROUNDED
+                    # for any concept that just matured across ≥2 consumers (the
+                    # Level-B cross-consumer abstraction trigger). cgn queues these
+                    # in record_outcome; we drain + publish to cognitive_worker.
+                    try:
+                        for _mat in cgn.pop_matured_concepts():
+                            # CGN-felt RFP Phase B — carry the per-concept felt centroid
+                            # (G18 read-down) so synthesis can do a true felt-vector
+                            # frame_dependent comparison. {} when no felt accumulated yet.
+                            _send_msg(send_queue, bus.CGN_CONCEPT_GROUNDED, name,
+                                      "cognitive_worker", {
+                                          "concept_id": _mat["concept_id"],
+                                          "consumers": _mat["consumers"],
+                                          "first_consumer": _mat["first_consumer"],
+                                          "felt_centroid": cgn.concept_felt_centroid(
+                                              _mat["concept_id"]),
+                                      })
+                            logger.info(
+                                "[CGN] CGN_CONCEPT_GROUNDED — concept=%s consumers=%s "
+                                "(Phase B Level-B trigger)",
+                                _mat["concept_id"], _mat["consumers"])
+                    except Exception as _cg_mat_err:
+                        swallow_warn('[CGNWorker] CGN_CONCEPT_GROUNDED emit', _cg_mat_err,
+                                     key="modules.cgn_worker.concept_grounded_emit",
+                                     throttle=100)
 
                     # SOAR impasse check (every 10 outcomes)
                     if _stats["outcomes_recorded"] % 10 == 0:
@@ -636,25 +977,27 @@ def cgn_worker_main(recv_queue, send_queue, name: str, config: dict) -> None:
                             "observation": payload.get("outcome_context", {}),
                         })
                         if _test_ctx:
-                            # Route to correct bus module (consumer→module mapping)
-                            # H.2 (2026-04-28): added 5 missing dest entries
-                            # for consumers that had silent test routing.
-                            _haov_dest = _HAOV_DEST_MAP.get(
-                                _haov_consumer, _haov_consumer)
-                            # H.3 (2026-04-28): timestamp active_test for
-                            # stuck-test expiry by pump.
-                            if _haov_tracker._active_test is not None:
-                                _haov_tracker._active_test["ts"] = time.time()
-                            _send_msg(send_queue, bus.CGN_HAOV_VERIFY_REQ,
-                                      name, _haov_dest, {
-                                "consumer": _haov_consumer,
-                                "test_ctx": _test_ctx,
-                                "obs_before": payload.get("outcome_context", {}),
-                                "hypothesis": _haov_tracker._active_test[
-                                    "hypothesis"].rule if _haov_tracker._active_test else "",
-                            })
-                            logger.debug("[CGNWorker] HAOV test → %s: %s",
-                                         _haov_dest, _test_ctx)
+                            # In-process verify first (impasse hypotheses + no-
+                            # specialist consumers) — fixes F4 dead-routing.
+                            if _local_haov_verify(
+                                    cgn, _haov_tracker, _haov_consumer):
+                                pass  # verified locally; no bus emit
+                            else:
+                                # Concept-grounding → live specialist verifier only.
+                                _haov_dest = _HAOV_DEST_MAP.get(_haov_consumer)
+                                if _haov_dest is not None:
+                                    if _haov_tracker._active_test is not None:
+                                        _haov_tracker._active_test["ts"] = time.time()
+                                    _send_msg(send_queue, bus.CGN_HAOV_VERIFY_REQ,
+                                              name, _haov_dest, {
+                                        "consumer": _haov_consumer,
+                                        "test_ctx": _test_ctx,
+                                        "obs_before": payload.get("outcome_context", {}),
+                                        "hypothesis": _haov_tracker._active_test[
+                                            "hypothesis"].rule if _haov_tracker._active_test else "",
+                                    })
+                                    logger.debug("[CGNWorker] HAOV test → %s: %s",
+                                                 _haov_dest, _test_ctx)
                 else:
                     # New transition — buffer it
                     t = CGNTransition(
@@ -865,6 +1208,67 @@ def cgn_worker_main(recv_queue, send_queue, name: str, config: dict) -> None:
                 swallow_warn('[CGNWorker] HAOV verify error', e,
                              key="modules.cgn_worker.haov_verify_error", throttle=100)
 
+        # ── CGN_HAOV_RULE_APPLIED — a verified rule influenced an action ─
+        # RFP_cgn_loop_closure §7.D (INV-LOOP-6): closes learning → behaviour.
+        # A consumer (C2 language teaching / C3 social engage-bias) applied a
+        # verified haov rule in its own process, then emitted this. We own the
+        # trackers (G21), so we bump the SOURCE consumer's used_for_action — the
+        # rule's author gets the credit (social acting on language's rule →
+        # language.used_for_action++). Published in cgn_engine_state.bin.haov_stats
+        # → /v6/cognition/cgn-haov-stats (G7). Monotonic + restart-safe (we own
+        # the counter; consumer restarts don't reset it).
+        elif msg_type == bus.CGN_HAOV_RULE_APPLIED:
+            try:
+                _src = payload.get("source_consumer") or payload.get("consumer")
+                _tracker = cgn._haov_trackers.get(_src) if _src else None
+                if _tracker is not None:
+                    _n = max(1, int(payload.get("count", 1) or 1))
+                    _new_total = _tracker.mark_used_for_action(_n)
+                    _stats["haov_rules_applied"] = (
+                        _stats.get("haov_rules_applied", 0) + _n)
+                    _write_incremental_shm(cgn, shm_writer)
+                    logger.info(
+                        "[CGNWorker] HAOV rule APPLIED — source=%s by=%s "
+                        "used_for_action=%d (rule=%s)", _src,
+                        payload.get("applying_consumer", "?"), _new_total,
+                        str(payload.get("rule", ""))[:60])
+                else:
+                    logger.debug(
+                        "[CGNWorker] CGN_HAOV_RULE_APPLIED for unknown source "
+                        "consumer=%s — dropped", _src)
+            except Exception as e:
+                swallow_warn('[CGNWorker] HAOV rule-applied error', e,
+                             key="modules.cgn_worker.haov_rule_applied_error", throttle=100)
+
+        # ── CGN_MODEL_CORROBORATION — OFFER-inner (RFP_pattern_logic §7.1/§VC-2) ─
+        # A promoted cross-substrate MODEL corroborates the inner HAOV hypotheses it
+        # was built from → boost each named rule's confidence via the tracker merge
+        # path. HAOV-confidence ONLY — never reward_ema / Q-net / cgn_beta_state, so
+        # the emot-coupling (the CRITICAL-NO blast radius) is untouched.
+        elif msg_type == bus.CGN_MODEL_CORROBORATION:
+            try:
+                _consumer = str(payload.get("consumer", "") or "")
+                _tracker = cgn._haov_trackers.get(_consumer) if _consumer else None
+                _strength = float(payload.get("strength", 0.0) or 0.0)
+                if _tracker is not None and _strength > 0.0:
+                    _rules = [str(r) for r in (payload.get("rules") or []) if r]
+                    _hit = sum(1 for _r in _rules if _tracker.corroborate(_r, _strength))
+                    if _hit:
+                        _stats["haov_corroborations"] = (
+                            _stats.get("haov_corroborations", 0) + _hit)
+                        _write_incremental_shm(cgn, shm_writer)
+                        logger.info(
+                            "[CGNWorker] cross-substrate corroboration — consumer=%s "
+                            "rules_hit=%d/%d strength=%.3f", _consumer, _hit,
+                            len(_rules), _strength)
+                else:
+                    logger.debug(
+                        "[CGNWorker] CGN_MODEL_CORROBORATION unknown consumer=%s or "
+                        "zero strength — dropped", _consumer)
+            except Exception as e:
+                swallow_warn('[CGNWorker] model-corroboration error', e,
+                             key="modules.cgn_worker.model_corroboration_error", throttle=100)
+
         # ── CGN_INFERENCE_REQ — policy inference for remote processes ─
         # API_STUB: handler ready, awaits remote process senders (T2/T3
         # delegate path). Tracked I-003.
@@ -904,8 +1308,18 @@ def cgn_worker_main(recv_queue, send_queue, name: str, config: dict) -> None:
             elif action == "get_cross_insights":
                 consumer = payload.get("consumer", "")
                 insights = cgn.get_cross_insights(consumer)
-                _send_response(send_queue, name, msg.get("src", ""),
-                               {"insights": insights}, msg.get("rid"))
+                # rFP_haov_efficacy_closure §3E (C1→C2/C3 delivery fix, I-003):
+                # the consumers (language_worker:1884, social_worker) listen on
+                # QUERY_RESPONSE keyed by payload.action — NOT the generic RESPONSE
+                # that _send_response emits. Pre-fix the reply type/shape mismatched
+                # the handler, so cross-insights (incl. C1 haov_verified rules) never
+                # arrived — the apply channel was structurally dead. Reply with the
+                # type+shape the async consumers expect.
+                _send_msg(send_queue, bus.QUERY_RESPONSE, name,
+                          msg.get("src", ""),
+                          {"action": "get_cross_insights",
+                           "consumer": consumer, "insights": insights},
+                          msg.get("rid"))
 
         # ── MODULE_SHUTDOWN ───────────────────────────────────────
         # ── Microkernel v2 Phase B.1 §6 — shadow swap dispatch ────
@@ -918,6 +1332,33 @@ def cgn_worker_main(recv_queue, send_queue, name: str, config: dict) -> None:
         # ── Microkernel v2 Phase B.2.1 — supervision-transfer dispatch ──
         from titan_hcl.core import worker_swap_handler as _swap
         if _swap.maybe_dispatch_swap_msg(msg):
+            continue
+
+        elif msg_type == bus.SAVE_NOW:
+            # Graceful checkpoint requested by orchestrator stop(save_first=True)
+            # before a restart (SAVE_NOW → SAVE_DONE → SIGTERM). cgn previously
+            # had NO SAVE_NOW handler (every other persistence worker does), so
+            # the Guardian's save_first was a silent no-op for cgn → all learning
+            # lost on graceful restart. Emit SAVE_DONE{module,request_id} so the
+            # orchestrator doesn't block the full save_timeout waiting on us.
+            _save_rid = (payload or {}).get("request_id")
+            _save_t0 = time.time()
+            _save_ok, _save_errs = True, 0
+            try:
+                cgn._save_state()
+                _write_full_shm(cgn, shm_writer)
+            except Exception as _save_now_err:  # noqa: BLE001
+                _save_ok, _save_errs = False, 1
+                logger.warning(
+                    "[CGNWorker] SAVE_NOW checkpoint failed: %s", _save_now_err)
+            try:
+                _send_msg(send_queue, bus.SAVE_DONE, name, "guardian", {
+                    "module": name, "request_id": _save_rid,
+                    "saved": _save_ok, "errors": _save_errs,
+                    "duration_ms": int((time.time() - _save_t0) * 1000),
+                })
+            except Exception:  # noqa: BLE001
+                pass
             continue
 
         elif msg_type == bus.MODULE_SHUTDOWN:
@@ -936,6 +1377,36 @@ def cgn_worker_main(recv_queue, send_queue, name: str, config: dict) -> None:
 
 # ── Helpers ────────────────────────────────────────────────────────────
 
+def _serialize_verified_action_rules(cgn, top_k: int = 8) -> bytes:
+    """INV-LOOP-7 (RFP_cgn_loop_closure §7.D) — pack each consumer's verified,
+    ACTION-BEARING HAOV rules (confidence > 0.5, an ``action`` in action_context)
+    into the SHM weights `extra` blob so the consumer process can apply them as a
+    bounded prior on its learned policy. Impasse/concept-only rules (no ``action``)
+    are excluded — those still flow via the C2/C3 text channel. Compact msgpack
+    {consumer: [[action_idx, conf, predicted_magnitude, rule_name], ...]}; top-K
+    per consumer by conf·magnitude. Returns b"" if nothing qualifies."""
+    try:
+        import msgpack
+        out: dict = {}
+        for name, tracker in getattr(cgn, "_haov_trackers", {}).items():
+            rules = []
+            for h in getattr(tracker, "_verified_rules", []):
+                ac = h.action_context or {}
+                if h.confidence > 0.5 and "action" in ac:
+                    rules.append([int(ac["action"]),
+                                  round(float(h.confidence), 4),
+                                  round(float(h.predicted_magnitude), 4),
+                                  str(h.rule)])
+            if rules:
+                rules.sort(key=lambda r: r[1] * r[2], reverse=True)
+                out[name] = rules[:top_k]
+        return msgpack.packb(out, use_bin_type=True) if out else b""
+    except Exception as e:
+        swallow_warn('[CGNWorker] verified-rule serialize failed', e,
+                     key="modules.cgn_worker.verified_rule_serialize_failed", throttle=100)
+        return b""
+
+
 def _write_full_shm(cgn, shm_writer):
     """Write complete weight snapshot to /dev/shm."""
     try:
@@ -945,7 +1416,8 @@ def _write_full_shm(cgn, shm_writer):
         }
         shm_writer.write_full(
             cgn._value_net.state_dict(),
-            consumer_nets)
+            consumer_nets,
+            extra=_serialize_verified_action_rules(cgn))
     except Exception as e:
         swallow_warn('[CGNWorker] SHM write failed', e,
                      key="modules.cgn_worker.shm_write_failed", throttle=100)

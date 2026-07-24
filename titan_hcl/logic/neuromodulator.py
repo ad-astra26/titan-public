@@ -264,6 +264,12 @@ class Neuromodulator:
             "setpoint": round(self.setpoint, 4),
             "peak": round(self._peak_level, 4),
             "trough": round(self._trough_level, 4),
+            # AUDIT §C fix (rFP §P2): activation_history drives the homeostatic
+            # sensitivity adaptation + allostatic setpoint drift (lines 232-245).
+            # It was in from_state() but NOT in this shallow get_state/restore
+            # path (the one _save_state/_load_state actually use) → the adaptation
+            # layer froze for ~50-100 samples after every respawn. Now persisted.
+            "activation_history": list(self._activation_history),
         }
 
     def restore_state(self, state: dict) -> None:
@@ -271,6 +277,9 @@ class Neuromodulator:
         self.tonic_level = state.get("tonic", self.tonic_level)
         self.sensitivity = state.get("sensitivity", self.sensitivity)
         self.setpoint = state.get("setpoint", self.setpoint)
+        hist = state.get("activation_history")
+        if isinstance(hist, list):
+            self._activation_history = [float(x) for x in hist][-self._history_max:]
 
 
 # PERSISTENCE_BY_DESIGN: NeuromodulatorSystem._total_evaluations is a
@@ -374,12 +383,19 @@ class NeuromodulatorSystem:
 
         Safety:
         - GABA is ALWAYS excluded (hard gate — bliss-lock prevention)
-        - Developmental gate: no nudge before age 0.1 (system must stabilize first)
         - Max delta clamped to [-max_delta, +max_delta] per modulator per call
         - Autoreceptor/homeostatic/allostatic layers are NOT modified
+
+        NOTE (2026-06-16, Maker-directed): the old developmental-age gate
+        (`if developmental_age < 0.1: return`) is REMOVED. It read the maturity
+        from `read_pi_heartbeat()` — which does NOT carry `developmental_age` (only
+        phase/pulse_count/age_seconds/seq) → it was ALWAYS 0.0 → it silently
+        suppressed EVERY external nudge fleet-wide, including the entire Affective
+        Grounding Loop (A+B+C), so events never moved emot. Runaway is regulated by
+        the native metabolic→sleep→neuromod-reset homeostat (INV-AFF-NO-BACKSTOP) +
+        the per-call clamp, not this gate. `developmental_age` is kept as an accepted
+        (now-unused) kwarg for caller back-compat.
         """
-        if developmental_age < 0.1:
-            return
         if not nudge_map:
             return
 

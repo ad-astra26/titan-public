@@ -33,6 +33,7 @@ import threading
 import time
 from dataclasses import dataclass, field
 from typing import Any, Iterator, NamedTuple, Optional
+from titan_hcl.params import load_titan_params
 
 # Block layout (start_index, length, block_name).
 _BLOCKS: list[tuple[int, int, str]] = [
@@ -273,6 +274,223 @@ _BLOCK_INPUT_NAMES: dict[str, list[str]] = {
 }
 
 
+# SPEC §2.6.A per-input-to-dim mapping — Maker-locked refinement.
+#
+# Block-level inputs_state flags ALL of a block's dims as PARTIAL when any
+# one input is absent. This produces false-positives — e.g. if
+# ``recovery_stats`` is absent on outer_spirit, only SAT[10]
+# ``recovery_speed`` actually depends on it, yet up to 45 dims get flagged.
+#
+# This map gives dim-precision: for each block, ``input_name → set of
+# block-relative dim indices`` that read this input in their formula. The
+# four-state classifier in ``arch_map dim-live`` uses this to ask: "for THIS
+# specific dim, are any of ITS specific inputs degraded?"
+#
+# Coverage: high-confidence subset derived from the tensor module formulas
+# (``titan_plugin/logic/{mind,spirit,outer_body,outer_mind,outer_spirit}_tensor.py``
+# + ``body_worker._collect_body_tensor``) and SPEC §23.x. Dims/inputs not
+# listed below are treated by the classifier as block-level fallback
+# (current behavior). This is a partial-coverage refinement — populating
+# the remaining mappings is additive and never breaks the classifier.
+#
+# Block-relative indices match each block's *_DIM_NAMES list above.
+_BLOCK_INPUT_TO_DIM_INDICES: dict[str, dict[str, set[int]]] = {
+    # inner_body 5D — all dims read from the single composite body_state
+    # (interoception, proprioception, somatosensation, entropy, thermal).
+    "inner_body": {
+        "body_state": {0, 1, 2, 3, 4},
+    },
+    # inner_mind 15D — per ``mind_tensor.collect_mind_15d`` formulas.
+    #   [0]  memory_depth        ← memory_stats (not in block inputs list;
+    #                              flows via current_5d) → none mapped here
+    #   [1]  social_cognition    ← interaction_quality
+    #   [2]  perceptual_thinking ← audio_state + visual_state composite
+    #   [3]  emotional_thinking  ← hormone_levels (emotional pressure)
+    #   [4]  conceptual_thinking ← assessment_quality
+    #   [5]  inner_hearing       ← audio_state
+    #   [6]  inner_touch         ← interaction_quality
+    #   [7]  inner_sight         ← visual_state
+    #   [8]  inner_taste         ← assessment_quality
+    #   [9]  inner_smell         ← ambient_change
+    #   [10] action_drive        ← hormone_levels.IMPULSE
+    #   [11] social_will         ← hormone_levels.EMPATHY
+    #   [12] creative_will       ← hormone_levels.CREATIVITY
+    #   [13] protective_will     ← hormone_levels.VIGILANCE
+    #   [14] growth_will         ← hormone_levels.CURIOSITY
+    "inner_mind": {
+        "audio_state":          {2, 5},
+        "interaction_quality":  {1, 6},
+        "visual_state":         {2, 7},
+        "assessment_quality":   {4, 8},
+        "ambient_change":       {9},
+        "hormone_levels":       {3, 10, 11, 12, 13, 14},
+    },
+    # outer_body 5D — per ``outer_body_tensor.collect_outer_body_5d`` and
+    # outer-body-rs ``tick_loop.rs`` (re-grounded D-SPEC-104):
+    #   [0] interoception   ← timechain_v2_stats (pi-heartbeat HRV)
+    #   [1] proprioception  ← change-rate of body_state composite
+    #   [2] somatosensation ← change-rate of body_state composite
+    #   [3] entropy         ← change-rate (system_sensor cpu_thermal +
+    #                        circadian)
+    #   [4] thermal         ← change-rate (system_sensor cpu_thermal)
+    # anchor_state + network_monitor + agency_stats + hormone_levels feed
+    # the composite via _gather_outer_sources; the rate-of-change Tracker
+    # observes the composite movement, so any of these absent could
+    # contribute to the change signal being flat.
+    "outer_body": {
+        "timechain_v2_stats": {0},
+        "system_sensor":      {3, 4},
+        "anchor_state":       {1, 2},
+        "network_monitor":    {1, 2},
+        "agency_stats":       {1, 2},
+        "hormone_levels":     {1, 2},
+        "circadian_stats":    {3},
+    },
+    # outer_mind 15D — per SPEC §23.8 + D-SPEC-89/104 reframes. Only the
+    # high-confidence subset is listed; remaining dims fall back to block-
+    # level (which is correct).
+    #   [0]  research_effectiveness   ← cgn_stats + memory_stats
+    #   [1]  knowledge_retrieval      ← memory_stats + knowledge_graph_stats
+    #   [2]  situational_awareness    ← events_teacher_stats
+    #                                   (felt_experiences_24h)
+    #   [3]  problem_solving          ← cgn_stats + reflex_stats
+    #   [4]  communication_clarity    ← language_stats + assessment_stats
+    #   [5]  social_temperature       ← social_x_gateway_stats
+    #   [6]  social_connection        ← social_x_gateway_stats
+    #   [7]  network_weather          ← bus_stats (kept here even though
+    #                                   bus_stats isn't in input names —
+    #                                   block-level fallback covers)
+    #   [8]  environmental_rhythm     ← circadian via outer_body composite
+    #   [9]  external_information_flow← social_x_gateway_stats + meta_cgn
+    #   [10] action_throughput        ← substrate activity (EMA)
+    #   [11] social_initiative        ← social_x_gateway_stats
+    #                                   (willing_window social_rate)
+    #   [12] creative_output          ← creative composite EMA
+    #   [13] protective_response      ← verifier_stats + jailbreak_stats
+    #                                   (willing_window protective_rate)
+    #   [14] exploration_drive        ← cgn_stats + meta_cgn_stats
+    "outer_mind": {
+        "events_teacher_stats":   {2},
+        "social_x_gateway_stats": {5, 6, 9, 11},
+        "language_stats":         {4},
+        "knowledge_graph_stats":  {1},
+        "memory_stats":           {0, 1},
+        "cgn_stats":              {0, 3, 14},
+        "meta_cgn_stats":         {9, 14},
+        "verifier_stats":         {4, 13},
+        "jailbreak_stats":        {13},
+        "reflex_stats":           {3},
+    },
+    # outer_spirit 45D — per SPEC §23.9 v1.37.0 + D-SPEC-104 reframes. Only
+    # the well-attested mappings are listed; remaining outer_spirit dims
+    # fall back to block-level (which is the current behavior).
+    #
+    # SAT (15):
+    #   [0]  world_recognition       ← rate-of-change of the other 44 dims
+    #   [1]  expressive_authenticity ← expression_window (variety+volume)
+    #   [2]  action_sovereignty      ← expression_window
+    #   [3]  boundary_enforcement    ← guardian_stats + jailbreak_alerts
+    #   [4]  operational_persistence ← uptime_ratio
+    #   [5]  origin_anchoring        ← anchor_state + timechain genesis
+    #   [6]  observable_growth       ← memory_growth_metrics
+    #   [7]  world_footprint         ← world_footprint_inputs
+    #   [8]  behavioral_consistency  ← action_stats
+    #   [9]  action_purity           ← sovereignty_ratio
+    #   [10] recovery_speed          ← recovery_stats   (THE canonical
+    #                                  example from SPEC line 5852)
+    #   [11] environmental_adaptation← assessment_stats (cpu_thermal-gated)
+    #   [12] distinctive_voice       ← expression_window
+    #   [13] transactional_integrity ← solana_stats
+    #   [14] operational_vitality    ← hormone_levels + uptime_ratio
+    # CHIT (15) — sub-block starts at idx 15:
+    #   [15] world_model_depth       ← cgn_stats + knowledge_graph_stats
+    #   [17] discernment_quality     ← output_verifier_stats
+    #   [21] knowledge_growth        ← memory_growth_metrics + cgn_stats
+    #   [22] information_quality     ← language_stats
+    #   [25] dream_recall            ← memory_stats (recall_ratio)
+    #   [26] circadian_alignment     ← deltas_24h / pi-pulse cadence
+    #   [28] causal_attribution      ← cgn_stats (chain success rate)
+    #   [29] self_trajectory         ← history (outer_spirit_trajectory)
+    # ANANDA (15) — sub-block starts at idx 30:
+    #   [32] creative_impact         ← creative_stats + expression_window
+    #   [34] aesthetic_quality       ← expression_window
+    #   [36] community_connection    ← social_stats
+    #   [37] capability_growth       ← memory_growth_metrics
+    #   [38] expression_reach        ← social_stats engagement
+    #   [40] graceful_rest           ← assessment_stats
+    #   [43] resource_appreciation   ← hormone_levels + life_force chi
+    #   [44] flow_state              ← action_stats (substrate_success_rate)
+    "outer_spirit": {
+        # SAT subset
+        "anchor_state":           {5},
+        "uptime_ratio":           {4, 14},
+        "sovereignty_ratio":      {9},
+        "recovery_stats":         {10},
+        "action_stats":           {8, 44},
+        "guardian_stats":         {3},
+        "jailbreak_alerts_stats": {3},
+        "solana_stats":           {13},
+        "world_footprint_inputs": {7},
+        "assessment_stats":       {11, 40},
+        "memory_growth_metrics":  {6, 21, 37},
+        # CHIT subset
+        "cgn_stats":              {15, 21, 28},
+        "knowledge_graph_stats":  {15},
+        "output_verifier_stats":  {17},
+        "language_stats":         {22},
+        "memory_stats":           {25},
+        "deltas_24h":             {26},
+        "history":                {29},
+        # ANANDA subset
+        "creative_stats":         {32},
+        "social_stats":           {36, 38},
+        "hormone_levels":         {14, 43},
+    },
+}
+
+
+def get_dims_for_block_input(block: str, input_name: str) -> set[int]:
+    """Return the block-relative dim indices that consume ``input_name``.
+
+    Empty set means either (a) ``input_name`` is not mapped (caller should
+    fall back to block-level), or (b) the input is documented but no dim
+    consumes it. Callers can distinguish via membership test on
+    ``_BLOCK_INPUT_TO_DIM_INDICES[block]``.
+    """
+    return set(_BLOCK_INPUT_TO_DIM_INDICES.get(block, {}).get(input_name, set()))
+
+
+def get_inputs_for_block_dim(block: str, block_dim_idx: int) -> set[str]:
+    """Return the input arg names that this specific dim's formula reads.
+
+    Computes the inverse of ``_BLOCK_INPUT_TO_DIM_INDICES``. Returns the set
+    of input arg names whose mapping includes ``block_dim_idx``. Empty set
+    means no mappings recorded yet for this dim — caller should fall back
+    to block-level (treat all block inputs as relevant).
+    """
+    out: set[str] = set()
+    for name, indices in _BLOCK_INPUT_TO_DIM_INDICES.get(block, {}).items():
+        if block_dim_idx in indices:
+            out.add(name)
+    return out
+
+
+def filter_inputs_state_for_dim(
+    block: str, block_dim_idx: int, block_inputs_state: dict[str, str]
+) -> dict[str, str]:
+    """Return only the entries in ``block_inputs_state`` that this dim reads.
+
+    If no per-dim mapping is recorded for ``(block, block_dim_idx)``, the
+    full block-level ``inputs_state`` is returned (conservative fallback —
+    preserves current classifier behavior so the SPEC §2.6.A refinement is
+    purely additive).
+    """
+    relevant = get_inputs_for_block_dim(block, block_dim_idx)
+    if not relevant:
+        return dict(block_inputs_state)
+    return {k: v for k, v in block_inputs_state.items() if k in relevant}
+
+
 @dataclass
 class DimFiringRecord:
     """Per-dim firing snapshot. Updated every time a tensor block fires.
@@ -365,16 +583,12 @@ class DimFiringTracker:
             )
         for _, _, block_name in _BLOCKS:
             self._blocks[block_name] = BlockFiringRecord(block=block_name)
-        # Per-block SHM writer state. Lazy-init on first record_block call
-        # in each worker process (so each block's writer is created in
-        # the worker that owns the tensor — single-writer per slot).
-        # Per-block: None = unattempted, False = init failed (don't retry),
-        # writer instance = ready.
-        self._shm_writers: dict[str, Any] = {}
-        self._shm_init_failed: set[str] = set()
-        # Stats for tests + diagnostics.
-        self._shm_writes_total = 0
-        self._shm_write_failures = 0
+        # NOTE (config-shm Phase D): l0_rust is permanently true (Phase C
+        # canonical) → the Rust trinity daemons own every *_firing.bin slot
+        # write (titan_trinity_daemon::FiringSlotWriter, G21 single-writer).
+        # The legacy Phase-A+B Python slot writer was retired here; this
+        # tracker keeps in-memory state for diagnostics, and the SHM READER
+        # (read_all_blocks_from_shm) reads the Rust-written slots.
 
     def record_block(
         self,
@@ -431,104 +645,6 @@ class DimFiringTracker:
                 except (TypeError, ValueError):
                     rec.last_value = None
                 rec.last_value_ts = ts
-            # Snapshot block payload while still holding the lock so the
-            # SHM write reflects this tick's state atomically.
-            payload = self._block_payload_locked(block, ts)
-        # Phase 2.5.A.2 — write block's SHM slot. Outside the lock to
-        # avoid holding it during mmap I/O. Diagnostic-only — never
-        # raise back to the tensor producer.
-        try:
-            self._publish_block_shm(block, payload)
-        except Exception:
-            self._shm_write_failures += 1
-
-    def _block_payload_locked(self, block: str, ts: float) -> dict:
-        """Build the msgpack-encodable payload for a block's SHM slot.
-        Caller must hold ``self._lock``.
-        """
-        block_start = None
-        block_len = None
-        for start, length, name in _BLOCKS:
-            if name == block:
-                block_start = start
-                block_len = length
-                break
-        if block_start is None or block_len is None:
-            return {}
-        br = self._blocks.get(block)
-        dims_payload = []
-        for i in range(block_len):
-            rec = self._dims.get(block_start + i)
-            if rec is None:
-                dims_payload.append({"v": None, "ts": None})
-            else:
-                dims_payload.append({
-                    "v": rec.last_value,
-                    "ts": rec.last_value_ts,
-                })
-        return {
-            "block": block,
-            "block_calls_total": br.calls_total if br else 0,
-            "block_last_call_ts": br.last_call_ts if br else None,
-            "inputs_state": dict(br.last_inputs_state) if br else {},
-            "dims": dims_payload,
-            "ts": ts,
-        }
-
-    def _publish_block_shm(self, block: str, payload: dict) -> None:
-        """Encode + write block payload to its SHM slot. Lazy-inits the
-        writer on first call in this process. Single-writer per block
-        per G21 (each block's tensor runs in exactly one worker).
-
-        Phase C (microkernel.l0_rust_enabled=true): Rust trinity daemons
-        own the firing slot writes via titan_trinity_daemon::FiringSlotWriter
-        (rFP_phase_c_130d_rust_l1_port.md §4.7). Python tracker no-ops the
-        SHM write to preserve single-writer-per-slot G21 invariant. The
-        Python tracker's in-memory state still updates for diagnostics
-        (record_block path is unchanged) — only the SHM publish is gated.
-
-        Under l0_rust_enabled=false (Phase A+B / T1+T2 today), Python
-        remains the sole writer of *_firing.bin slots.
-        """
-        if _l0_rust_enabled():
-            # Phase C: Rust trinity daemon owns the slot per G21. No-op.
-            return
-        if block in self._shm_init_failed:
-            return
-        writer = self._shm_writers.get(block)
-        if writer is None:
-            try:
-                from titan_hcl.core.state_registry import (
-                    StateRegistryWriter, ensure_shm_root, resolve_titan_id,
-                )
-                from titan_hcl.logic.dim_firing_state_specs import (
-                    DIM_FIRING_SPEC_BY_BLOCK,
-                )
-                spec = DIM_FIRING_SPEC_BY_BLOCK.get(block)
-                if spec is None:
-                    self._shm_init_failed.add(block)
-                    return
-                titan_id = resolve_titan_id()
-                shm_root = ensure_shm_root(titan_id)
-                writer = StateRegistryWriter(spec, shm_root)
-                self._shm_writers[block] = writer
-            except Exception:
-                self._shm_init_failed.add(block)
-                return
-        try:
-            import msgpack
-            blob = msgpack.packb(payload, use_bin_type=True)
-            spec = writer.spec
-            if len(blob) > spec.payload_bytes:
-                # Truncate dims_payload to fit if oversized — diagnostic
-                # only, never block tensor production. Should not happen
-                # at sane block sizes (constants chosen with 4× headroom).
-                self._shm_write_failures += 1
-                return
-            writer.write_variable(blob)
-            self._shm_writes_total += 1
-        except Exception:
-            self._shm_write_failures += 1
 
     def get_dim_record(self, full_index: int) -> Optional[DimFiringRecord]:
         with self._lock:
@@ -550,39 +666,6 @@ class DimFiringTracker:
         """Reset the tracker (test hook)."""
         with self._lock:
             self.__init__()
-
-
-# Phase C gate — read once per process, cached. The microkernel.l0_rust_enabled
-# flag is set at deployment via ~/.titan/microkernel_<TITAN_ID>.toml; it never
-# flips at runtime within a process. Cache avoids load_titan_config() overhead
-# in the per-tick record_block hot path.
-_L0_RUST_ENABLED_CACHE: Optional[bool] = None
-
-
-def _l0_rust_enabled() -> bool:
-    """Read microkernel.l0_rust_enabled from titan config; cached.
-
-    Used by DimFiringTracker._publish_block_shm to gate Phase C single-writer
-    invariant per G21: under l0_rust_enabled=true, the Rust trinity daemons
-    own the *_firing.bin slot writes via titan_trinity_daemon::FiringSlotWriter
-    (rFP_phase_c_130d_rust_l1_port.md §4.7); Python tracker no-ops the SHM
-    publish to avoid double-writing the slot.
-
-    Returns False on config-load failure (defensive — Phase A+B fallback path
-    keeps Python writing the slot).
-    """
-    global _L0_RUST_ENABLED_CACHE
-    if _L0_RUST_ENABLED_CACHE is not None:
-        return _L0_RUST_ENABLED_CACHE
-    try:
-        from titan_hcl.config_loader import load_titan_config
-        config = load_titan_config()
-        _L0_RUST_ENABLED_CACHE = bool(
-            config.get("microkernel", {}).get("l0_rust_enabled", False)
-        )
-    except Exception:
-        _L0_RUST_ENABLED_CACHE = False
-    return _L0_RUST_ENABLED_CACHE
 
 
 # Process-singleton accessor.
@@ -622,7 +705,8 @@ def read_all_blocks_from_shm() -> dict[str, dict]:
     """Read every block's firing slot via StateRegistryReader.
 
     Returns dict keyed by block name; each value is the msgpack-decoded
-    payload as written by ``DimFiringTracker._publish_block_shm``.
+    payload as written by the Rust trinity ``FiringSlotWriter`` (G21
+    single-writer; in tests the slot is seeded directly via StateRegistryWriter).
     Blocks whose slot is unavailable/empty return an empty dict for that
     block — callers should fall back to spec defaults for those dims.
 

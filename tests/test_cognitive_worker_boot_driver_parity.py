@@ -78,8 +78,11 @@ BOOT_DRIVER_PARITY: list[tuple[str, str]] = [
     ("meta_wisdom", "meta_wisdom"),
     ("meta_autoencoder", "meta_autoencoder"),
     # Memory engines used by Tier 1 SPEAK + ExperienceOrchestrator:
-    ("ex_mem", "ex_mem"),
-    ("e_mem", DRIVER_PASSIVE),  # Backing store consumed by exp_orchestrator
+    # NOTE: `ex_mem` was retired/superseded by ExperienceOrchestrator (RFP §2,
+    # Phase 15 chunk 15.1) and is no longer booted into state_refs — its stale
+    # parity entry (which had been failing since the retirement) is removed.
+    ("e_mem", "e_mem"),  # now actively read in _drive_one_epoch via the D6 waking-
+                         # dream recall (RFP_phase_c_actr_memory_rehoming §4.2)
     # ── Block F (2026-05-10): pre-D8 audit Track 1 migrations ──────
     # prediction_engine REMOVED from this list 2026-05-12 (Track 2
     # drift correction commit B8 per rFP_phase_c_self_improvement_subsystem_migration
@@ -87,7 +90,13 @@ BOOT_DRIVER_PARITY: list[tuple[str, str]] = [
     # cognitive_worker consumes PREDICTION_GENERATED bus events via the
     # dispatcher → state_refs["_latest_prediction"] cache slot.
     ("working_mem", "working_mem"),
-    ("episodic_mem", "episodic_mem"),
+    # episodic_mem: marker is the REAL driver call, not the engine name. The faculty
+    # is driven via _dispatch_episode_record(...) from _drive_one_epoch (great_pulse @
+    # SOVEREIGNTY_EPOCH + dreaming_start/end @ the dream edges) per
+    # RFP_phase_c_actr_memory_rehoming §4.1. This CLOSES the gaming the old
+    # `_ = episodic_mem` parity-anchor enabled (a bare reference with no live call
+    # while the faculty was dead) — the marker now demands an actual writer call.
+    ("episodic_mem", "_dispatch_episode_record"),
     ("intuition_convergence", "intuition_convergence"),
     ("wallet_observer", "wallet_observer"),
     ("meta_recruitment", "meta_recruitment"),

@@ -79,7 +79,7 @@ class TestWorkerPlugin:
     def test_reflex_collector_initially_none(self):
         p = self._make_plugin()
         assert p.reflex_collector is None
-        assert p.state_register is None
+        # (state_register proxy retired from WorkerPlugin — no longer asserted)
 
     def test_state_writes_persist(self):
         """Hook pattern: pre_hook sets _current_user_id → post_hook reads it."""
@@ -102,29 +102,41 @@ class TestWorkerPluginProxies:
         return WorkerPlugin(bus_client=fake_bus)
 
     def test_proxies_dict_back_compat(self):
-        """agno_hooks.py:1357 does plugin._proxies.get("spirit") — must work."""
+        """agno_hooks.py does plugin._proxies.get("spirit") — must work.
+        (recorder/gatekeeper keys RETIRED with the offline-RL subsystem,
+        RFP_synthesis_decision_authority P1.)"""
         p = self._make_plugin()
         d = p._proxies
-        for key in ["memory", "social_graph", "mind", "recorder",
+        for key in ["memory", "social_graph", "mind",
                     "spirit", "studio", "metabolism", "agency",
-                    "soul", "mood_engine", "gatekeeper", "neuromod"]:
+                    "soul", "mood_engine", "neuromod"]:
             assert key in d
 
     def test_mood_engine_aliases_mind(self):
         p = self._make_plugin()
         assert p.mood_engine is p.mind
 
-    def test_gatekeeper_aliases_recorder(self):
+    def test_no_retired_recorder_gatekeeper_proxies(self):
+        """recorder/gatekeeper proxies are gone (offline-RL retired, P1)."""
         p = self._make_plugin()
-        assert p.gatekeeper is p.recorder
+        assert "recorder" not in p._proxies
+        assert "gatekeeper" not in p._proxies
+        assert not hasattr(p, "gatekeeper")
 
     def test_consciousness_returns_none(self):
         p = self._make_plugin()
         assert p.consciousness is None
 
-    def test_sage_researcher_returns_none(self):
+    def test_sage_researcher_constructed_in_process(self):
+        """2026-06-15 — sage_researcher is wired in-process for the chat
+        research lane (was hardcoded None, which silently degraded every
+        STATE_NEED_RESEARCH to empty). Real StealthSageResearcher; falls back
+        to None only on init failure."""
         p = self._make_plugin()
-        assert p.sage_researcher is None
+        sr = p.sage_researcher
+        assert sr is not None
+        from titan_hcl.logic.sage.researcher import StealthSageResearcher
+        assert isinstance(sr, StealthSageResearcher)
 
     def test_output_verifier_is_constructed(self):
         p = self._make_plugin()
@@ -230,10 +242,23 @@ class TestCreateAgentFactory:
             assert kwargs["post_hooks"] == ["post_hook"]
             assert kwargs["tools"] == ["tool1", "tool2"]
             assert kwargs["name"] == "TitanTest"
-            assert kwargs["add_history_to_context"] is True
+            # D-SPEC-159 — agno per-run history bypass defaults ON
+            # (agno_history_bypass=True) ⇒ add_history_to_context is False.
+            # (create_agent now flows through build_shared_chat_context +
+            # make_agent for concurrent chat — the wiring above is unchanged.)
+            assert kwargs["add_history_to_context"] is False
 
-    def test_create_agent_falls_back_to_venice_on_provider_error(self):
-        """Unknown provider should not crash — fall back to venice."""
+    def test_create_agent_raises_on_unknown_provider_no_venice_fallback(self):
+        """An unknown/failing inference provider must surface LOUDLY — it must
+        NOT silently fall back to a hardcoded 'venice'.
+
+        The venice fallback was REMOVED 2026-06-24 (Maker rule: no hardcoded
+        inference provider) because it masked the real provider failure AND hit
+        depleted Venice credits. `agno_agent_factory.build_shared_chat_context`
+        now re-raises the provider-construction error. (This test previously
+        asserted the old fall-back-to-venice behavior — updated to the new
+        contract.)
+        """
         from titan_hcl.modules.agno_worker_plugin import WorkerPlugin
         plugin = WorkerPlugin(
             bus_client=MagicMock(),
@@ -245,7 +270,8 @@ class TestCreateAgentFactory:
         plugin.guardian = MagicMock()
         with patch("agno.agent.Agent"), patch("agno.db.sqlite.async_sqlite.AsyncSqliteDb"):
             from titan_hcl.modules.agno_agent_factory import create_agent
-            agent = create_agent(plugin)  # should not raise
+            with pytest.raises(ValueError, match="[Uu]nknown inference provider"):
+                create_agent(plugin)
 
 
 # ────────────────────────────────────────────────────────────────────
@@ -292,7 +318,15 @@ class TestChatRequestHandler:
         assert call_args.kwargs["user_id"] == "alice"
 
     def test_chat_request_updates_worker_plugin_state(self):
-        """Pre-call: set _current_user_id + _pre_chat_user_id on plugin."""
+        """The handler sets _current_user_id + _pre_chat_user_id so the hooks +
+        arun see this turn's identity.
+
+        RFP §7.B0 (B0-state): the per-turn fields are now REQUEST-SCOPED via a
+        ContextVar bag, so they are visible DURING the chat task (where arun +
+        the hooks run) but do NOT leak out of it afterward (that leakage is the
+        exact cross-contamination B0 fixes). So we capture the values at
+        arun-time (inside the task) and assert isolation after the task returns.
+        """
         from titan_hcl.modules.agno_worker import _handle_chat_request
 
         send_q = Queue()
@@ -300,11 +334,20 @@ class TestChatRequestHandler:
         agent = MagicMock()
         run_output = MagicMock()
         run_output.content = "hi"
-        agent.arun = AsyncMock(return_value=run_output)
 
         # Use real WorkerPlugin so state writes actually land
         from titan_hcl.modules.agno_worker_plugin import WorkerPlugin
         worker_plugin = WorkerPlugin(bus_client=MagicMock())
+
+        seen = {}
+
+        async def _capturing_arun(message, session_id=None, user_id=None):
+            # Runs INSIDE the chat task → must observe this turn's state.
+            seen["current_user_id"] = worker_plugin._current_user_id
+            seen["pre_chat_user_id"] = worker_plugin._pre_chat_user_id
+            return run_output
+
+        agent.arun = _capturing_arun
 
         msg = {
             "type": bus.CHAT_REQUEST,
@@ -314,8 +357,12 @@ class TestChatRequestHandler:
         asyncio.run(_handle_chat_request(
             msg, agent, worker_plugin, send_q, "agno_worker", stats,
         ))
-        assert worker_plugin._current_user_id == "bob"
-        assert worker_plugin._pre_chat_user_id == "bob"
+        # set correctly DURING the turn (what the hooks/arun actually see)
+        assert seen["current_user_id"] == "bob"
+        assert seen["pre_chat_user_id"] == "bob"
+        # B0-state isolation: NOT leaked to the process-global scope after the task
+        assert worker_plugin._current_user_id is None
+        assert worker_plugin._pre_chat_user_id == ""
 
     def test_chat_request_emits_chat_response(self):
         from titan_hcl.modules.agno_worker import _handle_chat_request
@@ -540,6 +587,7 @@ class TestChatStreamRequestHandler:
         send_q = Queue()
         stats = {"in_flight": 0, "total_chats_24h": 0, "last_chat_ts": 0.0}
         worker_plugin = MagicMock()
+        worker_plugin._chat_ctx = None  # legacy path → uses the passed agent mock
         # OVG result with ovg_data dict (D-SPEC-74 VerifiedResult shape)
         worker_plugin._last_ovg_result.ovg_data = {
             "verified": True, "signature": "sig123",
@@ -564,14 +612,18 @@ class TestChatStreamRequestHandler:
         chunks: list = []
         while not send_q.empty():
             chunks.append(send_q.get_nowait())
+        # §7.B (B.4) live-progress frames (carry a `phase`: thinking/
+        # writing-reply) precede the SSE delivery — filter to the real
+        # content/done frames (phase is None).
+        sse = [c for c in chunks if not c["payload"].get("phase")]
         # Short response: 1 content segment + 1 done marker
-        assert len(chunks) == 2
-        assert chunks[0]["payload"]["chunk"] == "hello world"
-        assert chunks[0]["payload"]["done"] is False
-        assert chunks[1]["payload"]["done"] is True
+        assert len(sse) == 2
+        assert sse[0]["payload"]["chunk"] == "hello world"
+        assert sse[0]["payload"]["done"] is False
+        assert sse[1]["payload"]["done"] is True
         # Done frame carries ovg_headers
-        assert chunks[1]["payload"]["ovg_headers"]["verified"] is True
-        assert chunks[1]["payload"]["ovg_headers"]["signature"] == "sig123"
+        assert sse[1]["payload"]["ovg_headers"]["verified"] is True
+        assert sse[1]["payload"]["ovg_headers"]["signature"] == "sig123"
 
     def test_stream_handler_segments_long_response(self):
         """Long responses (>200 chars) are split at sentence/word boundaries."""
@@ -594,6 +646,7 @@ class TestChatStreamRequestHandler:
         send_q = Queue()
         stats = {"in_flight": 0, "total_chats_24h": 0, "last_chat_ts": 0.0}
         worker_plugin = MagicMock()
+        worker_plugin._chat_ctx = None  # legacy path → uses the passed agent mock
 
         agent = MagicMock()
         agent.arun = AsyncMock(side_effect=RuntimeError("stream upstream fail"))
@@ -606,9 +659,14 @@ class TestChatStreamRequestHandler:
         asyncio.run(_handle_chat_stream_request(
             msg, agent, worker_plugin, send_q, "agno_worker", stats,
         ))
-        out = send_q.get(timeout=1.0)
-        assert out["payload"]["done"] is True
-        assert out["payload"]["error"] == "stream upstream fail"
+        # Drain the queue (live-progress frames may precede the error/done
+        # frame) and assert on the terminal done frame.
+        frames = []
+        while not send_q.empty():
+            frames.append(send_q.get_nowait())
+        done_frames = [f for f in frames if f["payload"].get("done") is True]
+        assert len(done_frames) == 1
+        assert done_frames[0]["payload"]["error"] == "stream upstream fail"
 
 
 # ────────────────────────────────────────────────────────────────────

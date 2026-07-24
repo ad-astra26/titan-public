@@ -131,6 +131,20 @@ def create_app(plugin, event_bus: EventBus, config: dict | None = None,
         # 2026-04-27 worker-stability audit.
         if path.startswith("/v4/admin/"):
             return await call_next(request)
+        # /v6/admin/* + /v6/system/guardian/* — the MANUAL control plane
+        # (restart-module, reload-module, enable/disable a Guardian module).
+        # These are rare, hand-invoked ops, NOT fast cached-state reads, so the
+        # 3s "fast endpoint" budget doesn't apply (same rationale as /v4/admin/).
+        # enable-module especially: it clears a module's DISABLED flag then
+        # restarts it, and if the module's SHM slot is stale-"running" the
+        # guardian first does a save_first SAVE_NOW wait (~30s) before the clean
+        # start — legitimately slow. Without this exemption enable-module 504'd
+        # at 3s and a flap-DISABLED module could NOT be recovered via the API,
+        # only a full Titan restart (the structural recovery gap closed
+        # 2026-06-09; restart-module worked here only by being lucky-fast).
+        if (path.startswith("/v6/admin/")
+                or path.startswith("/v6/system/guardian/")):
+            return await call_next(request)
         # /chat + /chat/stream invoke the full agent pipeline (memory
         # recall + LLM inference + post-hooks) which legitimately takes
         # 5-30s. They're not "fast cached-state endpoints" — they're
@@ -138,11 +152,21 @@ def create_app(plugin, event_bus: EventBus, config: dict | None = None,
         # chat-specific timeouts live inside the agent itself.
         if path.startswith("/chat"):
             return await call_next(request)
-        # /v4/pitch-chat invokes the same agent pipeline as /chat (via a
-        # wallet-less route for the VC + hackathon pitch tour, per
-        # rFP_observatory_pitch_route.md §5). Same 3s-bypass rationale —
-        # an internal 60s timeout lives inside pitch_chat.run_chat().
-        if path.startswith("/v4/pitch-chat"):
+        # /v6/pitch/* — bypass the 3s "fast cached-state endpoint" budget
+        # for the entire pitch group:
+        #   - /chat invokes the same agent pipeline as /chat (wallet-less
+        #     pitch chat for VC + hackathon route, rFP §5; internal 60s
+        #     timeout lives inside pitch_chat.run_chat()).
+        #   - /witness-tail, /thinking-tail read observatory.db.event_log
+        #     which can be multi-GB on long-running Titans (T1 ~4.2 GB on
+        #     2026-05-26 — the sqlite SELECT, even wrapped in
+        #     asyncio.to_thread, can exceed 3s on first cold hit).
+        #   - /sessions, /sessions/{thread_id} walk data/pitch_sessions/
+        #     filesystem, also potentially >3s on slow disk.
+        # Legacy /v4/pitch-chat path also bypassed: 308-redirect itself is
+        # sub-3s but we keep the prefix so the post-redirect retry lands
+        # here too.
+        if path.startswith("/v6/pitch/") or path.startswith("/v4/pitch-chat"):
             return await call_next(request)
         # Spirit-RPC work endpoints — /v4/signal-concept, /v4/signal-co-
         # occurrence, /v4/social-relief — publish QUERY dst="spirit" via
@@ -162,8 +186,8 @@ def create_app(plugin, event_bus: EventBus, config: dict | None = None,
         # HTTP proxy to LLM_DISTILL_REQUEST / LLM_SCORE_REQUEST bus topics
         # for out-of-kernel cron callers (events_teacher, persona_endurance,
         # persona_social_v2). The bus round-trip + Ollama Cloud generation
-        # legitimately takes 1-45s (deepseek-v3.1:671b heavy distill on T1
-        # peaks ~40s; gemma3:4b on greeting-style ~1s). Internal timeout
+        # legitimately takes 1-45s (heavy distill on T1
+        # peaks ~40s; light greeting-style ~1s). Internal timeout
         # lives in the request payload (timeout_s, default 30s).
         if path in ("/v4/llm-distill", "/v4/llm-score"):
             return await call_next(request)
@@ -261,6 +285,18 @@ def create_app(plugin, event_bus: EventBus, config: dict | None = None,
                 e)
             titan_state = None
     app.state.titan_state = titan_state
+
+    # ── RFP_affective_grounding_loop §7.D (D.0) — verified-Maker session store ──
+    # Per-process marker store closing the /chat plaintext gap: a Maker proves
+    # control of maker_pubkey via a wallet-signed nonce → a short-lived
+    # verified-Maker marker → /chat reads it for is_maker=verified + the
+    # cross-platform maker_bond tap (D.2). Sovereign: Titan is the sole verifier.
+    try:
+        from titan_hcl.api.maker_presence_session import VerifiedMakerSessions
+        app.state.maker_presence_sessions = VerifiedMakerSessions()
+    except Exception as e:  # noqa: BLE001
+        app.state.maker_presence_sessions = None
+        logger.warning("[create_app] VerifiedMakerSessions init failed: %s", e)
 
     # ── TitanMaker substrate (R8 + future Maker-Titan dialogic flow) ──
     # The substrate lives in the MAIN process (where dashboard endpoints
@@ -368,6 +404,7 @@ def create_app(plugin, event_bus: EventBus, config: dict | None = None,
     from .chat import router as chat_router
     from .pitch_chat import router as pitch_chat_router
     from .llm_proxy_endpoints import router as llm_proxy_router
+    from .soul_diary_routes import router as soul_diary_router
     from .v6 import router as v6_router
     from .v6_deprecation import router as v6_deprecation_router
 
@@ -378,6 +415,9 @@ def create_app(plugin, event_bus: EventBus, config: dict | None = None,
     app.include_router(chat_router)
     app.include_router(pitch_chat_router)
     app.include_router(llm_proxy_router)
+    # Soul-Diary public archive (RFP_titan_authored_soul_diary §7.P9) — read-only,
+    # serves the sanitized public projection (INV-SD-3); the daily X-post links here.
+    app.include_router(soul_diary_router)
     # Phase E — api/v6 single readout roof (RFP §2 Phase E). The legacy /v3,/v4
     # route bodies are removed from dashboard.py (no-shim); their handler
     # functions are re-mounted under /v6 by v6_router, and the legacy paths are
@@ -404,11 +444,13 @@ def reload_api_app(current_app: FastAPI) -> FastAPI:
     from . import v6_manifest, v6, v6_deprecation
 
     # Reload all API route modules. v6_manifest before v6 so the manifest
-    # REGISTRY is freshly cleared+repopulated; v6 before v6_deprecation so the
-    # deprecation layer rebuilds from the fresh manifest (module-level calls).
+    # REGISTRY is freshly cleared+repopulated; v6 before pitch_chat so
+    # pitch_chat's manifest rows (Phase E v6/pitch group) don't get wiped
+    # when v6_manifest reloads; v6_deprecation LAST so it builds the legacy
+    # /v3,/v4 → /v6 redirects from the fully-populated REGISTRY.
     reloaded = []
-    for mod in [dashboard, maker, webhook, websocket, chat, pitch_chat,
-                v6_manifest, v6, v6_deprecation]:
+    for mod in [dashboard, maker, webhook, websocket, chat,
+                v6_manifest, v6, pitch_chat, v6_deprecation]:
         try:
             importlib.reload(mod)
             reloaded.append(mod.__name__.split(".")[-1])

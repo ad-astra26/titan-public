@@ -26,10 +26,15 @@ import os
 import sys
 import time
 from titan_hcl import bus
+from titan_hcl.core.module_error_handler import with_error_envelope
+from titan_hcl.errors import Severity as _phase11_sev
+from titan_hcl.params import get_params
+from titan_hcl.params import load_titan_params
 
 logger = logging.getLogger("TimeChainWorker")
 
 
+@with_error_envelope(module_name="timechain", subsystem="entry", severity=_phase11_sev.FATAL)
 def timechain_worker_main(recv_queue, send_queue, name: str, config: dict) -> None:
     """Main loop for the TimeChain module process."""
     from queue import Empty
@@ -37,6 +42,24 @@ def timechain_worker_main(recv_queue, send_queue, name: str, config: dict) -> No
     project_root = os.path.normpath(os.path.join(os.path.dirname(__file__), "..", ".."))
     if project_root not in sys.path:
         sys.path.insert(0, project_root)
+
+    # ── Phase 11 §11.I.5 — SHM state-slot writer (G21 per worker) ──
+    # Created BEFORE the slow TimeChain + integrity init so the slot
+    # publishes state="starting" immediately and heartbeats keep
+    # last_heartbeat fresh during boot (~30s+ integrity scan).
+    _phase11_worker_ready = {"ready": False}
+    _state_writer = None
+    try:
+        from titan_hcl.core.module_state import BootPriority, ModuleStateWriter
+        _state_writer = ModuleStateWriter(
+            module_name="timechain",
+            layer="L2",
+            boot_priority=BootPriority.MANDATORY,
+        )
+        _state_writer.write_state("starting")
+    except Exception as _sw_err:  # noqa: BLE001
+        logger.warning(
+            "[TimeChain] Phase 11 ModuleStateWriter init failed: %s", _sw_err)
 
     # ── Heartbeat helper (Phase E Fix 2: throttled to 3s min interval) ──
     _hb_state = {"last": 0.0}
@@ -53,6 +76,12 @@ def timechain_worker_main(recv_queue, send_queue, name: str, config: dict) -> No
             rss_mb = 0
         send_queue.put({"type": bus.MODULE_HEARTBEAT, "src": name, "dst": "guardian",
                         "payload": {"rss_mb": round(rss_mb, 1)}, "ts": time.time()})
+        # Phase 11 §11.I.5 — SHM heartbeat alongside bus heartbeat.
+        if _state_writer is not None:
+            try:
+                _state_writer.heartbeat()
+            except Exception:
+                pass
 
     def _send_msg(msg_type, dst, payload):
         send_queue.put({"type": msg_type, "src": name, "dst": dst,
@@ -69,18 +98,14 @@ def timechain_worker_main(recv_queue, send_queue, name: str, config: dict) -> No
     except Exception:
         pass
 
-    # ── Load config from titan_params.toml ──
+    # ── Load [timechain] config from the SHM slot ──
+    # RFP_config_as_shm_state §7.C/C.3b: config-as-state (INV-CFG-7).
     tc_config = {}
     try:
-        try:
-            import tomllib
-        except ImportError:
-            import tomli as tomllib
-        with open("titan_hcl/titan_params.toml", "rb") as f:
-            all_params = tomllib.load(f)
-        tc_config = all_params.get("timechain", {})
+        from titan_hcl.params import get_params
+        tc_config = get_params("timechain")
     except Exception as e:
-        logger.warning("[TimeChain] Could not load titan_params.toml: %s", e)
+        logger.warning("[TimeChain] Could not load [timechain] config: %s", e)
 
     enabled = tc_config.get("enabled", True)
     heartbeat_interval = tc_config.get("heartbeat_interval_epochs", 100)
@@ -94,8 +119,6 @@ def timechain_worker_main(recv_queue, send_queue, name: str, config: dict) -> No
     # ── Initialize TimeChain ──
     from titan_hcl.logic.timechain import (
         TimeChain, BlockPayload, CrossRef,
-        FORK_MAIN, FORK_DECLARATIVE, FORK_PROCEDURAL,
-        FORK_EPISODIC, FORK_META, FORK_CONVERSATION, FORK_NAMES,
     )
     from titan_hcl.logic.proof_of_thought import PoTValidator
 
@@ -118,6 +141,19 @@ def timechain_worker_main(recv_queue, send_queue, name: str, config: dict) -> No
                     "genesis=%s", titan_id, tc.total_blocks,
                     tc.genesis_hash.hex()[:16])
 
+    # Phase 14 §3K.3.C — one-shot, idempotent, additive provenance anchor for
+    # legacy chat misrouted into fork 5 on chains where `conversation` was
+    # reseeded to a relocated id (T2/T3). No-op on T1 / fresh chains / already
+    # anchored. Single-writer: only this worker (sole TimeChain owner) writes it.
+    try:
+        _anchor = tc.write_conversation_legacy_anchor()
+        if _anchor is not None:
+            logger.info("[TimeChain] §3K.3.C conversation legacy anchor sealed "
+                        "at height %d", _anchor.header.block_height)
+    except Exception as _anchor_err:  # noqa: BLE001 — never block boot
+        logger.warning("[TimeChain] conversation legacy anchor skipped: %s",
+                       _anchor_err)
+
     _send_heartbeat()
 
     # ── State tracking ──
@@ -128,25 +164,13 @@ def timechain_worker_main(recv_queue, send_queue, name: str, config: dict) -> No
     _last_neuromods = {}
     _is_dreaming = False
     _v2_last_tick = time.time()
+    # Trinity on-chain anchoring (rFP §3G Phase 10F restore) — lazy SHM bank +
+    # periodic-check timer. anchoring itself is gated by config["anchor_enabled"].
+    _anchor_bank = None
+    _anchor_last_check = 0.0
 
-    # Fork name lookup
-    fork_name_map = {
-        FORK_MAIN: "main",
-        FORK_DECLARATIVE: "declarative",
-        FORK_PROCEDURAL: "procedural",
-        FORK_EPISODIC: "episodic",
-        FORK_META: "meta",
-        FORK_CONVERSATION: "conversation",
-    }
-
-    fork_id_map = {
-        "main": FORK_MAIN,
-        "declarative": FORK_DECLARATIVE,
-        "procedural": FORK_PROCEDURAL,
-        "episodic": FORK_EPISODIC,
-        "meta": FORK_META,
-        "conversation": FORK_CONVERSATION,
-    }
+    # Phase 14 / INV-Syn-26 — fork name↔id resolution goes through the chain's
+    # registry (tc.resolve_fork_id / tc.resolve_fork_name), never static maps.
 
     # ── TimeChain v2 Orchestrator (mempool + genesis chain) ──
     orchestrator = None
@@ -160,10 +184,9 @@ def timechain_worker_main(recv_queue, send_queue, name: str, config: dict) -> No
             _net = {}
             _api_port = 7777
             try:
-                from titan_hcl.config_loader import load_titan_config
-                _cfg_full = load_titan_config()
-                _net = _cfg_full.get("network", {})
-                _api_port = _cfg_full.get("api", {}).get("port", 7777)
+                _cfg_full = load_titan_params()
+                _net = get_params("network")
+                _api_port = get_params("api").get("port", 7777)
             except Exception as _ce:
                 logger.warning("[TimeChain] Could not load network config: %s", _ce)
             # Load Titan pubkey from keypair (for contract signing)
@@ -207,9 +230,20 @@ def timechain_worker_main(recv_queue, send_queue, name: str, config: dict) -> No
                 "checkpoint_interval=%ds",
                 enabled, orchestrator is not None, heartbeat_interval, checkpoint_time_interval)
 
-    # Tell Guardian we're ready
-    send_queue.put({"type": bus.MODULE_READY, "src": name, "dst": "guardian",
-                    "payload": {}, "ts": time.time()})
+    # Phase 11 §11.I.2 — MODULE_READY bus-emit deleted per locked D2.
+    # SHM slot transitions starting → booted; titan_hcl's 1Hz SHM poll
+    # dispatches MODULE_PROBE_REQUEST after seeing this.
+    _phase11_worker_ready["ready"] = True
+    if _state_writer is not None:
+        try:
+            _state_writer.write_state("booted")
+            logger.info(
+                "[TimeChain] Phase 11 §11.I.2 — SHM slot state=booted "
+                "(awaiting MODULE_PROBE_REQUEST from titan_hcl)")
+        except Exception as _swb_err:  # noqa: BLE001
+            logger.warning(
+                "[TimeChain] Phase 11 write_state(booted) failed: %s",
+                _swb_err)
 
     # ── Startup integrity check ──
     _integrity_interval = 6 * 3600  # Check every 6 hours
@@ -326,9 +360,7 @@ def timechain_worker_main(recv_queue, send_queue, name: str, config: dict) -> No
         if msg_type in (bus.SYSTEM_UPGRADE_QUEUED, bus.SYSTEM_UPGRADE_STARTING,
                         bus.SYSTEM_RESUMED, bus.SYSTEM_UPGRADE_PENDING_DEFERRED):
             try:
-                from titan_hcl.logic.timechain import (
-                    BlockPayload as _BP, FORK_SYSTEM as _FORK_SYSTEM,
-                )
+                from titan_hcl.logic.timechain import BlockPayload as _BP
                 payload_b1 = msg.get("payload", {}) or {}
                 event_id = payload_b1.get("event_id", "")
                 content = {
@@ -342,7 +374,7 @@ def timechain_worker_main(recv_queue, send_queue, name: str, config: dict) -> No
                     "elapsed_seconds": payload_b1.get("elapsed_seconds", 0.0),
                 }
                 tc.commit_block(
-                    fork_id=_FORK_SYSTEM, epoch_id=_current_epoch,
+                    fork_id=tc.resolve_fork_id("system"), epoch_id=_current_epoch,
                     payload=_BP(thought_type="system",
                                 source="shadow_swap",
                                 content=content,
@@ -364,9 +396,7 @@ def timechain_worker_main(recv_queue, send_queue, name: str, config: dict) -> No
 
         if msg_type == bus.SYSTEM_UPGRADE_THOUGHT:
             try:
-                from titan_hcl.logic.timechain import (
-                    BlockPayload as _BP, FORK_EPISODIC as _FORK_EPISODIC,
-                )
+                from titan_hcl.logic.timechain import BlockPayload as _BP
                 payload_b1 = msg.get("payload", {}) or {}
                 event_id = payload_b1.get("event_id", "")
                 content = {
@@ -378,7 +408,7 @@ def timechain_worker_main(recv_queue, send_queue, name: str, config: dict) -> No
                     "gap_seconds": payload_b1.get("gap_seconds"),
                 }
                 tc.commit_block(
-                    fork_id=_FORK_EPISODIC, epoch_id=_current_epoch,
+                    fork_id=tc.resolve_fork_id("episodic"), epoch_id=_current_epoch,
                     payload=_BP(thought_type="episodic",
                                 source="spirit",
                                 content=content,
@@ -407,6 +437,33 @@ def timechain_worker_main(recv_queue, send_queue, name: str, config: dict) -> No
         if _swap.maybe_dispatch_swap_msg(msg):
             continue
 
+        # ── Phase 11 §11.I.3 — MODULE_PROBE_REQUEST handler ─────────
+        if msg_type == bus.MODULE_PROBE_REQUEST and _state_writer is not None:
+            try:
+                from titan_hcl.core.probe_dispatcher import (
+                    handle_module_probe_request,
+                )
+                handle_module_probe_request(
+                    msg,
+                    probe_fn=None,  # trivial pass-through per §11.I.2
+                    send_queue=send_queue,
+                    module_name=name,
+                    state_writer=_state_writer,
+                )
+            except Exception as _phb_err:  # noqa: BLE001
+                logger.warning(
+                    "[TimeChain] Phase 11 probe handler raised: %s",
+                    _phb_err)
+            continue
+
+        # Phase 14 §9.B — timechain_guardian heal path. health_monitor_worker
+        # emits HEAL_REQUEST(dst="timechain_worker") when the guardian's
+        # fork_completeness layer finds a missing primary. We run the idempotent
+        # additive reseed against the live tc and reply HEAL_RESULT.
+        if msg_type == bus.HEAL_REQUEST:
+            _handle_heal_request(tc, payload, send_queue, name)
+            continue
+
         if msg_type == bus.MODULE_SHUTDOWN:
             if orchestrator:
                 orchestrator.shutdown()
@@ -428,6 +485,39 @@ def timechain_worker_main(recv_queue, send_queue, name: str, config: dict) -> No
             except Exception as e:
                 logger.error("[TimeChain] v2 tick error: %s", e, exc_info=True)
 
+        # ── Trinity on-chain anchoring (rFP §3G Phase 10F restore) ──────────
+        # Periodic check (every 30s). Dropped at the D8-3 spirit_worker gutting
+        # (zero invoker since); re-homed here as timechain_worker owns on-chain
+        # ops. Internal gating (curvature-EMA outlier + ≥5000 new TimeChain
+        # blocks) makes actual anchoring rare (~4/day). Gated by
+        # config["anchor_enabled"] (default False) — checked BEFORE any SHM read
+        # or SOL TX, so disabled-anchoring costs nothing.
+        if config.get("anchor_enabled", False) and (time.time() - _anchor_last_check) >= 30.0:
+            _anchor_last_check = time.time()
+            try:
+                if _anchor_bank is None:
+                    from titan_hcl.api.shm_reader_bank import ShmReaderBank
+                    from titan_hcl.core.state_registry import resolve_titan_id
+                    _anchor_bank = ShmReaderBank(titan_id=resolve_titan_id())
+                from titan_hcl.logic.trinity_anchor import maybe_anchor_trinity
+                _tri = _anchor_bank.read_trinity() or {}
+                _journey = _tri.get("journey", {}) or {}
+                _epoch_pl = _anchor_bank.read_epoch() or {}
+                _consciousness = {"latest_epoch": {
+                    "epoch_id": int(_epoch_pl.get("epoch", _current_epoch) or 0),
+                    "curvature": float(_journey.get("curvature", 0.0)),
+                    "density": float(_journey.get("density", 1.0)),
+                }}
+                _full = _tri.get("full_130dt") or []
+                _spirit5 = [float(x) for x in _full[:5]] if len(_full) >= 5 else [0.5] * 5
+                _body_pl = _anchor_bank.read_inner_body_5d() or {}
+                _mind_pl = _anchor_bank.read_inner_mind_15d() or {}
+                _body5 = [float(x) for x in (_body_pl.get("values") or [0.5] * 5)][:5]
+                _mind5 = [float(x) for x in (_mind_pl.get("values") or [0.5] * 15)][:5]
+                maybe_anchor_trinity(_consciousness, config, _body5, _mind5, _spirit5)
+            except Exception as _anc_err:
+                logger.debug("[TimeChain] trinity anchor check failed: %s", _anc_err)
+
         # ── TIMECHAIN_COMMIT — main write path ──
         if msg_type == bus.TIMECHAIN_COMMIT:
             try:
@@ -447,7 +537,7 @@ def timechain_worker_main(recv_queue, send_queue, name: str, config: dict) -> No
                                 src, payload.get("fork", "?"),
                                 payload.get("thought_type", "?"))
                     _handle_commit(tc, pot_validator, payload, src, _current_epoch,
-                                   fork_id_map, fork_name_map, send_queue, name)
+                                   send_queue, name)
                     _blocks_since_checkpoint += 1
 
                     # Check block-count checkpoint trigger
@@ -782,13 +872,71 @@ def timechain_worker_main(recv_queue, send_queue, name: str, config: dict) -> No
 
 # ── Handler Functions ──────────────────────────────────────────────────
 
+def _handle_heal_request(tc, payload, send_queue, name):
+    """Dispatch HEAL_REQUEST(dst="timechain_worker") — Phase 14 §9.B.
+
+    Per the SPEC §9.B HEAL_REQUEST/HEAL_RESULT contract: replies
+    HEAL_RESULT(dst="health_monitor") with success + reason; correlation_id
+    echoed verbatim.
+
+    Supported action:
+      - "reseed_primary_fork" — run the idempotent, additive reseed
+        (tc._register_primary_forks). Purely additive: creates any missing
+        primary at the next free id, NEVER touches existing rows (the one
+        self-heal we trust per INV-Syn-26). success=True iff all 6 primaries
+        resolve by name afterward.
+
+    Unknown actions reply success=False reason="unknown_action_<name>".
+    """
+    correlation_id = str(payload.get("correlation_id", ""))
+    action = str(payload.get("action", ""))
+    plugin_name = str(payload.get("plugin", ""))
+
+    def _reply(success: bool, reason: str) -> None:
+        send_queue.put({
+            "type": bus.HEAL_RESULT, "src": name, "dst": "health_monitor",
+            "payload": {
+                "plugin": plugin_name,
+                "action": action,
+                "success": success,
+                "reason": reason,
+                "correlation_id": correlation_id,
+                "ts": time.time(),
+            },
+        })
+
+    if action != "reseed_primary_fork":
+        logger.warning("[TimeChain] HEAL_REQUEST unknown action=%r plugin=%s",
+                       action, plugin_name)
+        _reply(False, f"unknown_action_{action}")
+        return
+
+    try:
+        tc._register_primary_forks(time.time())
+        primaries = ("main", "declarative", "procedural", "episodic", "meta",
+                     "conversation")
+        missing = [n for n in primaries if tc.resolve_fork_id(n) is None]
+        if missing:
+            _reply(False, f"reseed_incomplete_missing={missing}")
+            logger.error("[TimeChain] reseed_primary_fork still missing: %s",
+                         missing)
+        else:
+            _reply(True, "all_6_primaries_resolvable")
+            logger.info("[TimeChain] reseed_primary_fork heal OK — "
+                        "all 6 primaries name-resolvable")
+    except Exception as e:  # noqa: BLE001
+        logger.error("[TimeChain] reseed_primary_fork heal failed: %s", e)
+        _reply(False, f"reseed_exception:{type(e).__name__}")
+
+
 def _handle_commit(tc, pot_validator, payload, src, current_epoch,
-                   fork_id_map, fork_name_map, send_queue, name):
+                   send_queue, name):
     """Handle a TIMECHAIN_COMMIT message — validate PoT and commit block."""
     from titan_hcl.logic.timechain import BlockPayload, CrossRef
 
     fork_name = payload.get("fork", "declarative")
-    fork_id = fork_id_map.get(fork_name)
+    # Phase 14 / INV-Syn-26 — resolve the primary by NAME chain-locally.
+    fork_id = tc.resolve_fork_id(fork_name)
 
     # Check if it's a sidechain target
     if fork_id is None:
@@ -797,7 +945,7 @@ def _handle_commit(tc, pot_validator, payload, src, current_epoch,
             fork_id = sidechain_id
             fork_name = "sidechain"
         else:
-            fork_id = fork_id_map.get("declarative", 1)  # fallback
+            fork_id = tc.resolve_fork_id("declarative")  # fallback
 
     # Extract PoT inputs
     neuromods = payload.get("neuromods", {})
@@ -904,7 +1052,7 @@ def _handle_commit(tc, pot_validator, payload, src, current_epoch,
 
 def _do_heartbeat(tc, epoch_payload, current_epoch, send_queue, name):
     """Commit a heartbeat block to the main chain."""
-    from titan_hcl.logic.timechain import BlockPayload, FORK_MAIN
+    from titan_hcl.logic.timechain import BlockPayload
 
     payload = BlockPayload(
         thought_type="main",
@@ -922,7 +1070,7 @@ def _do_heartbeat(tc, epoch_payload, current_epoch, send_queue, name):
 
     neuromods = epoch_payload.get("neuromods", {})
     block = tc.commit_block(
-        fork_id=FORK_MAIN,
+        fork_id=tc.resolve_fork_id("main"),
         epoch_id=current_epoch,
         payload=payload,
         pot_nonce=1,  # heartbeats always pass
@@ -939,7 +1087,7 @@ def _do_heartbeat(tc, epoch_payload, current_epoch, send_queue, name):
 def _do_dream_event(tc, is_dreaming, current_epoch, payload,
                     send_queue, name):
     """Commit dream start/end to episodic fork."""
-    from titan_hcl.logic.timechain import BlockPayload, FORK_EPISODIC
+    from titan_hcl.logic.timechain import BlockPayload
 
     event_type = "dream_start" if is_dreaming else "dream_end"
     block_payload = BlockPayload(
@@ -954,7 +1102,7 @@ def _do_dream_event(tc, is_dreaming, current_epoch, payload,
     )
 
     block = tc.commit_block(
-        fork_id=FORK_EPISODIC,
+        fork_id=tc.resolve_fork_id("episodic"),
         epoch_id=current_epoch,
         payload=block_payload,
         pot_nonce=1,  # dream events always committed
@@ -1005,7 +1153,7 @@ def _do_dream_compaction(tc, current_epoch, send_queue, name):
 
 def _do_expression_event(tc, composite, payload, current_epoch):
     """Commit ART/MUSIC expression to episodic fork."""
-    from titan_hcl.logic.timechain import BlockPayload, FORK_EPISODIC
+    from titan_hcl.logic.timechain import BlockPayload
 
     block_payload = BlockPayload(
         thought_type="episodic",
@@ -1020,7 +1168,7 @@ def _do_expression_event(tc, composite, payload, current_epoch):
     )
 
     block = tc.commit_block(
-        fork_id=FORK_EPISODIC,
+        fork_id=tc.resolve_fork_id("episodic"),
         epoch_id=current_epoch,
         payload=block_payload,
         pot_nonce=1,

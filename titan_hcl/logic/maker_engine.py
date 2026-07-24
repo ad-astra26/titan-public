@@ -28,12 +28,79 @@ Profile Structure (Cognee):
 """
 import json
 import logging
+import os
 import re
 import time
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
 logger = logging.getLogger(__name__)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# RFP_affective_grounding_loop §7.D (D.1) — the cross-platform maker_presence
+# resolver.
+#
+# A single, STATELESS verification normalizer every channel calls. It does NOT
+# perform the crypto itself — each channel already owns its proof: web `/chat`
+# = the nonce-signed verified-Maker session marker (D.0); app = the device's
+# pairing Ed25519 binding (`titan_console/pairing.py`); TCC/Maker Console =
+# `verify_maker_auth`'s per-request Ed25519 of "{ts}:{body}" (`api/auth.py`);
+# chain = the funding-tx feePayer == `maker_pubkey` (`synthesis_worker`). The
+# resolver collapses "did this channel CRYPTOGRAPHICALLY prove the actor IS the
+# Maker?" into one honest verdict and enforces the channel allowlist + the
+# INV-AFF-HONEST rule: a CLAIM with no cryptographic proof resolves
+# verified=False and NEVER fires maker_bond (no hallucinated bond).
+# ─────────────────────────────────────────────────────────────────────────────
+
+# The four channels on which the Maker's identity is cryptographically provable.
+# X/social is deliberately ABSENT — a like/reply cannot be cryptographically
+# attributed to the Maker (handle-in-config is asserted, not signed) → it stays
+# the crowd `x_engagement` signal, never a maker_bond tap (§7.D D.2 cold-review).
+MAKER_BOND_CHANNELS: frozenset = frozenset({"chat", "app", "tcc", "chain"})
+
+# Channel-name normalization — the HTTP layer labels web chat "web"; the bond
+# channel is "chat". Everything else lower-cases through unchanged.
+_CHANNEL_ALIASES = {
+    "web": "chat", "observatory": "chat",
+    "console": "tcc", "maker_console": "tcc",
+    "solana": "chain", "on_chain": "chain", "onchain": "chain",
+}
+
+
+@dataclass(frozen=True)
+class MakerPresence:
+    """The resolver verdict (RFP §7.D D.1).
+
+    is_maker  — the channel ASSERTS this actor is the Maker (a claim; may be
+                unverified — e.g. an internal-key operator/test caller, or a
+                configured platform-id). Drives behavioural Maker-treatment.
+    verified  — the actor is CRYPTOGRAPHICALLY proven to be the Maker on a
+                bond-eligible channel. ONLY this fires maker_bond (INV-AFF-HONEST).
+    channel   — the normalized bond channel ("chat"/"app"/"tcc"/"chain"), or the
+                raw lower-cased label for non-bond channels.
+    """
+
+    is_maker: bool
+    verified: bool
+    channel: str
+
+
+def resolve_maker_presence(channel: str, *, claimed_maker: bool = False,
+                           crypto_verified: bool = False) -> MakerPresence:
+    """Normalize a channel's Maker assertion + cryptographic proof into one
+    honest verdict (RFP §7.D D.1).
+
+    `crypto_verified` MUST be the channel's REAL Ed25519/feePayer proof result —
+    never a bare claim. Honesty is structural: `verified` is True only when the
+    proof passed AND the channel is bond-eligible; anything else → verified=False
+    → no maker_bond (the INV-AFF-HONEST "unverified ≠ bond" guarantee, GD3)."""
+    ch = (channel or "").strip().lower()
+    ch = _CHANNEL_ALIASES.get(ch, ch)
+    verified = bool(crypto_verified) and ch in MAKER_BOND_CHANNELS
+    is_maker = bool(claimed_maker) or verified
+    return MakerPresence(is_maker=is_maker, verified=verified, channel=ch)
 
 # Topic categories that map to Cognee sub-profiles
 PROFILE_CATEGORIES = {
@@ -135,24 +202,20 @@ class MakerRelationshipEngine:
         self._maker_ids: set[str] = set()
 
         self._load_maker_ids()
+        # Restore learned relationship state (topic scores + promoted-topic
+        # dedup + care queue) so it survives restarts. The save_state/load_state
+        # methods existed but were never wired — state reset every restart.
+        self.load_state()
 
     def _load_maker_ids(self) -> None:
         """Load maker platform IDs from config."""
+        # RFP_config_as_shm_state §7.C/C.3b: read [channels] from the SHM slot
+        # (config-as-state, INV-CFG-7) instead of re-parsing config.toml.
         try:
-            import tomllib
-        except ModuleNotFoundError:
-            try:
-                import tomli as tomllib  # type: ignore[no-redef]
-            except ModuleNotFoundError:
-                return
-        try:
-            config_path = Path(__file__).resolve().parent.parent / "config.toml"
-            if config_path.exists():
-                with open(config_path, "rb") as f:
-                    cfg = tomllib.load(f)
-                ids = cfg.get("channels", {}).get("maker_platform_ids", "")
-                if ids:
-                    self._maker_ids = {mid.strip() for mid in ids.split(",") if mid.strip()}
+            from titan_hcl.params import get_params
+            ids = get_params("channels").get("maker_platform_ids", "")
+            if ids:
+                self._maker_ids = {mid.strip() for mid in ids.split(",") if mid.strip()}
         except Exception:
             pass
 
@@ -214,6 +277,12 @@ class MakerRelationshipEngine:
 
         self._last_run_ts = time.time()
         result["duration_seconds"] = round(time.time() - start, 1)
+
+        # Persist learned relationship state at the end of each cycle so
+        # accumulated topic scores + promoted-topic dedup survive a restart.
+        # run() is an idle/post-meditation async path (not a heartbeat loop),
+        # and the file is a small JSON, so a synchronous write is fine here.
+        self.save_state()
 
         logger.info(
             "[MakerEngine] Cycle complete: %d convos → %d topics → %d promoted, %d care actions (%.1fs)",
@@ -644,8 +713,12 @@ class MakerRelationshipEngine:
 
         try:
             Path(path).parent.mkdir(parents=True, exist_ok=True)
-            with open(path, "w") as f:
+            # Atomic write (tmp + os.replace) so a crash mid-write can't corrupt
+            # the state file — the whole point is surviving an ungraceful death.
+            tmp = path + ".tmp"
+            with open(tmp, "w") as f:
                 json.dump(state, f, indent=2)
+            os.replace(tmp, path)
             logger.debug("[MakerEngine] State saved to %s", path)
         except Exception as e:
             logger.warning("[MakerEngine] Failed to save state: %s", e)

@@ -19,6 +19,7 @@ Smart task→model routing (TASK_MODEL_MAP) is preserved verbatim.
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
@@ -28,6 +29,7 @@ from typing import AsyncIterator, Any, Optional
 import httpx
 
 from .base import InferenceProvider
+from titan_hcl.params import get_params
 
 logger = logging.getLogger(__name__)
 
@@ -39,13 +41,21 @@ logger = logging.getLogger(__name__)
 
 _LIGHT_MODEL = "gemma4:31b"
 _MEDIUM_MODEL = "ministral-3:8b"
-_HEAVY_MODEL = "deepseek-v3.1:671b"
+_HEAVY_MODEL = "gemma4:31b"  # live heavy tier (config-overridable via ollama_cloud_heavy_model)
+# Dedicated language-teacher model (2026-05-30). qwen3-next:80b was tried but the
+# 80B is too slow on Ollama Cloud — chat() times out at >30s / returns 0 chars,
+# breaking the teacher. gemma4:31b is fast + reliable, and PATH 3 (giving the model
+# a specific new word to use, language_teacher._pick_new_word_to_teach) removes the
+# need for a stronger instruction-follower — the model only has to use the given
+# word in a sentence. Config-overridable via [inference] ollama_cloud_teacher_model;
+# gpt-oss:20b is a faster strong-instruction alternative if richer teaching is wanted.
+_TEACHER_MODEL = "gemma4:31b"
 
 try:
-    from titan_hcl.config_loader import load_titan_config
-    _inf = load_titan_config().get("inference", {})
+    _inf = get_params("inference")
     _LIGHT_MODEL = _inf.get("ollama_cloud_light_model", _LIGHT_MODEL)
     _HEAVY_MODEL = _inf.get("ollama_cloud_heavy_model", _HEAVY_MODEL)
+    _TEACHER_MODEL = _inf.get("ollama_cloud_teacher_model", _TEACHER_MODEL)
 except Exception:
     pass  # Use defaults
 
@@ -56,7 +66,7 @@ TASK_MODEL_MAP: dict[str, str] = {
     "haiku": _LIGHT_MODEL,
     "skill_validation": _LIGHT_MODEL,
     "art_title": _LIGHT_MODEL,
-    "language_teacher": _LIGHT_MODEL,
+    "language_teacher": _TEACHER_MODEL,   # dedicated — stronger new-word instruction-following
     "meta_teacher": _LIGHT_MODEL,
     # Medium — guardian analysis, social synthesis
     "guardian_veto": _MEDIUM_MODEL,
@@ -104,7 +114,7 @@ class OllamaCloudProvider(InferenceProvider):
             cfg: dict — typically the merged inference+agent config block.
                 Required: ollama_cloud_api_key OR api_key.
                 Optional: ollama_cloud_base_url (default 'https://ollama.com/v1'),
-                         ollama_cloud_chat_model (default 'deepseek-v3.1:671b').
+                         ollama_cloud_chat_model (default 'gemma4:31b').
         """
         self._api_key = cfg.get("ollama_cloud_api_key", cfg.get("api_key", ""))
         base_url = cfg.get(
@@ -114,7 +124,7 @@ class OllamaCloudProvider(InferenceProvider):
         self._base_url = base_url.rstrip("/").replace(
             "://api.ollama.com", "://ollama.com"
         )
-        # Agno chat path uses deepseek-v3.1:671b (highest quality available);
+        # Agno chat path uses gemma4:31b (highest quality available);
         # internal RPC callers pass model= explicitly via get_model_for_task.
         self._chat_model = cfg.get(
             "ollama_cloud_chat_model", _HEAVY_MODEL
@@ -144,6 +154,41 @@ class OllamaCloudProvider(InferenceProvider):
         # Closed when the provider is garbage-collected (httpx handles its
         # own cleanup).
         self._shared_client: Optional["httpx.AsyncClient"] = None
+        # The shared AsyncClient binds to the event loop that creates it. Track
+        # that loop so sync-worker bridges (asyncio.run per call, which closes
+        # the loop each time) get a fresh client instead of one bound to a dead
+        # loop. See chat() for the rebuild logic. (2026-06-02)
+        self._shared_client_loop: Optional[Any] = None
+        # R2.5 (§R2 2026-07-08) — admission-control semaphore: bounds concurrent
+        # in-flight provider POSTs so a burst does not overrun ollama-cloud into
+        # the 2→30s backoff-retry storm (the real p95=90s driver). Excess requests
+        # QUEUE client-side (fair asyncio FIFO) — same model, same output, paced.
+        # Loop-bound like the shared client (rebuilt on loop change); size is
+        # config-hot-reloadable via [inference.autoscale] provider_max_concurrent.
+        self._admit_sem: Optional["asyncio.Semaphore"] = None
+        self._admit_sem_loop: Optional[Any] = None
+        self._admit_sem_limit: int = 0
+
+    def _get_admit_sem(self, loop: Any) -> "asyncio.Semaphore":
+        """R2.5 — the admission semaphore for the current loop. Rebuilt on loop
+        change or when the configured limit changes (config hot-reload)."""
+        try:
+            from titan_hcl.params import get_params
+            # Default 8 = gemma4:31b's live-probed concurrency sweet-spot (ollama
+            # sweep 2026-07-09: gemma4 p95 3.4s @ N=8, then the tail explodes at
+            # N=16 → 36s; the lighter offload-ladder arms scale past 16).
+            # Config-overridable per box; re-probe as ollama raises capacity.
+            limit = int((get_params("inference").get("autoscale", {}) or {}).get(
+                "provider_max_concurrent", 8) or 8)
+        except Exception:
+            limit = 8
+        limit = max(1, limit)
+        if (self._admit_sem is None or self._admit_sem_loop is not loop
+                or self._admit_sem_limit != limit):
+            self._admit_sem = asyncio.Semaphore(limit)
+            self._admit_sem_loop = loop
+            self._admit_sem_limit = limit
+        return self._admit_sem
 
     # ── Identity ──
 
@@ -225,7 +270,28 @@ class OllamaCloudProvider(InferenceProvider):
         #   t_parse         — JSON decode + content extraction
         #   t_post          — usage tracking + success record
         _t0 = time.perf_counter()
-        # Ensure shared client (lazy-init on first call from an async loop)
+        # Ensure shared client (lazy-init on first call from an async loop).
+        # LOOP-AWARE: an httpx.AsyncClient binds to the event loop that creates
+        # it. Sync-worker bridges (synthesis_worker's ConsolidationPass /
+        # ProceduralMiner) call provider.complete() via asyncio.run(), which
+        # opens a FRESH loop per call and CLOSES it on return — orphaning a
+        # shared client bound to the now-dead loop ("Event loop is closed" on
+        # every call after the first). Detect a loop change and rebuild the
+        # client on the current loop. The API's persistent loop (agno/chat)
+        # keeps full pooling; cross-loop callers get a correct fresh client.
+        # 2026-06-02 — root cause of ProceduralMiner 7/7 abstraction failures:
+        # consolidation's asyncio.run closed the loop before the miner's calls.
+        try:
+            _cur_loop = asyncio.get_running_loop()
+        except RuntimeError:
+            _cur_loop = None
+        if (self._shared_client is not None
+                and self._shared_client_loop is not _cur_loop):
+            # Old client is bound to a different / closed loop — drop it (httpx
+            # releases its transport on GC; the old loop is gone so we cannot
+            # await aclose() here) and rebuild below on the current loop.
+            self._shared_client = None
+            self._shared_client_loop = None
         if self._shared_client is None:
             try:
                 self._shared_client = httpx.AsyncClient(
@@ -236,6 +302,7 @@ class OllamaCloudProvider(InferenceProvider):
                         keepalive_expiry=300.0,  # 5 min keepalive
                     ),
                 )
+                self._shared_client_loop = _cur_loop
                 logger.info(
                     "[OllamaCloud] shared httpx client initialized "
                     "(keepalive=300s, pool=4 idle / 8 max)")
@@ -244,6 +311,14 @@ class OllamaCloudProvider(InferenceProvider):
                     "[OllamaCloud] shared client init failed (%s) — "
                     "falling back to per-call client", _shared_err)
                 self._shared_client = None
+                self._shared_client_loop = None
+        # R2.5 — admission control: cap concurrent in-flight provider POSTs; excess
+        # requests queue here (fair FIFO) instead of overrunning ollama-cloud. Held
+        # across the POST+parse only; released in `finally` (all paths). Backoff
+        # early-return above never reaches here, so a paced request never holds a slot
+        # while merely waiting out a backoff window.
+        _sem = self._get_admit_sem(_cur_loop)
+        await _sem.acquire()
         try:
             # Phase 2 Chunk ε — reuse the shared client (set up once at
             # provider construct time). New AsyncClient per call costs
@@ -283,10 +358,20 @@ class OllamaCloudProvider(InferenceProvider):
                 _t_parse = time.perf_counter()
 
             content = data["choices"][0]["message"]["content"].strip()
+            # finish_reason="length" ⇒ the model hit max_tokens and was HARD-CUT
+            # mid-reply (the silent truncation behind "Titan got cut off"). Surface
+            # it loudly so it's never invisible again (directive_error_visibility).
+            _finish = (data["choices"][0].get("finish_reason") or "").strip()
             usage = data.get("usage", {})
             self._track(use_model, usage.get("total_tokens", 0))
             self._record_success()
             _t_done = time.perf_counter()
+            if _finish == "length":
+                logger.warning(
+                    "[OllamaCloud] reply TRUNCATED by max_tokens (model=%s "
+                    "tokens=%d) — the tier's max_tokens ceiling cut the reply "
+                    "mid-sentence; raise it for this lane if replies trail off",
+                    use_model, usage.get("total_tokens", 0))
 
             # Stage timings (debug-level for routine, info-level when slow)
             stage_pool_ms = (_t_pool - _t0) * 1000
@@ -298,10 +383,10 @@ class OllamaCloudProvider(InferenceProvider):
             log_fn(
                 "[OllamaCloud] chat %s done in %.0fms "
                 "(pool=%.0f net=%.0f parse=%.0f post=%.0f) "
-                "tokens=%d chars=%d shared_client=%s",
+                "tokens=%d chars=%d finish=%s shared_client=%s",
                 use_model, total_ms,
                 stage_pool_ms, stage_net_ms, stage_parse_ms, stage_post_ms,
-                usage.get("total_tokens", 0), len(content),
+                usage.get("total_tokens", 0), len(content), _finish or "?",
                 "yes" if self._shared_client is not None else "no",
             )
             return content
@@ -315,6 +400,8 @@ class OllamaCloudProvider(InferenceProvider):
                 (time.perf_counter() - _t0) * 1000, e,
             )
             return ""
+        finally:
+            _sem.release()   # R2.5 — always free the admission slot
 
     async def stream_chat(
         self,

@@ -34,7 +34,6 @@ logger = logging.getLogger(__name__)
 
 _EFFECT_THRESHOLDS = (0.30, 0.05)  # strong / moderate boundary
 
-
 def _bucket_reward(reward: float) -> Optional[str]:
     """Return reward-magnitude bucket label, or None if below noise floor."""
     a = abs(reward)
@@ -123,11 +122,15 @@ def _extract_reasoning(transition: "CGNTransition", reward: float) -> Optional[s
 
 
 def _extract_self_model(transition: "CGNTransition", reward: float) -> Optional[str]:
+    # RFP_cgn_causal_effect_deltas D2 (Maker-greenlit): self_model's action is
+    # predict_transition; the TRUE causal effect is prediction-accuracy, not
+    # introspection-depth. The emit (self_reflection_worker.py) already carries the
+    # `confirmed` verdict in outcome_context → read it directly (mirrors meta's
+    # chain_success), avoiding any MSL i_depth wiring / prev-snapshot.
     md = transition.metadata or {}
-    id_ = md.get("introspection_depth_delta")
-    if isinstance(id_, (int, float)) and abs(id_) >= 1:
-        sign = "deeper" if id_ > 0 else "shallower"
-        return f"introspection_{sign}"
+    cf = md.get("confirmed")
+    if isinstance(cf, bool):
+        return "prediction_confirmed" if cf else "prediction_falsified"
     return _bucket_reward(reward)
 
 
@@ -185,6 +188,7 @@ class CausalCandidate:
     reward_sum: float = 0.0
     first_seen_idx: int = 0
     last_seen_idx: int = 0
+    last_obs_tick: int = 0  # decay-tick count at last observation (staleness gate)
     promoted: bool = False  # set True after maybe_promote returns this candidate
 
     @property
@@ -238,6 +242,7 @@ class CausalGenerator:
         magnitude_threshold: float = 0.05,
         anti_pattern_enabled: bool = True,
         staleness_decay_per_tick: float = 0.999,
+        stale_grace_ticks: int = 30,
     ) -> None:
         self._consumer = consumer
         self._window_size = max(1, int(window_size))
@@ -245,6 +250,9 @@ class CausalGenerator:
         self._magnitude_threshold = float(magnitude_threshold)
         self._anti_pattern_enabled = bool(anti_pattern_enabled)
         self._staleness_decay = float(staleness_decay_per_tick)
+        # Decay-ticks of NO observation a candidate tolerates before it starts
+        # bleeding — the staleness grace window (see decay_stale).
+        self._stale_grace_ticks = max(0, int(stale_grace_ticks))
 
         # Sliding window of recent (action_sig, effect_sig, is_anti) keys.
         # Eviction = decrement candidate count when oldest entry leaves.
@@ -255,6 +263,11 @@ class CausalGenerator:
 
         # Monotonic transition counter for first/last-seen indices.
         self._idx: int = 0
+
+        # Count of decay_stale() ticks so far (wall-clock-paced, ~1/min).
+        # Candidates record this at each observation; decay_stale exempts any
+        # candidate within _stale_grace_ticks of its last observation.
+        self._decay_tick: int = 0
 
         # Stats — surfaced via get_stats(), used by arch_map causal-generator.
         self._stats: Dict[str, int] = {
@@ -309,17 +322,36 @@ class CausalGenerator:
     # ── staleness decay ───────────────────────────────────────────────
 
     def decay_stale(self) -> int:
-        """Apply multiplicative decay to candidate window-counts.
+        """Bleed out candidates that got NO fresh observation since the
+        previous decay tick — "unmoving" patterns, regardless of window
+        position.  Returns the count evicted (window-count fell below 1).
 
-        Used by the cgn_worker tick to slow-bleed candidates that aren't
-        getting fresh observations.  Returns the number of candidates that
-        decayed below 1 and were evicted.
+        🔑 STALENESS GRACE WINDOW — root-caused live via CausalDBG (2026-06-20):
+        the woken consumers were fed but formed 0 causal candidates because
+        decay ran on EVERY candidate every tick, including actively-fed ones,
+        and `int(n * 0.999) == n - 1` for every integer n < 1000 — so the
+        intended 0.1 %/tick slow-bleed was really a hard −1 per tick.  A
+        consumer observed at ~the decay cadence (reasoning_strategy ~1 obs/min,
+        or worse emotional ~0.3 obs/min ⇒ ~3 ticks between observations) had
+        its single recurring key decremented as fast (or faster) than it
+        accumulated → pinned below min_n → 0 candidates.  meta promoted fine
+        only because it is the high-rate consumer that outruns the decay.
+
+        Fix: a candidate is EXEMPT from decay while it has been observed within
+        the last `_stale_grace_ticks` decay ticks (default 30 ≈ 30 min).  Any
+        meaningfully-recurring key (re-seen well inside the grace window) keeps
+        its integer window-count and climbs to min_n; only genuinely-quiet keys
+        (silent past the grace window) bleed and evict.  observed_n stays an
+        exact integer window-count for all live candidates.
         """
+        self._decay_tick += 1
         if self._staleness_decay >= 1.0:
             return 0
         evicted = 0
         for key in list(self._candidates.keys()):
             cand = self._candidates[key]
+            if self._decay_tick - cand.last_obs_tick < self._stale_grace_ticks:
+                continue  # observed within the grace window — exempt
             cand.observed_n = int(cand.observed_n * self._staleness_decay)
             if cand.observed_n < 1:
                 self._candidates.pop(key, None)
@@ -407,6 +439,7 @@ class CausalGenerator:
         cand.observed_n += 1
         cand.reward_sum += reward
         cand.last_seen_idx = self._idx
+        cand.last_obs_tick = self._decay_tick  # refresh staleness grace
 
         # If this candidate had previously been promoted but its count climbed
         # back up to threshold, allow re-promotion (e.g., after staleness
@@ -447,6 +480,7 @@ class CausalGeneratorRegistry:
             magnitude_threshold=float(cfg.get("magnitude_threshold", 0.05)),
             anti_pattern_enabled=bool(cfg.get("anti_pattern_enabled", True)),
             staleness_decay_per_tick=float(cfg.get("staleness_decay_per_tick", 0.999)),
+            stale_grace_ticks=int(cfg.get("stale_grace_ticks", 30)),
         )
         self._generators[consumer] = gen
         return gen
@@ -465,7 +499,8 @@ class CausalGeneratorRegistry:
             gen.observe(transition, reward)
         elif reward < 0:
             gen.observe_negative(transition, reward)
-        return gen.maybe_promote()
+        promoted = gen.maybe_promote()
+        return promoted
 
     def decay_stale_all(self) -> int:
         """Per-tick staleness decay across all known generators."""

@@ -30,8 +30,22 @@ import time
 import numpy as np
 from titan_hcl.utils.silent_swallow import swallow_warn
 from titan_hcl import bus
+from titan_hcl.core.module_error_handler import with_error_envelope
+from titan_hcl.errors import Severity as _phase11_sev
 
 logger = logging.getLogger(__name__)
+
+
+# Phase 11 §11.I.5 (Chunk 11N) — module-level readiness sentinel; gates
+# SHM-slot heartbeat() (legacy bus heartbeat fires unconditionally for
+# the boot window so guardian_HCL's stale-heartbeat detector doesn't
+# kill a slow boot).
+from titan_hcl.modules._heartbeat_grace import (
+    boot_deadline_from_now, shm_heartbeat_allowed,
+)
+
+_WORKER_READY: bool = False
+_BOOT_DEADLINE = None  # boot-grace deadline (monotonic); None=no grace
 
 
 # ── Phase D.1 — META_LANGUAGE reward helpers ───────────────────────────
@@ -143,6 +157,7 @@ def _measure_meta_lang_reward(
     return min(1.0, r)
 
 
+@with_error_envelope(module_name="language", subsystem="entry", severity=_phase11_sev.FATAL)
 def language_worker_main(recv_queue, send_queue, name: str, config: dict) -> None:
     """Main loop for the Language module process.
 
@@ -154,6 +169,10 @@ def language_worker_main(recv_queue, send_queue, name: str, config: dict) -> Non
     """
     from queue import Empty
 
+    global _WORKER_READY, _BOOT_DEADLINE
+    _WORKER_READY = False
+    _BOOT_DEADLINE = boot_deadline_from_now()
+
     # Project root for imports
     project_root = os.path.normpath(os.path.join(os.path.dirname(__file__), "..", ".."))
     if project_root not in sys.path:
@@ -161,6 +180,28 @@ def language_worker_main(recv_queue, send_queue, name: str, config: dict) -> Non
 
     logger.info("[LanguageWorker] Initializing language subsystem...")
     init_start = time.time()
+
+    # ── Phase 11 §11.I.5 (Chunk 11N) — SHM state-slot writer ──
+    # Constructed BEFORE the slow CompositionEngine / LanguageTeacher /
+    # PatternLibrary / vocab init so the slot publishes state="starting"
+    # immediately. The heartbeat thread below keeps last_heartbeat fresh
+    # during the cold-boot window.
+    _state_writer = None
+    try:
+        from titan_hcl.core.module_state import (
+            BootPriority,
+            ModuleStateWriter,
+        )
+        _state_writer = ModuleStateWriter(
+            module_name=name,
+            layer="L2",
+            boot_priority=BootPriority.OPTIONAL_POST_BOOT,
+        )
+        _state_writer.write_state("starting")
+    except Exception as _sw_err:  # noqa: BLE001
+        logger.warning(
+            "[LanguageWorker] Phase 11 ModuleStateWriter init failed: %s",
+            _sw_err)
 
     # ── Load per-Titan configuration ─────────────────────────────────
     from titan_hcl.logic.language_config import load_config
@@ -299,6 +340,19 @@ def language_worker_main(recv_queue, send_queue, name: str, config: dict) -> Non
             _p8_init_err)
         _concept_edge_detector = None
 
+    # ── Phase H (RFP_cgn_enhancements §H) EdgeDetector: social.concept_grounded ──
+    # Fires once per first grounding of an events-teacher-derived social concept
+    # (the `social` consumer). NOT primed at boot (social concepts aren't vocab
+    # rows) — recurrence-gating happens producer-side in events_teacher, so the
+    # first time a recurring concept arrives here it should fire.
+    try:
+        _social_concept_edge_detector = _P7EdgeDet()
+    except Exception as _h_init_err:
+        logger.warning(
+            "[META-CGN] Phase H social.concept_grounded EdgeDetector init failed: %s",
+            _h_init_err)
+        _social_concept_edge_detector = None
+
     # ── Language stats (refreshed every 30s, broadcast for inner-trinity) ──
     language_stats = update_language_stats(db_path, cached_vocab)
 
@@ -411,6 +465,10 @@ def language_worker_main(recv_queue, send_queue, name: str, config: dict) -> Non
                     "(dry-run expected Session 1-2)", req_id[:8], failure)
             else:
                 insight = payload.get("insight") or {}
+                # Resolver insight may be a list/str (e.g. recall_context returns
+                # a list of recalled items); only dicts carry suggested_action.
+                if not isinstance(insight, dict):
+                    insight = {}
                 logger.info(
                     "[LangMeta] response req_id=%s conf=%.2f sugg=%s",
                     req_id[:8], conf,
@@ -526,8 +584,16 @@ def language_worker_main(recv_queue, send_queue, name: str, config: dict) -> Non
                 "GV" if grammar_validator else "-",
                 "ON" if cgn else "OFF")
 
-    # ── Signal ready to Guardian ─────────────────────────────────────
-    _send_msg(send_queue, bus.MODULE_READY, name, "guardian", {})
+    # ── Phase 11 §11.I.2 — slot transition: starting → booted ──
+    # (legacy boot-signal bus emit deleted per locked D2 / no-shim policy)
+    _WORKER_READY = True
+    if _state_writer is not None:
+        try:
+            _state_writer.write_state("booted")
+        except Exception as _swb_err:  # noqa: BLE001
+            logger.warning(
+                "[LanguageWorker] Phase 11 write_state(booted) failed: %s",
+                _swb_err)
 
     # Phase C Session 4 (rFP §4.B.7) — SHM-direct language_state.bin +
     # events_teacher_state.bin publishers. Closes the LANGUAGE_STATS_UPDATE
@@ -569,7 +635,7 @@ def language_worker_main(recv_queue, send_queue, name: str, config: dict) -> Non
 
     def _heartbeat_loop():
         while not _hb_stop.is_set():
-            _send_heartbeat(send_queue, name)
+            _send_heartbeat(send_queue, name, state_writer=_state_writer)
             _hb_stop.wait(30.0)
 
     hb_thread = threading.Thread(target=_heartbeat_loop, daemon=True,
@@ -598,7 +664,7 @@ def language_worker_main(recv_queue, send_queue, name: str, config: dict) -> Non
         # elif chain without matching any explicit msg_type would starve the
         # Empty path AND skip every explicit per-msg heartbeat call. See
         # media_worker.py Option A fix 2026-04-15 + worker audit.
-        _send_heartbeat(send_queue, name)
+        _send_heartbeat(send_queue, name, state_writer=_state_writer)
 
         msg = None
         try:
@@ -1125,6 +1191,25 @@ def language_worker_main(recv_queue, send_queue, name: str, config: dict) -> Non
 
         msg_type = msg.get("type", "")
 
+        # ── Phase 11 §11.I.3 — MODULE_PROBE_REQUEST handler ──
+        if msg_type == bus.MODULE_PROBE_REQUEST and _state_writer is not None:
+            try:
+                from titan_hcl.core.probe_dispatcher import (
+                    handle_module_probe_request,
+                )
+                handle_module_probe_request(
+                    msg,
+                    probe_fn=None,
+                    send_queue=send_queue,
+                    module_name=name,
+                    state_writer=_state_writer,
+                )
+            except Exception as _probe_err:  # noqa: BLE001
+                logger.warning(
+                    "[LanguageWorker] MODULE_PROBE_REQUEST handler failed: %s",
+                    _probe_err)
+            continue
+
         # ── Control messages ─────────────────────────────────────────
         # ── Microkernel v2 Phase B.1 §6 — shadow swap dispatch ────
         if _b1_reporter.handles(msg_type):
@@ -1141,6 +1226,16 @@ def language_worker_main(recv_queue, send_queue, name: str, config: dict) -> Non
         if msg_type == bus.MODULE_SHUTDOWN:
             logger.info("[LanguageWorker] Shutdown requested: %s",
                         msg.get("payload", {}).get("reason", ""))
+            # §P3 polish (rFP_module_hot_reload): flush teacher counters on
+            # shutdown so the sub-composition drift window is zeroed on
+            # hot-reload / kill-respawn. Core state (vocab/associations/journal)
+            # is already DB-direct immediate-commit; this covers the in-memory
+            # teacher_compositions_since / teacher_last_fire_time only.
+            try:
+                _save_teacher_state(teacher_compositions_since,
+                                    teacher_last_fire_time, teacher_queue)
+            except Exception:  # noqa: BLE001
+                pass
             break
 
         # ── QUERY handler (API → language stats) ─────────────────────
@@ -1225,7 +1320,9 @@ def language_worker_main(recv_queue, send_queue, name: str, config: dict) -> Non
                                 _cgn_forward_outcome("language", _cgn_w,
                                                      _cgn_reward,
                                                      {"type": "production",
-                                                      "level": _cgn_level})
+                                                      "level": _cgn_level,
+                                                      # Fix 2 language effect-delta (RFP_cgn_causal_effect_deltas)
+                                                      "conf_delta": _cgn_action.confidence_delta})
                                 _cgn_grounded += 1
                         if _cgn_grounded > 0:
                             logger.info("[CGN] SPEAK grounding: %d words (L%d, %s)",
@@ -1397,6 +1494,51 @@ def language_worker_main(recv_queue, send_queue, name: str, config: dict) -> Non
                                     domain=_p8_word,
                                     reason=f"word '{_p8_word}' crossed grounding threshold (conf={_p8_conf:.3f})",
                                 )
+                                # ── RFP_phase_c_actr_memory_rehoming §4.1/§4.2 Tier 2 ──
+                                # The dropped word_learned EPISODE + active_word
+                                # working-mem attend (spirit_worker L9049/9056). The
+                                # word is known here but episodic_mem + working_mem
+                                # live in cognitive_worker, so emit one targeted
+                                # WORD_LEARNED frame; cognitive_worker does BOTH on
+                                # receipt. Same EdgeDetector gate (one per first
+                                # grounding); coalesced per-word; never breaks the loop.
+                                try:
+                                    from titan_hcl.bus import emit_word_learned
+                                    emit_word_learned(send_queue, "language",
+                                                      _p8_word, float(_p8_conf))
+                                except Exception:
+                                    pass
+                                # ── Phase A (RFP_cgn_enhancements §9.1) ──────────
+                                # Same EdgeDetector gate (one per first-grounding):
+                                # ALSO fire a learning-event chain trigger so the
+                                # meta chain walks THIS concept instead of collapsing
+                                # to FORMULATE.define (§5.3). question_type =
+                                # synthesize_insight (SIGNAL_TO_PRIMITIVE dominant for
+                                # language.concept_grounded → SYNTHESIZE 0.70).
+                                # Wrapped: a meta-request failure must never break the
+                                # producer loop or the META_CGN_SIGNAL above.
+                                try:
+                                    from titan_hcl.logic.meta_service_client import (
+                                        send_meta_request)
+                                    from titan_hcl.logic.meta_consumer_contexts import (
+                                        build_language_meta_context_30d)
+                                    send_meta_request(
+                                        consumer_id="language",
+                                        question_type="synthesize_insight",
+                                        context_vector=build_language_meta_context_30d(),
+                                        time_budget_ms=2000,
+                                        send_queue=send_queue,
+                                        src="language",
+                                        grounding_payload={"concept_id": _p8_word},
+                                        payload_snippet=f"lang.concept_grounded:{_p8_word}",
+                                    )
+                                    logger.info(
+                                        "[Phase A] language.concept_grounded → "
+                                        "META_REASON_REQUEST (concept=%s)", _p8_word)
+                                except Exception as _mrq_err:
+                                    logger.warning(
+                                        "[Phase A] language concept_grounded "
+                                        "meta-request failed: %s", _mrq_err)
                                 if _p8_sent:
                                     _p8_fired += 1
                                     logger.info(
@@ -1501,7 +1643,9 @@ def language_worker_main(recv_queue, send_queue, name: str, config: dict) -> Non
                                     _cgn_forward_outcome("language", _cw,
                                                          _cgn_teach_reward,
                                                          {"type": "comprehension",
-                                                          "mode": _cgn_mode})
+                                                          "mode": _cgn_mode,
+                                                          # Fix 2 language effect-delta
+                                                          "conf_delta": _cgn_a.confidence_delta})
                     except Exception as _cgn_tr_err:
                         logger.debug("[CGN] Teacher grounding error: %s", _cgn_tr_err)
             except Exception as _tr_err:
@@ -1560,6 +1704,8 @@ def language_worker_main(recv_queue, send_queue, name: str, config: dict) -> Non
                                                            "type": "reasoning",
                                                            "chain_length": _ml_chain_len,
                                                            "assoc_type": _ml_assoc_type,
+                                                           # Fix 2 language effect-delta
+                                                           "conf_delta": _ml_action.confidence_delta,
                                                          })
                                     _ml_grounded += 1
 
@@ -1832,6 +1978,47 @@ def language_worker_main(recv_queue, send_queue, name: str, config: dict) -> Non
                         _qr_data.get("insights", [])
                     for _di in insights:
                         _di_source = _di.get("source_consumer", "")
+                        # ── C2 (rFP_haov_efficacy_closure §3E): verified HAOV rules
+                        # from OTHER consumers prioritise vocabulary teaching. C1
+                        # (get_cross_insights) delivers these as source="haov_verified".
+                        # Impasse-type rules carry no teachable concept (effect
+                        # "resolve_*") → skip; concept-grounding verified rules
+                        # contribute their concept token, weighted by confidence.
+                        # Currently inert by data (today's verified rules are all
+                        # impasse-type) but live the moment a concept-grounding rule
+                        # crystallizes — interface-complete per the design.
+                        if _di.get("source") == "haov_verified":
+                            if str(_di.get("effect", "")).startswith("resolve_"):
+                                continue  # impasse rule — nothing to teach (yet)
+                            _hv_rule = str(_di.get("rule", ""))
+                            _hv_tok = (_hv_rule.split("_", 1)[-1]
+                                       if "_" in _hv_rule else _hv_rule)
+                            _hv_tok = _hv_tok.replace("arc_", "").replace(
+                                "pattern_", "")
+                            for _hw in ARC_VOCABULARY_MAP.get(_hv_tok, [_hv_tok]):
+                                if _hw and _hw.lower() not in _vocab_words:
+                                    _dream_priority.append({
+                                        "word": _hw,
+                                        "source": f"haov:{_di_source}",
+                                        "source_reward": float(
+                                            _di.get("confidence", 0.5)),
+                                    })
+                                    # RFP_cgn_loop_closure §7.D (C2, INV-LOOP-6):
+                                    # a verified rule from _di_source just drove a
+                                    # teaching action → tell cgn_worker to credit
+                                    # its used_for_action (the learning→behaviour
+                                    # close; cgn owns the tracker, G21).
+                                    try:
+                                        _send_msg(
+                                            send_queue, bus.CGN_HAOV_RULE_APPLIED,
+                                            name, "cgn",
+                                            {"source_consumer": _di_source,
+                                             "applying_consumer": "language",
+                                             "rule": _hv_rule, "count": 1})
+                                    except Exception:
+                                        pass
+                                    break
+                            continue
                         for _di_concept in _di.get("top_concepts", [])[:3]:
                             _stripped = _di_concept.replace(
                                 "arc_", "").replace("pattern_", "")
@@ -1906,6 +2093,8 @@ def language_worker_main(recv_queue, send_queue, name: str, config: dict) -> Non
                                                    "type": "social",
                                                    "author": _sp_author,
                                                    "contagion": _sp_contagion,
+                                                   # Fix 2 language effect-delta
+                                                   "conf_delta": _sp_action.confidence_delta,
                                                })
                             _sp_grounded += 1
 
@@ -2058,6 +2247,83 @@ def language_worker_main(recv_queue, send_queue, name: str, config: dict) -> Non
                                         _eng_scaled, _eng_user,
                                         _eng_reward.get("post_type", ""))
 
+                    # ── Phase H (RFP_cgn_enhancements §H / Inner Teacher Protocol) ──
+                    # Ground salient RECURRING social concepts (events-teacher,
+                    # producer-side salience-gated) into CGN via the `social`
+                    # consumer — translating narrative event windows into the inner
+                    # Titan's native modality (he is non-linguistic, §11.4). Three
+                    # channels: FELT (felt-weighted encounter), SEMANTIC (co-occurring
+                    # concepts grounded jointly + carried as associations), PROCEDURAL
+                    # (social.concept_grounded META-CGN signal → SIGNAL_TO_PRIMITIVE
+                    # routing). The OUTER narrative path (felt_experiences DB) is
+                    # untouched — H ADDS an inner path (feedback_never_delete_live_logic).
+                    _sp_groundings = _sp_p.get("social_ground_concepts") or []
+                    if cgn_social and _sp_groundings:
+                        for _g in _sp_groundings[:5]:
+                            try:
+                                _gid = str(_g.get("concept_id", "")).strip().lower()
+                                if not _gid:
+                                    continue
+                                _gfelt = _g.get("felt", {}) or {}
+                                _grel = float(_gfelt.get("relevance", 0.5))
+                                _gassoc = [
+                                    str(a).strip().lower()
+                                    for a in (_g.get("associations") or [])
+                                    if str(a).strip()]
+                                # FELT + SEMANTIC — felt-weighted social encounter
+                                # for the concept AND each co-occurring concept, so
+                                # the relational web grounds jointly (meaning, for a
+                                # non-linguistic mind, IS relation).
+                                _gh_ctx = {"epoch": 0, "neuromods": {},
+                                           "concept_confidences": {},
+                                           "encounter_type": "social"}
+                                for _cid in [_gid] + _gassoc:
+                                    _cf = {"concept_id": _cid, "confidence": _grel,
+                                           "encounter_count": int(_g.get("recurrence", 2))}
+                                    _gres = cgn_social.ground(_cf, _gh_ctx)
+                                    if _gres and _gres.transition:
+                                        cgn_social.send_transition(_gres.transition)
+                                # RFP_soar_haov_chunking_loop §7.1 (Phase 1,
+                                # reward foundation): the old 0.02+_grel*0.04
+                                # capped social reward at [0.02,0.06] — mostly
+                                # BELOW the reward>0.05 impasse gate (cgn.py:982)
+                                # → social hovered in false-stuck. _grel is
+                                # already a real felt-relevance in [0,1]; reward
+                                # the social grounding by it directly. INV-SOAR-2.
+                                _g_reward = round(_grel, 4)
+                                _cgn_forward_outcome(
+                                    "social", _gid, _g_reward,
+                                    {"type": "events_concept",
+                                     "associations": _gassoc[:5],
+                                     "contagion": _gfelt.get("contagion_type", "")})
+                                # PROCEDURAL — social.concept_grounded signal, gated
+                                # so it fires once per first grounding (§11.8).
+                                if (_social_concept_edge_detector is not None
+                                        and _social_concept_edge_detector.observe_first_time(_gid)):
+                                    from titan_hcl.bus import emit_meta_cgn_signal
+                                    emit_meta_cgn_signal(
+                                        send_queue, src="language", consumer="social",
+                                        event_type="concept_grounded",
+                                        intensity=min(1.0, max(0.1, _grel)),
+                                        domain=_gid[:40],
+                                        narrative_context={
+                                            "associations": _gassoc[:5],
+                                            "felt_summary": str(
+                                                _gfelt.get("felt_summary", ""))[:120],
+                                            "sentiment": float(_gfelt.get("sentiment", 0.0))},
+                                        reason=f"events-teacher grounded recurring social "
+                                               f"concept '{_gid}' "
+                                               f"(recurrence={_g.get('recurrence')}, "
+                                               f"rel={_grel:.2f})")
+                                    logger.info(
+                                        "[CGN:Social] Phase H — grounded social concept "
+                                        "'%s' (assoc=%s, rel=%.2f) + social.concept_grounded",
+                                        _gid, _gassoc[:3], _grel)
+                            except Exception as _gh_err:
+                                logger.debug(
+                                    "[CGN:Social] Phase H grounding failed for %s: %s",
+                                    _g.get("concept_id"), _gh_err)
+
                 except Exception as _sp_err:
                     logger.warning("[CGN:Social] SOCIAL_PERCEPTION error: %s",
                                    _sp_err)
@@ -2074,6 +2340,18 @@ def language_worker_main(recv_queue, send_queue, name: str, config: dict) -> Non
                     _soc_user = _soc_p.get("user_id", "unknown")
                     _soc_reward = float(_soc_p.get("reward", 0.0))
                     _soc_nm_before = _soc_p.get("neuromod_before", {})
+                    _soc_nm_after = _soc_p.get("neuromod_after", {})
+                    # Fix 2 social effect-delta (RFP_cgn_causal_effect_deltas; D1 pattern):
+                    # signed valence delta = positive-affect composite (DA reward +
+                    # 5HT contentment) after − before. _extract_social reads
+                    # sentiment_delta (abs>=0.05) → reply_warmer/colder. felt_distance
+                    # is magnitude-only, so a signed valence composite is required here.
+                    _soc_sentiment_delta = round(
+                        ((float(_soc_nm_after.get("DA", 0.5))
+                          + float(_soc_nm_after.get("5HT", 0.5)))
+                         - (float(_soc_nm_before.get("DA", 0.5))
+                            + float(_soc_nm_before.get("5HT", 0.5)))) / 2.0,
+                        4) if _soc_nm_after else 0.0
 
                     # Build concept dict for CGNConsumerClient
                     _soc_concept = {
@@ -2106,6 +2384,8 @@ def language_worker_main(recv_queue, send_queue, name: str, config: dict) -> Non
                                            "type": _soc_p.get("encounter_type", "chat"),
                                            "action_selected": _soc_action.action_name,
                                            "quality": _soc_p.get("quality", 0),
+                                           # Fix 2 social effect-delta
+                                           "sentiment_delta": _soc_sentiment_delta,
                                          })
 
                     logger.info("[CGN:Social] %s → %s (reward=%+.4f, fam=%.2f)",
@@ -2790,32 +3070,17 @@ def _handle_teacher_response(
                 neuromod_gate=payload.get("neuromod_gate", ""),
             )
 
-            # 5b. Reasoning → Language reverse feedback
-            # When reasoning-sourced teaching succeeds, send confidence
-            # feedback back to CGN reasoning consumer via CGN_TRANSITION
-            if mode in ("reasoning", "embodied_reasoning") and (
-                    words_acquired > 0 or words_recognized > 1):
-                _rf_reward = 0.1 * words_acquired + 0.02 * words_recognized
-                try:
-                    _send_msg(send_queue, "CGN_TRANSITION", name, "cgn", {
-                        "type": "outcome",
-                        "consumer": "reasoning",
-                        "concept_id": f"lang_grounding_{original[:30]}",
-                        "reward": min(0.5, _rf_reward),
-                        "outcome_context": {
-                            "source": "language_reverse_feedback",
-                            "mode": mode,
-                            "words_acquired": words_acquired,
-                            "words_recognized": words_recognized,
-                            "original_word": original[:50],
-                        },
-                    })
-                    logger.debug("[REVERSE_FEEDBACK] %s: %.2f reward → "
-                                 "reasoning (acq=%d rec=%d)",
-                                 mode, _rf_reward,
-                                 words_acquired, words_recognized)
-                except Exception:
-                    pass
+            # 5b. Reasoning → Language reverse feedback — RETIRED §7.D-A2.
+            # This emitted to the CGN "reasoning" consumer, which is ARC-geometric
+            # (grid ops: rotate/flip/translate/…, reward_source=arc_episode_score)
+            # and read ONLY by the ARC standalone session — NOT the live reasoning
+            # faculty. It was also type="outcome" (the two-phase pattern that never
+            # matched record_outcome → it had been dead, reasoning consumer_freq=0).
+            # Per the repurpose decision, the live reasoning faculty is represented
+            # by `meta` (meta-reasoning chains) + `reasoning_strategy` (now wired
+            # IQL-complete from the chain commits), so this cross-domain, IQL-blind,
+            # never-matching emit is removed rather than re-homed into
+            # reasoning_strategy (which would pollute its 30D chain-state space).
 
             logger.info("[TEACHER] Session complete: mode=%s", mode)
 
@@ -3232,8 +3497,13 @@ def _send_response(send_queue, src: str, dst: str,
 _last_hb_ts: float = 0.0
 
 
-def _send_heartbeat(send_queue, name: str) -> None:
-    """Send heartbeat to Guardian with RSS info (throttled to ≤1 per 3s)."""
+def _send_heartbeat(send_queue, name: str,
+                    state_writer: object | None = None) -> None:
+    """Send heartbeat to Guardian with RSS info (throttled to ≤1 per 3s).
+
+    Phase 11 §11.I.5: also publishes state_writer.heartbeat() on the SHM
+    slot once _WORKER_READY is True. SHM writes are best-effort.
+    """
     global _last_hb_ts
     now = time.time()
     if now - _last_hb_ts < 3.0:
@@ -3246,3 +3516,8 @@ def _send_heartbeat(send_queue, name: str) -> None:
         rss_mb = 0
     _send_msg(send_queue, bus.MODULE_HEARTBEAT, name, "guardian",
               {"rss_mb": round(rss_mb, 1)})
+    if state_writer is not None and shm_heartbeat_allowed(_WORKER_READY, _BOOT_DEADLINE):
+        try:
+            state_writer.heartbeat()
+        except Exception:  # noqa: BLE001 — never crash the heartbeat
+            pass

@@ -370,6 +370,9 @@ class CodingExplorer:
         self._total_successes = 0
         self._concept_attempts: Dict[str, int] = {}
         self._concept_successes: Dict[str, int] = {}
+        # Fix 2 coding effect-delta: per-concept prior sandbox runtime (ms) for the
+        # sandbox_runtime_delta_ms causal effect (RFP_cgn_causal_effect_deltas).
+        self._concept_prior_runtime_ms: Dict[str, float] = {}
         # Layer B state — wallclock anchors for time-based fallback
         self._boot_ts: float = time.time()
         self._last_exercise_ts: float = 0.0  # 0 = never; boot_ts is fallback anchor
@@ -553,7 +556,7 @@ class CodingExplorer:
                               else "emergent")
             self._trigger_source_counts[_source_bucket] = (
                 self._trigger_source_counts.get(_source_bucket, 0) + 1)
-            self._record_result(result)
+            self._record_result(result, neuromods)
             return result
 
         t0 = time.time()
@@ -582,7 +585,7 @@ class CodingExplorer:
         )
 
         # ── 5. Record to CGN + DB ──────────────────────────────────
-        self._record_result(result)
+        self._record_result(result, neuromods)
 
         # ── 6. Cross-pollinate with ARC ────────────────────────────
         if self._arc_cross and reward > 0 and self._send_queue:
@@ -787,8 +790,13 @@ class CodingExplorer:
 
     # ── Recording & Persistence ──────────────────────────────────────
 
-    def _record_result(self, result: CodingExerciseResult):
-        """Persist exercise result to DB and send CGN transition."""
+    def _record_result(self, result: CodingExerciseResult,
+                       neuromods: dict = None):
+        """Persist exercise result to DB and send CGN transition.
+
+        §7.D-A2: neuromods is threaded in so the CGN_TRANSITION can carry a real
+        IQL state (the pre-action neuromodulatory + task context).
+        """
         # Layer B — anchor time-fallback clock on every recorded exercise
         # (includes planning-only branch, which also constitutes coding activity)
         self._last_exercise_ts = time.time()
@@ -814,18 +822,43 @@ class CodingExplorer:
             swallow_warn('[CodingExplorer] DB insert failed', e,
                          key="logic.coding_explorer.db_insert_failed", throttle=100)
 
-        # CGN transition (outcome)
+        # CGN transition — §7.D-A2: IQL-complete single-shot. Was type="outcome"
+        # (the Gap-2 two-phase pattern that NEVER matched record_outcome → coding
+        # formed=0 fleet-wide); now "experience" → record_experience self-matches.
+        # CGN is fully IQL → carry an informative `state` (30D: neuromods + concept
+        # hash + task difficulty — the pre-action context) + `action` (the chosen
+        # exercise action, action_dims=6) so ConsumerQNet/V actually train.
         if self._send_queue:
             try:
+                _state = np.zeros(30, dtype=np.float32)
+                _nm = neuromods or {}
+                for _i, _k in enumerate(
+                        ("DA", "5-HT", "NE", "ACh", "Endorphin", "GABA")):
+                    _state[_i] = float(
+                        _nm.get(_k, _nm.get(_k.replace("-", ""), 0.5)))
+                _state[6] = (hash(result.concept) % 1000) / 1000.0
+                _state[7] = float(result.difficulty)
+                # Fix 2 coding effect-delta (RFP_cgn_causal_effect_deltas): real runtime
+                # delta vs THIS concept's prior run (negative ms = faster = good).
+                # _extract_coding reads sandbox_runtime_delta_ms (abs>=10) →
+                # runtime_faster/slower. First run of a concept → no delta (0.0).
+                _prior_rt = self._concept_prior_runtime_ms.get(result.concept)
+                _rt_delta = (float(result.execution_time_ms) - _prior_rt
+                             if _prior_rt is not None else 0.0)
+                self._concept_prior_runtime_ms[result.concept] = float(
+                    result.execution_time_ms)
                 self._send_queue.put_nowait({
                     "type": "CGN_TRANSITION",
                     "src": "spirit",
                     "dst": "cgn",
                     "ts": time.time(),
                     "payload": {
-                        "type": "outcome",
+                        "type": "experience",
                         "consumer": "coding",
                         "concept_id": result.concept,
+                        "state": _state.tolist(),
+                        "action": int(result.action_index),
+                        "action_params": [0.0, 0.0, 0.0, 0.0],
                         "reward": result.reward,
                         "outcome_context": {
                             "action": result.action,
@@ -834,6 +867,8 @@ class CodingExplorer:
                             "tests_total": result.tests_total,
                             "difficulty": result.difficulty,
                             "execution_time_ms": result.execution_time_ms,
+                            # Fix 2 coding effect-delta
+                            "sandbox_runtime_delta_ms": _rt_delta,
                         },
                     },
                 })
@@ -902,6 +937,38 @@ class CodingExplorer:
                             "[META-CGN] Producer #5 coding.problem_solved DROPPED by bus "
                             "— concept=%s tests=%d/%d (rate-gate or queue-full)",
                             result.concept, result.tests_passed, result.tests_total)
+                    # ── Phase A (RFP_cgn_enhancements §9.1) ──────────────────
+                    # coding.problem_solved is a learning event: fire a
+                    # learning-event chain trigger so the meta chain walks THIS
+                    # concept (§5.3 FORMULATE-collapse fix) instead of collapsing
+                    # to FORMULATE.define. question_type synthesize_insight →
+                    # SYNTHESIZE 0.70 (SIGNAL_TO_PRIMITIVE dominant). Rides the
+                    # meta-service rate-limiter; never breaks the producer loop.
+                    try:
+                        from titan_hcl.logic.meta_service_client import (
+                            send_meta_request as _cd_mrq)
+                        from titan_hcl.logic.meta_consumer_contexts import (
+                            build_coding_meta_context_30d as _cd_mrq_ctx)
+                        _cd_mrq(
+                            consumer_id="coding",
+                            question_type="synthesize_insight",
+                            context_vector=_cd_mrq_ctx(),
+                            time_budget_ms=2000,
+                            send_queue=self._send_queue,
+                            src="coding",
+                            grounding_payload={
+                                "concept_id": str(result.concept)[:128]},
+                            payload_snippet=(
+                                f"coding.problem_solved:{str(result.concept)[:40]}"),
+                        )
+                        logger.info(
+                            "[Phase A] coding.problem_solved → "
+                            "META_REASON_REQUEST (concept=%s)",
+                            str(result.concept)[:40])
+                    except Exception as _cd_mrq_err:
+                        logger.warning(
+                            "[Phase A] coding problem_solved meta-request "
+                            "failed: %s", _cd_mrq_err)
                 # Producer #6 — test_failed: any test failed
                 if result.tests_passed < result.tests_total:
                     _p6_failed = result.tests_total - result.tests_passed
@@ -927,6 +994,35 @@ class CodingExplorer:
                             "[META-CGN] Producer #6 coding.test_failed DROPPED by bus "
                             "— concept=%s tests_failed=%d/%d (rate-gate or queue-full)",
                             result.concept, _p6_failed, result.tests_total)
+                    # ── Phase A (RFP_cgn_enhancements §9.1) ──────────────────
+                    # coding.test_failed is a learning event: break_impasse →
+                    # BREAK 0.55 (SIGNAL_TO_PRIMITIVE dominant). Walk THIS concept
+                    # downstream (§5.3 fix). Rides the meta-service rate-limiter.
+                    try:
+                        from titan_hcl.logic.meta_service_client import (
+                            send_meta_request as _cd_mrq6)
+                        from titan_hcl.logic.meta_consumer_contexts import (
+                            build_coding_meta_context_30d as _cd_mrq6_ctx)
+                        _cd_mrq6(
+                            consumer_id="coding",
+                            question_type="break_impasse",
+                            context_vector=_cd_mrq6_ctx(),
+                            time_budget_ms=2000,
+                            send_queue=self._send_queue,
+                            src="coding",
+                            grounding_payload={
+                                "concept_id": str(result.concept)[:128]},
+                            payload_snippet=(
+                                f"coding.test_failed:{str(result.concept)[:40]}"),
+                        )
+                        logger.info(
+                            "[Phase A] coding.test_failed → "
+                            "META_REASON_REQUEST (concept=%s)",
+                            str(result.concept)[:40])
+                    except Exception as _cd_mrq6_err:
+                        logger.warning(
+                            "[Phase A] coding test_failed meta-request "
+                            "failed: %s", _cd_mrq6_err)
             except Exception as _cp_emit_err:
                 logger.warning(
                     "[META-CGN] Producer #5/#6 coding emit FAILED — concept=%s "

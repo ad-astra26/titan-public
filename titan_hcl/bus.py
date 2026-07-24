@@ -58,9 +58,12 @@ logger = logging.getLogger(__name__)
 _KERNEL_INTERNAL_NAMES: frozenset[str] = frozenset({
     # Guardian self
     "guardian",
-    # Kernel control loops (titan_hcl/core/kernel.py:267-279,690 +
-    # legacy_core.py:55,59,67 — same logical bus names in both code paths)
-    "core", "meditation", "sovereignty", "kernel",
+    # Kernel control loops (titan_hcl/core/kernel.py:267-279,690).
+    # Phase 10K (rFP §3G): "meditation" + "sovereignty" removed — they became
+    # separate worker subprocesses (D-SPEC-57/60/64) with their own
+    # BusSocketClient; no kernel-side subscriber uses those names anymore
+    # (plugin.py:1441 confirms the sovereignty alias is retired).
+    "core", "kernel",
     # Plugin control loops (titan_hcl/core/plugin.py:1470,2099,2640 +
     # legacy_core.py:1193,1386,1848). NOTE: "agency" (NOT "agency_queue" —
     # the Python attr is `_agency_queue` but the bus name is "agency").
@@ -143,8 +146,7 @@ def get_bus_ipc_pool() -> concurrent.futures.ThreadPoolExecutor:
             return _bus_ipc_pool
         size = _BUS_IPC_DEFAULT_WORKERS
         try:
-            from titan_hcl.config_loader import load_titan_config
-            cfg = load_titan_config() or {}
+            cfg = load_titan_params() or {}
             size = int(cfg.get("runtime", {}).get("pools", {}).get(
                 "bus_ipc_workers", _BUS_IPC_DEFAULT_WORKERS))
         except Exception:
@@ -206,6 +208,34 @@ MODULE_HEARTBEAT = "MODULE_HEARTBEAT"
 MODULE_SHUTDOWN = "MODULE_SHUTDOWN"
 MODULE_CRASHED = "MODULE_CRASHED"
 
+# Phase 11 (SPEC §11.I / D-SPEC-141 / v1.65.0):
+# MODULE_ERROR is the SINGLE structured-error topic — every worker / helper /
+# provider that raises publishes a ModuleError envelope here (P1, dst="all",
+# non-blocking per §8.0.ter). Subscribers: guardian_hcl (restart decisions),
+# warning_monitor (trend detection), observatory_worker (errors_state.bin SHM).
+# Wire payload = ModuleError.as_wire_dict() (see titan_hcl/errors.py).
+MODULE_ERROR = "MODULE_ERROR"
+# Backpressure notification — broker rate-limits per-module ModuleError emissions
+# to 10/s when sustained rate exceeds 100/s (per RFP §3H.3); this event signals
+# the flood-state to observers so they can render degraded-mode UX.
+MODULE_ERROR_FLOOD = "MODULE_ERROR_FLOOD"
+# RFP_supervision_lifecycle §7.F (taxonomy-driven DISABLE gate) — CRITICAL line
+# emitted by the guardian when a module is disabled because it crossed the
+# FATAL-ModuleError threshold (or hit an unrecoverable error_code). Payload:
+# {module, error_code, severity, count, reason}. Rendered to the kernel journal
+# as MODULE_CRITICAL_DOWN{...} so an operator greps ONE tag to see what died and
+# why (vs. scanning 1000 lines). Distinct from MODULE_CRASHED (lifecycle event):
+# this is the human-facing "this module is DOWN and will not auto-recover" signal.
+MODULE_CRITICAL_DOWN = "MODULE_CRITICAL_DOWN"
+# Probe contract per §11.I.2/§11.I.3 — bus-RPC, not state propagation.
+# titan_hcl polls per-module SHM slots at 1Hz; on state=BOOTED it dispatches
+# MODULE_PROBE_REQUEST(name, probe_id) to the worker (P0, dst=worker). Worker
+# runs its probe_fn, writes state=RUNNING/UNHEALTHY + last_probe_result to its
+# SHM slot, AND replies MODULE_PROBE_RESPONSE(probe_id, result: ProbeResult)
+# correlation_id-routed back to titan_hcl. Both signals must agree (SHM + RPC).
+MODULE_PROBE_REQUEST = "MODULE_PROBE_REQUEST"
+MODULE_PROBE_RESPONSE = "MODULE_PROBE_RESPONSE"
+
 # Synthesis Engine Phase 1 (D-SPEC-123 / SPEC v1.56.0 §25):
 # MEMORY_RETRIEVAL_USED is the use-gated activation event (INV-Syn-5): emitted
 # by retrieval consumers (Phase 1.5+ producers: agno post-hook, RECALL ops)
@@ -217,6 +247,210 @@ MODULE_CRASHED = "MODULE_CRASHED"
 # after each 60s recompute pass with {"items_recomputed": N, "duration_ms": M}.
 MEMORY_RETRIEVAL_USED = "MEMORY_RETRIEVAL_USED"
 SYNTHESIS_RECOMPUTE_DONE = "SYNTHESIS_RECOMPUTE_DONE"
+# Operator-closure (SPEC §25.9) — ONE per-turn knowledge-moment signal emitted
+# post-LLM by agno (the CitedUseDetector boundary), carrying {needed, satisfied,
+# ts}. synthesis_worker's SovereigntyRatioMeter records the per-TURN denominator
+# from this (replacing the per-ITEM MEMORY_RETRIEVAL_USED inflation). MEMORY_
+# RETRIEVAL_USED stays the per-ITEM reinforcement signal (record_access).
+KNOWLEDGE_MOMENT = "KNOWLEDGE_MOMENT"
+# Operator-closure C2 (W7) — a chat-time self-oracle tool (coding_sandbox in
+# agno) ships its PRE-COMPUTED companion verdict to synthesis_worker's
+# OracleRouter for the dream-boundary OracleVerdictBatch flush (no re-exec).
+# Payload: {parent_tool_call_tx, oracle_id, verdict, evidence_ref, latency_ms, ts}.
+TOOL_CALL_VERDICT_RECORD = "TOOL_CALL_VERDICT_RECORD"
+# Operator-closure telemetry (2026-06-01) — the §3 operator RECALL runs in
+# agno_worker (chat) + cognitive_worker (per-epoch), each with its OWN
+# RuleEvaluator + EngineRecall instance, so the §18 chi/retrieval metrics
+# (read off synthesis_worker's idle local evaluator + an un-fed latency ring)
+# were structurally blind to the work actually happening. The recall paths now
+# emit this fire-and-forget P3 sample after each recall; synthesis_worker
+# aggregates it into the retrieval latency ring + cross-process chi totals so
+# /v6/synthesis/metrics reflects the real loop. Metrics-only (INV-Syn-25:
+# derived, non-authoritative). Payload: {latency_ms, chi_spent, evaluations,
+# hits, fork, source, ts}.
+RETRIEVAL_SAMPLE = "RETRIEVAL_SAMPLE"
+# ── pattern_logic cross-substrate feed (RFP_pattern_logic §7.1, 2026-06-24) ──
+# A normalized VERIFIED-TRANSITION ("in CONTEXT, OPERATION led to OUTCOME, verified
+# true/false") for the pattern_logic_worker (a SEPARATE process) to observe the OUTER
+# substrate. Emitted ADDITIVELY + try-wrapped by synthesis_worker right where it already
+# handles a tool-call / skill-score verdict (cannot affect that handler's own logic).
+# 🔒 TARGETED dst="pattern_logic" (NOT dst="all") — a targeted msg bypasses the broadcast
+# path entirely (delivered only to pattern_logic's queue), so it never floods other
+# workers (avoids the dst="all" broadcast-flood pattern; the per-worker broadcast_topics
+# filter migration is still incomplete — BUG-BUS-PER-WORKER-BROADCAST-FILTER-...). Drops
+# harmlessly if pattern_logic is down (flag off). Payload: {context, frame, oracle_id,
+# tool_id, verdict: bool, substrate: "outer", source}.
+VERIFIED_TRANSITION = "VERIFIED_TRANSITION"
+# pattern_logic_worker → synthesis_worker (OFFER-outer). A promoted cross-substrate
+# MODEL, persisted as a Reasoning(kind='macro_strategy') composite via the single
+# SynthesisWriter (mirrors SELF_LEARN_MACRO_READY; INV-Syn-19) so EngineRecall + the
+# OML `composite_match` φ(s) features surface it. source="pattern_logic" tags
+# provenance. Payload: {reasoning_id, goal_class, action, signature (float list),
+#                       c, use_count, ts}.
+PATTERN_MODEL_READY = "PATTERN_MODEL_READY"
+# pattern_logic_worker → cgn_worker (OFFER-inner, the rule-keyed corroboration). A
+# promoted cross-substrate MODEL corroborates the inner HAOV hypotheses it was built
+# from: cgn routes this to `cgn.get_haov(consumer).corroborate(rule, strength)` →
+# boosts each hypothesis's `confidence` via the existing merge path. Touches HAOV
+# confidence ONLY — never reward_ema/Q-net/cgn_beta_state (emot-coupling safe;
+# RFP_pattern_logic §VC-2). TARGETED dst="cgn" (the cgn_worker's registered name).
+# Payload: {consumer: str, rules: [str], strength: float in [0,1]}.
+CGN_MODEL_CORROBORATION = "CGN_MODEL_CORROBORATION"
+
+# ── Outer Meta-Reasoning Self-Learning (RFP_synthesis_self_learning_meta_
+# reasoning Phase 1 / §7.A) — the verifiable-lane closed loop. The reward is
+# ASYNC (the oracle verdict arrives at the dream-flush, NOT at turn time), so
+# the decision and the reward are two events joined on `parent_tool_call_tx`
+# by the self_learning_worker (INV-OML-7; the join is the load-bearing detail).
+#
+# agno DECIDE path → self_learning_worker. Emitted AFTER the backstop runs (so
+# parent_tool_call_tx is known). Payload: {parent_tool_call_tx, features (the
+# OuterFeatures float list), action (int index), goal_class, turn_id, ts}.
+SELF_LEARN_DECISION = "SELF_LEARN_DECISION"
+# synthesis_worker (OracleRouter score-event flush) → self_learning_worker. The
+# joined reward for a stashed decision. Payload: {parent_tool_call_tx, reward
+# (+1 verified-true / −1 false), oracle_id, goal_class, ts}.
+SELF_LEARN_REWARD = "SELF_LEARN_REWARD"
+# synthesis_worker (turn-judge, RFP_load_adaptive_inference_routing §7.B.2) →
+# agno_worker. Attributes the turn-judge quality reward to the CONCRETE model the
+# adaptive router served that turn, so the router learns a per-model quality EMA
+# (displaces the static prior). Targeted (dst="agno_worker") subprocess→subprocess,
+# mirrors SELF_LEARN_REWARD — needs NO TITAN_HCL_BROADCAST_TOPICS opt-in. Payload:
+# {served_model (str), reward (float, judge [-1,+1]), ts}.
+MODEL_QUALITY_FEEDBACK = "MODEL_QUALITY_FEEDBACK"
+# self_learning_worker → synthesis_worker. A distilled winning macro-strategy to
+# persist under the `Self` spine node (Reasoning node + SELF_HAS_REASONING edge)
+# via the single SynthesisWriter (INV-Syn-19/28 / INV-OML-8). Payload:
+# {signature (float list), goal_class, b_i, c, time_cost, use_count, verified
+# (bool → timechain anchor), label, ts}.
+SELF_LEARN_MACRO_READY = "SELF_LEARN_MACRO_READY"
+# self_learning_worker (idle EXPLORE loop, metabolically gated) → the background
+# idle chat loop. Ask the real pipeline to pose an uncertain verifiable problem
+# so its reward flows back through the normal join (exploration never on a live
+# user turn — INV-OML-9). Payload: {goal_class, prompt_hint, ts}.
+SELF_LEARN_EXPLORE_REQUEST = "SELF_LEARN_EXPLORE_REQUEST"
+# ── Unified failure-replay loop (EEL B2 / mastery P9; RFP_emergent_mastery §7.P9) ──
+# agency_worker (P8.2 solve-until-correct EXHAUSTED) → synthesis_worker. A problem
+# the corrector couldn't solve, queued into the synthesis-owned `failed_attempts`
+# store (synthesis sole writer, INV-Syn-19/INV-OML-8) for an idle revisit. Payload:
+# {problem, goal_class, action, helper, features (list), attempt_history, why_failed,
+#  known_target?}.
+FAILED_ATTEMPT_ENQUEUE = "FAILED_ATTEMPT_ENQUEUE"
+# agency_worker (a `_revisit` intent ran through the corrector) → synthesis_worker.
+# The revisit outcome. On solved=True synthesis anchors a POSITIVE corrected skill
+# cell (Sink 1, EEL-G3) + marks the store row resolved; else it bumps/abandons.
+# (Sink 2 — the boosted IQL reward — rode the existing SELF_LEARN_REWARD emit.)
+# Payload: {problem_id, solved, oracle_id, goal_class, task_shape, evidence}.
+FAILED_ATTEMPT_REVISIT_RESULT = "FAILED_ATTEMPT_REVISIT_RESULT"
+# agency_worker (a FRESH, non-revisit autonomous routing-helper outcome was P8-judged)
+# → synthesis_worker. P1 (BUG-AUTONOMOUS-SUCCESS-NO-SKILL-CELL, 2026-06-20): a fresh
+# autonomous (no-chat) outcome must ALSO feed procedural skill formation, not only the
+# routing IQL (SELF_LEARN_REWARD) — otherwise skill cells accrue ONLY from chat tool-use.
+# Synthesis (sole writer, INV-Syn-19) enqueues a skill_score_event mirroring the revisit
+# Sink-1 anchor. Payload: {oracle_id, goal_class, task_shape, success}.
+AUTONOMOUS_SKILL_SCORE = "AUTONOMOUS_SKILL_SCORE"
+# ── Phase D / §7.D-knowledge (DK.1) — the sovereign LLM-Wiki research→declarative-
+# concept COMPOUNDING loop, continuous-at-confirm (INV-OML-12). Two hops, each
+# worker does what it owns:
+# RESEARCH_CONFIRMED: agno PreHook (EEL-A `detect_confirmation=="confirm"` branch)
+#   → memory_worker (promotion/DB owner). The user just confirmed a researched
+#   answer; promote+anchor THAT single `acquired:research` mempool node NOW (reuse
+#   `migrate_to_persistent` + `_anchor_promoted_node` → local-timechain tx_hash +
+#   sidecar) instead of waiting for the 6h meditation epoch. Payload:
+#   {node_id, user_prompt, agent_response, acquired_source, user_id, felt, ts}.
+RESEARCH_CONFIRMED = "RESEARCH_CONFIRMED"
+# RESEARCH_CONCEPT_SEED: memory_worker (after the per-node anchor) → synthesis_worker
+#   (sole spine writer, INV-Syn-7). Seed/refine the declarative `Engram` concept for
+#   the now-anchored finding via the single SynthesisWriter path (LLM-librarian names
+#   it over the VERIFIED content — never authors the fact; GD10). Payload:
+#   {tx_hash (the finding's anchor — deref target, INV-OML-10), content, domain_hint,
+#   felt_coverage, ts}.
+RESEARCH_CONCEPT_SEED = "RESEARCH_CONCEPT_SEED"
+# RESEARCH_CURIOSITY_GROUNDED (RFP_titan_research_agent §1.4 / §7.P3 step 3a→3b):
+#   agency_worker → memory_worker. The autonomous (no-chat) analog of RESEARCH_CONFIRMED:
+#   a `research` posture that TARGETED a knowledge-graph gap Z produced substantive
+#   evidence → tell memory_worker to anchor it (durable → tx_hash + sidecar, from the
+#   dict alone — no node store) and re-emit RESEARCH_CONCEPT_SEED carrying the
+#   `_research_target` so synthesis seeds/refines Z (not a sibling) + credits the skill.
+#   TARGETED dst="memory" (memory is reply_only=True — broadcast would be skipped).
+#   Payload: {query, content, _research_target:{concept_id,version,baseline_groundedness,
+#   domain_hint,name}, ts}.
+RESEARCH_CURIOSITY_GROUNDED = "RESEARCH_CURIOSITY_GROUNDED"
+# INTROSPECT_REQUEST (RFP_text_extraction_introspection §7.B — the autonomous trigger):
+#   self_learning_worker (Inner Turn) → agency_worker. The §5 SHARED emergent trigger:
+#   when the Inner Turn's `IntrospectiveDrive.should_fire(...)` fires (great-pulse-gated,
+#   at rest), the SAME gate also asks the agency to grep his OWN telemetry → ground a
+#   SELF:<aspect> concept (research pointed inward). The agency runs IntrospectHelper
+#   (damper-bounded — INV-TX-6) and, on a substantive+novel read, emits
+#   RESEARCH_CURIOSITY_GROUNDED → memory (the helper-agnostic 3b→3c grounding path).
+#   TARGETED dst="agency" (reply_only=True — broadcast would be skipped). The Inner Turn
+#   PREDICTS (felt); introspection VERIFIES+GROUNDS (factual): the two halves of the
+#   self-model. Payload: {aspect?, src_gp, ts}.  Aspect omitted ⇒ agency rotates aspects.
+INTROSPECT_REQUEST = "INTROSPECT_REQUEST"
+# ── Phase B (§7.B, C1′) — the NON-verifiable lane. agno PostHook → synthesis_worker
+# AFTER the response is generated (a direct/research/IDK turn has no oracle). The
+# synthesis single-writer graphs a `Reasoning(kind='turn')` record under SELF →
+# LEARNING → REASONING with reward=NULL (pending); the turn-judge (B.2) / a user-
+# Maker rating (B.3) scores it later, keyed by the same reasoning_id. Payload:
+# {reasoning_id, prompt, response, action (int index), goal_class, features (float
+# list), lane, user_id, ts}.
+TURN_REASONING_RECORD = "TURN_REASONING_RECORD"
+# §7.B (B.3) — the feedback endpoint → synthesis_worker, MAKER ONLY. A Maker rating
+# of a non-verifiable turn is graphed as a `MakerAssessment` node under `Self`
+# (SELF_HAS_MAKER_ASSESSMENT) — the searchable Maker↔Titan bond (ordinary-user
+# feedback is reward-only, NOT graphed). The reward itself rides SELF_LEARN_REWARD
+# (source: maker|user). Payload: {reasoning_id, score, scale, reward, turn_summary, ts}.
+MAKER_ASSESSMENT_RECORD = "MAKER_ASSESSMENT_RECORD"
+
+# RFP_missions_and_the_maker_model §7.1 — a fact ABOUT the Maker (what Titan has
+# learned about the human he is bonded to) → synthesis_worker, persisted as a
+# `MakerFact` under the `Maker` hub (Self -[SELF_HAS_MAKER]-> Maker -[MAKER_HAS_FACT]->
+# MakerFact). Distinct from MAKER_ASSESSMENT_RECORD (that's the Maker rating Titan; this
+# is Titan modelling the Maker). Sovereign knowledge (INV-MIS-SOVEREIGN-KNOWLEDGE) +
+# epistemic-honest (provenance + confidence<1.0). Produced by the gated post-Maker-turn
+# extractor. Payload: {category, value, provenance, confidence, source_turn, ts}.
+MAKER_FACT_RECORD = "MAKER_FACT_RECORD"
+
+# RFP_affective_grounding_loop §7.D (D.2) — a CRYPTOGRAPHICALLY-VERIFIED Maker
+# interaction occurred on one of the four bond channels (web `/chat` D.0 nonce
+# marker · paired app · TCC/Maker-Console `verify_maker_auth` Ed25519 · the
+# on-chain feePayer is fired inline in synthesis). Any api-edge channel publishes
+# this fire-and-forget to synthesis_worker, which drains it into the ONE Phase-C
+# `maker_bond` affective signal → DA nudge (the proven path). Honest by
+# construction: only the maker_presence resolver's `verified=True` paths emit
+# (INV-AFF-HONEST — an unverified claim never fires; X is NOT a tap). The bond's
+# existential delta = recency of verified Maker contact (D.3 — absent-then-present
+# moves more), computed by the single consumer. Payload: {channel, ts}.
+MAKER_PRESENCE_VERIFIED = "MAKER_PRESENCE_VERIFIED"
+
+# RFP_verifiable_autobiographical_presence_memory §7.A (CAPTURE) — a non-Maker
+# person completed a chat turn (the generic, asserted-identity presence atom; the
+# Maker has his OWN cryptographically-verified path via MAKER_PRESENCE_VERIFIED, so
+# the agno PostHook SKIPS the Maker to avoid a double row). Consumed by
+# synthesis_worker (sole presence writer, INV-Syn-3) → PresenceCapture.record() →
+# episodic TX + person_interactions row. Payload: {person_id, channel, ts,
+# evidence_strength}; evidence_strength ∈ {crypto_verified_device, asserted_identity}
+# (crypto_verified_maker only ever arrives on the verified path, never here).
+PERSON_TURN_PRESENCE = "PERSON_TURN_PRESENCE"
+
+# RFP_verifiable_autobiographical_presence_memory §7.F (F.1) — enrich the social-graph
+# Person node with the presence gradient. TARGETED dst="memory" (the memory_worker is
+# the sole writer of knowledge_graph.kuzu; synthesis cannot touch it — cross-process
+# Kuzu lock). Published by the agno PostHook on a completed non-Maker turn (mirrors the
+# RESEARCH_CONFIRMED→memory pattern; reaches memory despite reply_only because it is
+# targeted). Payload: {person_id, evidence_strength, channel, did_hash, ip_hash, ts}.
+# memory reads age_epochs itself; chain_status is UNSEALED at capture.
+PRESENCE_GRAPH_ENRICH = "PRESENCE_GRAPH_ENRICH"
+
+# RFP_verifiable_autobiographical_presence_memory §7.C (SEAL) — a circadian cycle
+# just CLOSED at the trough meditation. Published by soul_diary_worker when its
+# CircadianCycleCounter.latch_if_trough() fires (soul_diary owns the latch; the
+# diary itself moved onto Titan-time cycles — INV-SD-5 UTC→cycle, full swap
+# 2026-06-18). Consumed by synthesis_worker → final-fold the closed cycle +
+# Merkle-root its interaction set + emit a `presence_seal` fork-main TX. Payload:
+# {cycle_id (the CLOSED id), start_epoch, end_epoch (Titan-time age_epoch range),
+# start_ts, ts_utc (wall-clock VIEW metadata)}.
+CYCLE_CLOSED = "CYCLE_CLOSED"
 
 # Phase 2 standing-contract event (PLAN_synthesis_engine_Phase2.md 2B,
 # D-P2-4): emitted by the post-seal contract hook in
@@ -235,6 +469,66 @@ SYNTHESIS_RECOMPUTE_DONE = "SYNTHESIS_RECOMPUTE_DONE"
 # (single SELECT) per arch §12.2.
 MAINTAIN_BUNDLE = "MAINTAIN_BUNDLE"
 
+# Phase 5 §P5.A-G — hypothesis-fork lifecycle command-and-control surface.
+# Published by api process (POST /v6/synthesis/forks/*) on Maker-authenticated
+# requests; consumed by synthesis_worker (sole writer per INV-Syn-8).
+# Eventual-consistent: after the command lands, synthesis_worker exports a
+# fresh forks_snapshot.json before returning to the recv loop so the next
+# api GET reflects the new state (no 60s wait).
+#
+# Payload shape (op-discriminated):
+#   {op: "create",  intent: str, root_anchor?: str, parent_concept_id?: str,
+#                   request_id: str}
+#   {op: "record_exploration_tx", fork_id: str, tx_hash: str,
+#                   request_id: str}
+#   {op: "graduate_manual", fork_id: str, concept_name?: str, evidence_ref: str,
+#                   request_id: str}
+#   {op: "abandon", fork_id: str, reason?: str, request_id: str}
+#   {op: "sweep",   dry_run?: bool, request_id: str}
+SYNTHESIS_FORK_COMMAND = "SYNTHESIS_FORK_COMMAND"
+SYNTHESIS_FORK_COMMAND_RESULT = "SYNTHESIS_FORK_COMMAND_RESULT"
+
+# SPEC §25.6 / D-SPEC-PHASE7 (v1.66.0) — ACT-R working-memory buffer commands.
+# Emitted by agno_worker on every BufferCache.set/clear write-through;
+# synthesis_worker (sole writer per INV-Syn-16) persists the row to
+# `actr_buffers` on synthesis.duckdb + atomic-writes buffers_snapshot.json.
+# INV-4 single-canonical-write-path extends through this bus command —
+# no producer bypasses synthesis_worker as the sole writer.
+# Payload shapes:
+#   {op: "set",   chat_id, buffer_name, content, concept_ids, ts}
+#   {op: "clear", chat_id, buffer_name, ts}
+SYNTHESIS_BUFFER_COMMAND = "SYNTHESIS_BUFFER_COMMAND"
+
+# Phase 8 §P8.I (D-SPEC-PHASE8): meta-fork bus events surfacing the
+# procedural pipeline + skill miner lifecycle. Synthesis_worker is the
+# sole emitter for all of these except META_SKILL_COMPILATION_CANDIDATE
+# which the actr_procedural_skill_proposer SC emits at dream_boundary
+# to wake the ProceduralMiner.
+META_SKILL_COMPILATION_CANDIDATE = "META_SKILL_COMPILATION_CANDIDATE"
+META_SKILL_COMPILED = "META_SKILL_COMPILED"
+META_SKILL_VERIFIED = "META_SKILL_VERIFIED"
+META_SKILL_REJECTED = "META_SKILL_REJECTED"
+META_SKILL_SOFT_RETIRED = "META_SKILL_SOFT_RETIRED"
+# Phase 8 fold-in (P8.Y / P7 CGN lexicon exporter): emitted by cgn_worker
+# on every CGN vocabulary mutation event + on 5-min snapshot exporter
+# cadence; agno_worker subscribes to refresh its in-process lexicon cache
+# so the P7 _ground_for_goal_hook returns real concept_ids.
+CGN_LEXICON_UPDATED = "CGN_LEXICON_UPDATED"
+
+# Phase 9 §P9.F (D-SPEC-PHASE9): meta-reasoning integration + repair forks.
+# SKILL_REPAIR_FORK_SPAWNED — emitted by synthesis_worker's SkillFailureTracker
+# when a delegated skill hits N consecutive failures (§9.3 / §11.5); payload =
+#     {"skill_id", "fork_id", "parent_concept_id", "root_anchor", "kind",
+#      "consecutive_failures", "ts"}. agno_worker subscribes (log surface).
+# USER_FEEDBACK_SIGNAL — emitted by agno_worker on explicit user thumbs-up/down
+# (INV-Syn-24 Tier-2); payload =
+#     {"tool_call_tx", "verdict": "positive"|"negative", "source": "explicit",
+#      "skill_id"?, "ts"}. Single consumer = synthesis_worker (UserFeedbackOverride).
+# NOTE (INV-Syn-23): MEMORY_RETRIEVAL_USED now carries `used_by_llm: bool` — only
+# True triggers record_access reinforcement; False = surfaced-not-cited telemetry.
+SKILL_REPAIR_FORK_SPAWNED = "SKILL_REPAIR_FORK_SPAWNED"
+USER_FEEDBACK_SIGNAL = "USER_FEEDBACK_SIGNAL"
+
 # SPEC §8.3 Phase B (rFP_phase_c_bus_delivery_continuity_and_hot_reload §4):
 # per-module hot-reload protocol. REQUEST emitted by Maker CLI / future D9
 # Guardian; ACK emitted by parent Guardian with status transitions
@@ -243,6 +537,14 @@ MAINTAIN_BUNDLE = "MAINTAIN_BUNDLE"
 # if the initiator's reply subscription transiently lapses during reload.
 MODULE_RELOAD_REQUEST = "MODULE_RELOAD_REQUEST"
 MODULE_RELOAD_ACK = "MODULE_RELOAD_ACK"
+# Phase 6 (SPEC §11.B.4 / D-SPEC-135 / v1.62.0) — GuardianHCLClient (thin
+# bus client in titan_hcl process) forwards lifecycle mutations to
+# guardian_hcl via these targeted messages. guardian_hcl subscribes via
+# scripts/guardian_hcl.py:_handle_module_lifecycle_requests and invokes
+# Guardian.{start, stop, restart_module} on receipt.
+MODULE_START_REQUEST = "MODULE_START_REQUEST"
+MODULE_STOP_REQUEST = "MODULE_STOP_REQUEST"
+MODULE_RESTART_REQUEST = "MODULE_RESTART_REQUEST"
 EPOCH_TICK = "EPOCH_TICK"
 
 # Phase C C-S7 (2026-05-05) — supervision messages per SPEC §8.1 +
@@ -257,6 +559,11 @@ SUPERVISION_CHILD_RESTARTED = "SUPERVISION_CHILD_RESTARTED"
 SUPERVISION_ESCALATION = "SUPERVISION_ESCALATION"
 SUPERVISION_ESCALATION_RESPONSE = "SUPERVISION_ESCALATION_RESPONSE"
 SUPERVISION_DEPENDENCY_BLOCKED = "SUPERVISION_DEPENDENCY_BLOCKED"
+# 2026-07-24 — a respawn blocked on a critical dep for longer than
+# _dep_block_escalate_s. Fired ONCE per block episode (not per 90s retry) so a
+# genuinely-down dep surfaces to the Maker in minutes, never silently forever
+# (the 70h meditation-behind-memory incident). PLAN_meditation_supervision_selfheal.
+SUPERVISION_DEPENDENCY_BLOCKED_ESCALATED = "SUPERVISION_DEPENDENCY_BLOCKED_ESCALATED"
 SUPERVISION_DEPENDENCY_RECOVERED = "SUPERVISION_DEPENDENCY_RECOVERED"
 SUPERVISION_DEPENDENCY_DEGRADED = "SUPERVISION_DEPENDENCY_DEGRADED"
 # SPEC §11.G.2.5 (D-SPEC-90, v1.29.0) — Guardian emits before recursively starting
@@ -280,7 +587,7 @@ SUPERVISION_DEPENDENCY_ACTIVATING = "SUPERVISION_DEPENDENCY_ACTIVATING"
 # polling-path restart via Guardian._module_lock).
 BUS_PEER_DIED = "BUS_PEER_DIED"
 
-# Mainnet Lifecycle Wiring rFP (2026-04-20): SovereigntyTracker wiring.
+# Mainnet Lifecycle Wiring rFP (2026-04-20): GreatCycleTracker wiring.
 # Spirit_worker publishes SOVEREIGNTY_EPOCH every 10 consciousness epochs
 # with current neuromod snapshot + dev_age + great_pulse_fired.
 # sovereignty_worker (SPEC v1.8.3 §9.B / D-SPEC-57) subscribes and calls
@@ -351,26 +658,11 @@ RL_CYCLE_REQUEST = "RL_CYCLE_REQUEST"
 # heartbeats interleaved so Guardian doesn't kill it during the wait.
 ANCHOR_REQUEST = "ANCHOR_REQUEST"
 
-# Microkernel v2 Layer 2 (2026-04-28) — Sage subprocess migration.
-# Parent (TitanHCL / SageGuardian) publishes transition records via this
-# message; rl_worker handles them by calling its in-subprocess SageRecorder.
-# Closes BUG-SAGE-INSTANTIATED-IN-PARENT (parent no longer holds the
-# 2GB LazyMemmapStorage). Payload is kwargs-shaped to match
-# SageRecorder.record_transition signature.
-SAGE_RECORD_TRANSITION = "SAGE_RECORD_TRANSITION"
-
-# Microkernel v2 §A.8.7 — Sage Scholar/Gatekeeper consolidation (2026-04-28).
-# Parent (legacy `__init__.py` path OR V6 `core/plugin.py` path via RLProxy)
-# routes IQL training + gatekeeper routing to rl_worker via these QUERY
-# actions. Worker owns Recorder + Scholar + Gatekeeper.
-# - SAGE_GATE_DECIDE  — request type alias for QUERY action="decide_execution_mode"
-# - SAGE_IQL_TRAIN_STEP — request type alias for QUERY action="dream"
-# - SAGE_STATS — broadcast every 60s from rl_worker (sovereignty_score etc.)
-# - SAGE_READY — boot signal (mirrors A.8.3/A.8.5 dual-emit pattern)
-SAGE_GATE_DECIDE = "SAGE_GATE_DECIDE"
-SAGE_IQL_TRAIN_STEP = "SAGE_IQL_TRAIN_STEP"
-SAGE_STATS = "SAGE_STATS"
-SAGE_READY = "SAGE_READY"
+# SAGE_RECORD_TRANSITION / SAGE_GATE_DECIDE / SAGE_IQL_TRAIN_STEP / SAGE_STATS /
+# SAGE_READY RETIRED with the offline-RL subsystem
+# (RFP_synthesis_decision_authority P1) — the recorder/scholar/gatekeeper
+# (IQL/torch) workers + their bus contracts are gone. Execution-mode routing is
+# the grounded router; sovereignty is the ONE S = 0.7E+0.3V.
 
 # V5 Dual-Layer Nervous System
 OUTER_DISPATCH = "OUTER_DISPATCH"  # Outer program → Agency direct dispatch
@@ -382,7 +674,10 @@ RELOAD = "RELOAD"          # Request worker module reload
 # after restart instead of a separate COMPLETE signal. Kept for future
 # two-phase reload protocol (request → confirm distinct from ready).
 RELOAD_COMPLETE = "RELOAD_COMPLETE"  # Worker confirms reload success
-CONFIG_RELOAD = "CONFIG_RELOAD"  # Hot-reload titan_params.toml without restart
+# CONFIG_RELOAD retired — RFP_config_as_shm_state §7.C/C.1 (2026-06-18). Config is
+# SHM-state now: the in-kernel config daemon hot-reseeds per-section slots on a config
+# edit (mtime watch); workers re-apply on heartbeat. There was no subscriber — the old
+# publish targeted a dead dst="spirit". No bus reload message exists anymore.
 
 # Microkernel v2 Phase A §A.4 (S5) — kernel→api WebSocket bridge
 # Replaces direct plugin.event_bus.emit() calls when the API runs as a
@@ -567,6 +862,7 @@ MEMORY_KNOWLEDGE_GRAPH_UPDATED = "MEMORY_KNOWLEDGE_GRAPH_UPDATED"  # memory → 
 TOPOLOGY_STATE_UPDATED = "TOPOLOGY_STATE_UPDATED"              # spirit → all (topology.state — Batch E)
 REASONING_STATS_UPDATED = "REASONING_STATS_UPDATED"            # spirit → all (reasoning.state)
 EXPRESSION_COMPOSITES_UPDATED = "EXPRESSION_COMPOSITES_UPDATED"  # spirit → all (expression.composites)
+EXPRESSION_TRANSLATOR_STATS_UPDATED = "EXPRESSION_TRANSLATOR_STATS_UPDATED"  # parent (translator owner) → expression_worker (L3 housekeeping closure 2026-05-26)
 NEUROMOD_STATS_UPDATED = "NEUROMOD_STATS_UPDATED"              # spirit → all (neuromods.full)
 # Producer-event change-edge notifications. Consumed by trinity 130D dim
 # formulas (plugin._STATS_CACHE_EVENT_TYPES) + observatory writers; api
@@ -614,6 +910,13 @@ NEUROMOD_EXTERNAL_NUDGE = "NEUROMOD_EXTERNAL_NUDGE"
 # Priority lane: P1 (coalesce-by-(titan_id, hormone_name) — stimulus to same hormone
 # within one tick window naturally folds).
 HORMONE_STIMULUS = "HORMONE_STIMULUS"    # ns_worker → hormonal_worker (per-hormone stimulus accumulation)
+# expression_worker → hormonal_worker: per-hormone depletion when an EXPRESSION
+# composite fires. Restores the monolith's consumption→refractory feedback loop
+# that the Phase C process split severed — expression_manager.evaluate_all used
+# to deplete the in-process HormonalSystem on fire, but the worker now runs with
+# hormonal_system=None (cross-process), so the consumption dict was discarded
+# and composites fired every tick (EXPRESSION.SOCIAL runaway, 2026-06-01).
+HORMONE_CONSUME = "HORMONE_CONSUME"      # expression_worker → hormonal_worker (per-hormone depletion on composite fire)
 
 # Language Worker messages (spirit ↔ language process)
 # SPEAK_REQUEST schema (v1.2.1 extension per SPEC §8.5 D-SPEC-38):
@@ -691,6 +994,25 @@ NS_REWARD = "NS_REWARD"                                # expression_worker → c
 #     "ts":            float,
 #   }
 EXPERIENCE_RECORD = "EXPERIENCE_RECORD"                # producers → cognitive_worker (Record stage of distillation loop)
+
+# EPISODE_RECORD — the durable twin of EXPERIENCE_RECORD (RFP_phase_c_actr_memory_
+# rehoming §4.1). Restores the dead ACT-R Episodic faculty: cognitive_worker-native
+# autobiographical events (great_pulse / dreaming_start|end / kin_exchange) are
+# recorded into episodic_memory.db. Like EXPERIENCE_RECORD, producers emit the
+# semantic content they own; cognitive_worker — G21 sole writer of episodic_memory.db
+# — enriches on receipt with the consciousness felt-state (full state_vector) +
+# hormonal snapshot, computes EMERGENT significance = the affective-loop surprise of
+# `metric` folded into its OWN per-event EMA (episodic_significance_state.json,
+# single-writer; surprise-only, no net — Phase 1), then calls record_episode(). All
+# Phase-1 triggers are in-proc so they call _dispatch_episode_record directly (no bus
+# hop); the event + emit helper exist so Phase 2's cross-process (synthesis) episodes
+# share one targeted, coalesced, drop-safe path.
+#   - P2, TARGETED dst="cognitive_worker" (NEVER dst="all" — mirrors EXPERIENCE_RECORD).
+#   - Non-blocking, per-event-type min-interval coalescing, drop-safe.
+# Payload (producer-owned): {event_type:str, description:str, metric:float,
+#   epoch_id:int, ts:float} — `metric` = the event's natural-scale scalar folded into
+#   the per-event surprise baseline; `description` = short autobiographical text.
+EPISODE_RECORD = "EPISODE_RECORD"                      # producers → cognitive_worker (Record stage of the Episodic faculty)
 
 # Track 2 outer_interface_worker periodic stats publishers (NEW v1.2.1 per
 # SPEC §9.B outer_interface_worker Bus publications row). Coalesced at the
@@ -930,31 +1252,36 @@ class DivineBus:
         OUTER_TRINITY_STATE, SPHERE_PULSE, FILTER_DOWN_V4,
     }
 
-    # 2026-05-09 — High-rate broadcast types that flood unmigrated subscribers
-    # (legacy wildcard mode = no broadcast_filter registered). Mirrors the
-    # bus_socket.py:_HIGH_RATE_BROADCAST_TYPES stopgap to also cover the
-    # Phase C path: Rust kernel-rs broker → Python `_client` (attach_client) →
-    # DivineBus.publish() → in-process subscribers. Without this stopgap,
-    # Phase C T3 (l0_rust_enabled=true) bypasses the bus_socket filter entirely
-    # because messages enter via _client.publish callback, not via the socket
-    # broker that owns _HIGH_RATE_BROADCAST_TYPES. Result on T3 2026-05-09:
-    # 125k SPIRIT_STATE drops/10min, /v4/chi + /v4/nervous-system + /v4/neuromodulators
-    # stuck on bootstrap defaults. Phase A+B Python publishers (T1+T2) are below
-    # Schumann rate so this stopgap is a no-op for them. Phase D D-SPEC-82
-    # retired the STATE_SNAPSHOT_RESPONSE pipeline that originally amplified
-    # the impact on api subscribers — endpoints now read SHM-direct.
-    #
+    # RFP_g18 §7.D / D-SPEC-162 (2026-06-22) — migrated trinity STATE types that
+    # NO LONGER broadcast. Their consumers (cognitive_worker §7.C, state_register
+    # §7.B) now read SHM (G18 state=SHM), so these skip the dst="all" fan-out
+    # ENTIRELY (no subscriber). G-PARITY-verified the SHM slot carries the same
+    # tensor the bus event did (T3 2026-06-22). The blackboard latest-value write
+    # is KEPT (in-kernel compat, RFP §6 Q3). Was partial-suppressed via
+    # _HIGH_RATE_BROADCAST_TYPES; now fully dropped, so REMOVED from that stopgap.
+    _STATE_NO_BROADCAST_TYPES = frozenset({
+        BODY_STATE,    # Schumann body 7.83 Hz  — consumers read inner/outer_body_5d
+        MIND_STATE,    # Schumann mind 23.49 Hz — read inner/outer_mind_15d
+        SPIRIT_STATE,  # Schumann spirit 70.47 Hz — read inner/outer_spirit_45d
+    })
+
+    # 2026-05-09 stopgap — high-rate EVENT types that flood unmigrated wildcard
+    # subscribers (no broadcast_filter). SHRUNK 2026-06-22 (RFP_g18 §7.D) to the
+    # EVENT set ONLY: the migrated trinity STATE types are gone (they fully skip
+    # the broadcast via _STATE_NO_BROADCAST_TYPES). What remains are genuine
+    # UI-stream / Rust-only EVENTS that stay bus-legal under G18 but still need
+    # flood-capping. Covers the Phase C path: Rust kernel-rs broker → Python
+    # `_client` → DivineBus.publish_in_process() → in-process subscribers.
+    # 🔒 INV-G18-4: this set is SHRUNK, NEVER deleted — deleting it re-opens the
+    # T3 2026-05-09 wildcard queue-overflow (125k drops/10min) for the EVENT types.
     # Stopgap until rFP_bus_broadcast_filter_migration ships per-worker
-    # ModuleSpec.broadcast_topics for every spawn_graduated worker. See BUGS.md
+    # ModuleSpec.broadcast_topics. See BUGS.md
     # BUG-BUS-PER-WORKER-BROADCAST-FILTER-MIGRATION-INCOMPLETE-20260430.
     _HIGH_RATE_BROADCAST_TYPES = frozenset({
-        SPHERE_PULSE,                           # 6 clocks × ~12 Hz Schumann pulses
-        "PI_HEARTBEAT_UPDATED",                 # ~10 Hz π-heartbeat
-        "BIG_PULSE",                            # frequent state aggregation
-        BODY_STATE,                             # Schumann body 7.83 Hz
-        MIND_STATE,                             # Schumann mind 23.49 Hz
-        SPIRIT_STATE,                           # Schumann spirit × 9 = 70.47 Hz
-        "TOPOLOGY_STATE_UPDATED",               # frequent topology snapshots
+        SPHERE_PULSE,                           # EVENT (RFP_g18 R1): observatory SSE / UI animation, ~12 Hz
+        "PI_HEARTBEAT_UPDATED",                 # ~10 Hz π-heartbeat (SSE stream)
+        "BIG_PULSE",                            # frequent state aggregation (SSE stream)
+        "TOPOLOGY_STATE_UPDATED",               # frequent topology snapshots (SSE stream)
         # Phase C Rust types (no Python module constants — Rust-only publishers)
         "INNER_SPIRIT_FILTER_DOWN",             # 70.47 Hz from inner-spirit-rs
         "UNIFIED_SPIRIT_FILTER_DOWN",           # GLOBAL filter at Schumann
@@ -1178,6 +1505,12 @@ class DivineBus:
             bb_key = f"{msg.get('src', 'unknown')}_{msg_type}"
             self._blackboard.write(bb_key, msg)
 
+        # RFP_g18 §7.D — migrated trinity STATE types no longer broadcast: their
+        # consumers read SHM (G18 state=SHM). Blackboard latest-value kept above;
+        # skip the dst="all" fan-out + broker re-forward entirely (zero subscriber).
+        if msg_type in self._STATE_NO_BROADCAST_TYPES:
+            return delivered
+
         if dst == "all":
             # Broadcast to every registered module (except sender and reply-only).
             # Hold _lock during iteration to prevent "dictionary changed size
@@ -1196,7 +1529,7 @@ class DivineBus:
             )
             with self._lock:
                 snapshot = []
-                for mod_name, queues in self._subscribers.items():
+                for mod_name, queues in list(self._subscribers.items()):
                     if mod_name == src:
                         continue
                     if mod_name in self._reply_only:
@@ -1279,6 +1612,13 @@ class DivineBus:
         with self._lock:
             self._stats["published"] += 1
 
+        # RFP_g18 §7.D — migrated trinity STATE types do not broadcast (SHM
+        # consumers, G18). Incoming Rust STATE messages enter via THIS path
+        # (broker → _client → publish_in_process); skip the in-process fan-out
+        # entirely (zero subscriber). This is the live cutover point.
+        if msg_type in self._STATE_NO_BROADCAST_TYPES:
+            return 0
+
         delivered = 0
         if dst == "all":
             # Option B filter applied here too — broker-callback path is
@@ -1289,7 +1629,7 @@ class DivineBus:
             )
             with self._lock:
                 snapshot = []
-                for mod_name, queues in self._subscribers.items():
+                for mod_name, queues in list(self._subscribers.items()):
                     if mod_name == src:
                         continue
                     if mod_name in self._reply_only:
@@ -1585,6 +1925,7 @@ class DivineBus:
 
 _emit_gate_last_ts: dict[tuple, float] = {}
 import threading as _threading
+from titan_hcl.params import load_titan_params
 _emit_gate_lock = _threading.Lock()
 
 
@@ -1901,6 +2242,8 @@ def emit_meta_chain_complete(
     final_observation: Optional[dict] = None,
     outer_summary: Optional[dict] = None,
     step_arguments: Optional[list] = None,
+    context_signature: Optional[list] = None,
+    binding_outcome: Optional[dict] = None,
 ) -> bool:
     """Send META_CHAIN_COMPLETE to meta_teacher (and any other subscribers).
     Called from meta_reasoning._conclude_chain after all existing hooks.
@@ -1937,6 +2280,15 @@ def emit_meta_chain_complete(
             payload["outer_summary"] = dict(outer_summary)
         if step_arguments:
             payload["step_arguments"] = list(step_arguments)
+        # Phase G additions (RFP_cgn_enhancements §9.3) — the numeric context
+        # signature the policy used, so the teacher mints a binding in the SAME
+        # cosine space; and the per-chain binding outcome so the teacher (sole
+        # writer) applies the G.iv recognized/produced counters. Both optional —
+        # legacy-chain payloads stay byte-for-byte compatible when absent.
+        if context_signature is not None:
+            payload["context_signature"] = list(context_signature)
+        if binding_outcome:
+            payload["binding_outcome"] = dict(binding_outcome)
         msg = {
             "type": META_CHAIN_COMPLETE,
             "src": src, "dst": "all", "ts": time.time(), "rid": None,
@@ -2059,6 +2411,318 @@ def emit_experience_record(
         return False
 
 
+# EPISODE_RECORD producer (RFP_phase_c_actr_memory_rehoming §4.1) — the durable-twin
+# clone of emit_experience_record. Targeted dst="cognitive_worker", non-blocking,
+# per-event-type min-interval coalescing, drop-safe.
+EPISODE_RECORD_MIN_INTERVAL_S = 2.0
+_episode_record_last_emit: dict = {}
+
+
+def emit_episode_record(
+    sender, src: str, event_type: str, description: str = "",
+    metric: float = 0.0, epoch_id: int = 0,
+    min_interval_s: Optional[float] = None, coalesce_key: Optional[str] = None,
+    significance: Optional[float] = None, felt_impact: Optional[float] = None,
+    person_id: str = "",
+) -> bool:
+    """Emit a targeted EPISODE_RECORD frame — Record stage of the ACT-R Episodic
+    faculty (RFP_phase_c_actr_memory_rehoming §4.1). Producers pass the SEMANTIC
+    content they own (event_type / description / metric); cognitive_worker enriches
+    (felt-state + hormones), scores emergent significance from `metric`, and records.
+
+    §7.2 (Phase 2) additive passthrough — when the producer ALREADY computed the
+    surprise + the affective net's magnitude (the synthesis-resident affective
+    signals), it passes them directly so the recorder does NOT recompute:
+      - `significance` (not None) ⇒ authoritative; the recorder skips compute_significance.
+      - `felt_impact` ⇒ the net's learned magnitude, stored alongside (None = no net).
+      - `person_id` ⇒ the recognized interlocutor (links a `conversation` episode to
+        the PresenceCapture identity).
+    All three default to the Phase-1 behaviour (None/"") → the metric→EMA path,
+    byte-identical to before.
+
+    Bus-hygiene invariants (mirrors emit_experience_record): TARGETED
+    dst="cognitive_worker" (never dst="all"), non-blocking put_nowait/publish,
+    per-event-type min-interval coalescing, drop-safe (full queue → False, no stall).
+
+    NOTE: Phase-1 triggers are all in cognitive_worker's own process and call
+    _dispatch_episode_record directly (no bus hop); this producer exists for Phase 2's
+    cross-process (synthesis-resident) episodes. Returns True if emitted, False if
+    coalesced or dropped."""
+    now = time.time()
+    iv = (EPISODE_RECORD_MIN_INTERVAL_S
+          if min_interval_s is None else min_interval_s)
+    if not str(event_type):
+        return False
+    key = str(coalesce_key) if coalesce_key else str(event_type)
+    if now - _episode_record_last_emit.get(key, 0.0) < iv:
+        return False  # coalesced — bus hygiene
+    msg = {
+        "type": EPISODE_RECORD,
+        "src": src,
+        "dst": "cognitive_worker",
+        "ts": now,
+        "rid": None,
+        "payload": {
+            "event_type": str(event_type),
+            "description": str(description)[:500],
+            "metric": float(metric),
+            "epoch_id": int(epoch_id or 0),
+            "ts": now,
+            "significance": (float(significance)
+                             if significance is not None else None),
+            "felt_impact": (float(felt_impact)
+                            if felt_impact is not None else None),
+            "person_id": str(person_id) if person_id else "",
+        },
+    }
+    try:
+        if hasattr(sender, "put_nowait"):
+            sender.put_nowait(msg)
+        elif hasattr(sender, "publish"):
+            sender.publish(msg)
+        else:
+            return False
+        _episode_record_last_emit[key] = now
+        return True
+    except Exception as e:
+        swallow_warn("[emit_episode_record] failed", e,
+                     key="bus.emit_episode_record")
+        return False
+
+
+# WORD_LEARNED — language_worker → cognitive_worker (RFP_phase_c_actr_memory_
+# rehoming §4.1/§4.2 Tier 2). Pre-Phase-C, spirit_worker recorded a `word_learned`
+# EPISODE *and* attended `active_word` to working memory on each word-grounding
+# (both in-proc). Post-Phase-C the word is known in language_worker but episodic_mem
+# + working_mem live in cognitive_worker, so this one targeted event carries the
+# grounded word; cognitive_worker does BOTH the record_episode + the working_mem
+# attend on receipt. Payload: {word:str, confidence:float, ts:float}.
+WORD_LEARNED = "WORD_LEARNED"
+WORD_LEARNED_MIN_INTERVAL_S = 2.0
+_word_learned_last_emit: dict = {}
+
+# TURN_CONTEXT — synthesis → cognitive_worker (RFP_phase_c_actr_memory_rehoming
+# §7.2). The 2nd deferred working-memory leg (`conversation_context`). A chat turn
+# completes on the agno path → synthesis's TURN_REASONING_RECORD handler re-emits
+# this lightweight per-turn frame so cognitive_worker (the canonical working_mem
+# owner) attends the CURRENT interlocutor. UNGATED + per-turn (unlike the gated,
+# judge-deferred `conversation` EPISODE_RECORD) so reasoning.get_context() always
+# sees who Titan is talking to right now. Mirrors the WORD_LEARNED→active_word
+# pattern. Payload: {user_id:str, goal_class:str, is_maker:bool, ts:float}.
+TURN_CONTEXT = "TURN_CONTEXT"
+TURN_CONTEXT_MIN_INTERVAL_S = 1.0
+_turn_context_last_emit: dict = {}
+
+
+def emit_turn_context(
+    sender, src: str, user_id: str, goal_class: str = "",
+    is_maker: bool = False, min_interval_s: Optional[float] = None,
+) -> bool:
+    """Emit a targeted TURN_CONTEXT frame (§7.2 — conversation_context WM leg).
+    TARGETED dst="cognitive_worker", non-blocking, per-interlocutor min-interval
+    coalescing (keyed by user_id), drop-safe. Returns True if emitted, False if
+    coalesced/dropped. Empty user_id ⇒ no-op (anonymous turns carry no interlocutor)."""
+    uid = str(user_id or "").strip()
+    if not uid or uid == "anonymous":
+        return False
+    now = time.time()
+    iv = (TURN_CONTEXT_MIN_INTERVAL_S
+          if min_interval_s is None else min_interval_s)
+    if now - _turn_context_last_emit.get(uid, 0.0) < iv:
+        return False  # coalesced — bus hygiene
+    msg = {
+        "type": TURN_CONTEXT,
+        "src": src,
+        "dst": "cognitive_worker",
+        "ts": now,
+        "rid": None,
+        "payload": {
+            "user_id": uid,
+            "goal_class": str(goal_class or ""),
+            "is_maker": bool(is_maker),
+            "ts": now,
+        },
+    }
+    try:
+        if hasattr(sender, "put_nowait"):
+            sender.put_nowait(msg)
+        elif hasattr(sender, "publish"):
+            sender.publish(msg)
+        else:
+            return False
+        _turn_context_last_emit[uid] = now
+        return True
+    except Exception as e:
+        swallow_warn("[emit_turn_context] failed", e, key="bus.emit_turn_context")
+        return False
+
+
+def emit_word_learned(
+    sender, src: str, word: str, confidence: float,
+    min_interval_s: Optional[float] = None,
+) -> bool:
+    """Emit a targeted WORD_LEARNED frame (RFP_phase_c_actr_memory_rehoming Tier 2).
+    Coalesced per-word (a re-grounding of the same word inside the interval is
+    dropped — bus hygiene), TARGETED dst="cognitive_worker", non-blocking, drop-safe.
+    Returns True if emitted, False if coalesced/dropped. cognitive_worker fills the
+    epoch from its own consciousness on receipt."""
+    now = time.time()
+    iv = (WORD_LEARNED_MIN_INTERVAL_S
+          if min_interval_s is None else min_interval_s)
+    if not str(word):
+        return False
+    if now - _word_learned_last_emit.get(str(word), 0.0) < iv:
+        return False
+    msg = {
+        "type": WORD_LEARNED,
+        "src": src,
+        "dst": "cognitive_worker",
+        "ts": now,
+        "rid": None,
+        "payload": {
+            "word": str(word)[:80],
+            "confidence": float(confidence),
+            "ts": now,
+        },
+    }
+    try:
+        if hasattr(sender, "put_nowait"):
+            sender.put_nowait(msg)
+        elif hasattr(sender, "publish"):
+            sender.publish(msg)
+        else:
+            return False
+        _word_learned_last_emit[str(word)] = now
+        return True
+    except Exception as e:
+        swallow_warn("[emit_word_learned] failed", e,
+                     key="bus.emit_word_learned")
+        return False
+
+
+# ----------------------------------------------------------------------
+# publish_module_error — Phase 11 / SPEC §11.I.4 typed-error envelope
+# ----------------------------------------------------------------------
+# Single structured-error path per locked D-SPEC-141. Producers wrap exceptions
+# either via `@with_error_envelope` (Chunk 11C decorator) or call this helper
+# directly. Rate-gated to 100 envelopes/s per (module_name, error_code) tuple;
+# excess emissions are dropped + counted, and the first drop in a 1s window
+# triggers MODULE_ERROR_FLOOD notification so observers can render degraded UX.
+#
+# Wire contract: msgpack-serializable ModuleError.as_wire_dict() on topic
+# MODULE_ERROR (P1, dst="all", non-blocking per §8.0.ter).
+
+# Per-(module_name, error_code) rate-gate state.
+_module_error_rate_lock = _threading.Lock()
+_module_error_last_window_ts: dict[tuple, float] = {}  # (module_name, error_code) → window start
+_module_error_window_count: dict[tuple, int] = {}      # (module_name, error_code) → count in window
+_module_error_flood_last_emit: dict[tuple, float] = {} # (module_name, error_code) → last MODULE_ERROR_FLOOD ts
+MODULE_ERROR_RATE_WINDOW_S: float = 1.0
+MODULE_ERROR_RATE_LIMIT_PER_WINDOW: int = 100  # 100/s sustained; excess dropped
+MODULE_ERROR_FLOOD_NOTIFY_MIN_INTERVAL_S: float = 5.0  # don't spam flood notifications
+
+
+def publish_module_error(sender, error) -> bool:
+    """Publish a ModuleError envelope on the MODULE_ERROR topic.
+
+    Args:
+        sender: Either a worker send_queue (has `put_nowait`) OR a DivineBus /
+                bus-client (has `publish`). Duck-typed dispatch matches the
+                existing emit_* helper convention in this module.
+        error:  A `titan_hcl.errors.ModuleError` instance.
+
+    Returns:
+        True if the envelope was sent, False if rate-gated or send failed.
+
+    Rate-gating (RFP §3H.3):
+        Up to MODULE_ERROR_RATE_LIMIT_PER_WINDOW emissions per
+        (module_name, error_code) per MODULE_ERROR_RATE_WINDOW_S. Excess
+        emissions are dropped silently. The first drop in a window
+        publishes one MODULE_ERROR_FLOOD notification (subject to a
+        MODULE_ERROR_FLOOD_NOTIFY_MIN_INTERVAL_S debounce per same tuple).
+    """
+    # Import here to avoid a hard import cycle (errors.py is leaf; bus.py is core).
+    from .errors import ModuleError as _ME
+
+    if not isinstance(error, _ME):
+        # Defensive: refuse to publish anything that isn't a ModuleError.
+        # This guards against the common "I called publish_module_error
+        # with a raw dict" mistake.
+        return False
+
+    now = time.time()
+    key = (error.module_name, error.error_code)
+
+    # 1. Rate gate (per-(module, error_code) sliding 1s window).
+    with _module_error_rate_lock:
+        window_start = _module_error_last_window_ts.get(key, 0.0)
+        if now - window_start >= MODULE_ERROR_RATE_WINDOW_S:
+            # Window rolled — reset.
+            _module_error_last_window_ts[key] = now
+            _module_error_window_count[key] = 0
+            window_start = now
+        _module_error_window_count[key] = _module_error_window_count.get(key, 0) + 1
+        over_limit = _module_error_window_count[key] > MODULE_ERROR_RATE_LIMIT_PER_WINDOW
+        last_flood_ts = _module_error_flood_last_emit.get(key, 0.0)
+        should_notify_flood = (
+            over_limit
+            and (now - last_flood_ts) >= MODULE_ERROR_FLOOD_NOTIFY_MIN_INTERVAL_S
+        )
+        if should_notify_flood:
+            _module_error_flood_last_emit[key] = now
+
+    # 2. Optional flood notification (one per debounce window).
+    if should_notify_flood:
+        flood_msg = {
+            "type": MODULE_ERROR_FLOOD,
+            "src": error.module_name,
+            "dst": "all",
+            "ts": now,
+            "rid": None,
+            "payload": {
+                "module_name": error.module_name,
+                "error_code": error.error_code,
+                "count_in_window": int(_module_error_window_count[key]),
+                "window_s": float(MODULE_ERROR_RATE_WINDOW_S),
+                "limit_per_window": int(MODULE_ERROR_RATE_LIMIT_PER_WINDOW),
+            },
+        }
+        try:
+            if hasattr(sender, "put_nowait"):
+                sender.put_nowait(flood_msg)
+            elif hasattr(sender, "publish"):
+                sender.publish(flood_msg)
+        except Exception as e:
+            swallow_warn("[publish_module_error] flood-notify drop", e,
+                         key="bus.publish_module_error_flood")
+
+    # 3. Drop the envelope if over limit.
+    if over_limit:
+        return False
+
+    # 4. Publish the envelope on MODULE_ERROR (P1, dst="all", non-blocking).
+    msg = {
+        "type": MODULE_ERROR,
+        "src": error.module_name,
+        "dst": "all",
+        "ts": error.ts,
+        "rid": error.correlation_id,
+        "payload": error.as_wire_dict(),
+    }
+    try:
+        if hasattr(sender, "put_nowait"):
+            sender.put_nowait(msg)
+        elif hasattr(sender, "publish"):
+            sender.publish(msg)
+        else:
+            return False
+        return True
+    except Exception as e:
+        swallow_warn("[publish_module_error] send failed", e,
+                     key="bus.publish_module_error")
+        return False
+
+
 # ----------------------------------------------------------------------
 # record_send_drop — per-minute aggregated drop telemetry (Phase A §10.E)
 # ----------------------------------------------------------------------
@@ -2141,15 +2805,27 @@ def get_drop_stats() -> dict:
 
 # Backup / save lifecycle
 BACKUP_TRIGGER_MANUAL = "BACKUP_TRIGGER_MANUAL"
+# Operator clear of the §24.12 backup HALT (INV-BR-4) via /v6/admin/backup/clear-halt
+# — lifts the halt + (re)arms the force-baseline token so the next ship rebases to a
+# clean baseline. Payload: {"force_baseline": bool, "trigger_now": bool}.
+BACKUP_CLEAR_HALT = "BACKUP_CLEAR_HALT"
 
 # Bus protocol — supervision transfer
 BUS_HANDOFF_ACK = "BUS_HANDOFF_ACK"
 
+# Inner↔Outer Felt-Teaching Bridge (RFP_inner_outer_felt_teaching_bridge §7.3)
+# synthesis_worker → felt_teaching_worker: a decomposed Engram Object has no CGN
+# felt-grounding (a gap) → a propose-only teaching candidate. Payload:
+# {object_label, felt_state, source_engram, source_version, domain_hint}.
+ENGRAM_FELT_CANDIDATE = "ENGRAM_FELT_CANDIDATE"
+
 # CGN protocol
+CGN_CONCEPT_GROUNDED  = "CGN_CONCEPT_GROUNDED"  # cgn → cognitive_worker: a concept matured across ≥2 consumers (Phase B Level-B trigger, RFP_cgn_enhancements §9.2)
 CGN_CROSS_INSIGHT     = "CGN_CROSS_INSIGHT"
 CGN_DREAM_CONSOLIDATE = "CGN_DREAM_CONSOLIDATE"
 CGN_HAOV_VERIFY_REQ   = "CGN_HAOV_VERIFY_REQ"
 CGN_HAOV_VERIFY_RSP   = "CGN_HAOV_VERIFY_RSP"
+CGN_HAOV_RULE_APPLIED = "CGN_HAOV_RULE_APPLIED"  # consumer → cgn_worker: a verified haov rule was APPLIED to an action (C2/C3); increments source tracker's used_for_action (RFP_cgn_loop_closure §7.D — closes learning→behaviour, INV-LOOP-6)
 CGN_INFERENCE_REQ     = "CGN_INFERENCE_REQ"
 CGN_KNOWLEDGE_REQ     = "CGN_KNOWLEDGE_REQ"
 CGN_KNOWLEDGE_RESP    = "CGN_KNOWLEDGE_RESP"
@@ -2209,6 +2885,8 @@ MEMORY_ADD                 = "MEMORY_ADD"
 MEMORY_INGEST_COMPLETED    = "MEMORY_INGEST_COMPLETED"           # memory worker → all (broadcast, completion ack for INGEST_REQUEST; carries node_id + weight + effective_weight, filtered by request_id)
 MEMORY_INGEST_REQUEST      = "MEMORY_INGEST_REQUEST"             # producers → memory worker (one-way, no RPC; replaces work-RPC `add` action — Phase B rFP §3.4.1)
 MEMORY_MEMPOOL_ADD         = "MEMORY_MEMPOOL_ADD"                # chat → memory worker (one-way, no RPC)
+MEMORY_REINFORCE_NODE      = "MEMORY_REINFORCE_NODE"            # EEL-A2 confirm/dispute → reinforce mempool node (one-way)
+MEMORY_TICK_CONFIRMATION   = "MEMORY_TICK_CONFIRMATION"         # EEL-A2 neutral → tick a pending node's confirmation window (one-way)
 MEMORY_RECALL_PERTURBATION = "MEMORY_RECALL_PERTURBATION"
 
 # Meta-reasoning rewards + signals
@@ -2287,6 +2965,11 @@ TIMECHAIN_CHECK      = "TIMECHAIN_CHECK"
 TIMECHAIN_CHECKPOINT = "TIMECHAIN_CHECKPOINT"
 TIMECHAIN_COMMIT     = "TIMECHAIN_COMMIT"
 TIMECHAIN_COMMITTED  = "TIMECHAIN_COMMITTED"
+# Emitted by BlockBuilder.seal_fork (timechain_v2) after a fork block seals;
+# dst="all". Payload: {fork, fork_id, block_height, block_hash, tx_count,
+# tx_merkle_root, sig_avg, trigger}. Consumed by synthesis_worker (RFP presence
+# §7.C) to flip WIRED presence seals → CHAINED on a fork=main block.
+TIMECHAIN_SEALED     = "TIMECHAIN_SEALED"
 TIMECHAIN_COMPARE    = "TIMECHAIN_COMPARE"
 TIMECHAIN_QUERY      = "TIMECHAIN_QUERY"
 TIMECHAIN_QUERY_RESP = "TIMECHAIN_QUERY_RESP"
@@ -2356,6 +3039,7 @@ FATIGUE_LEVEL_CRITICAL           = "FATIGUE_LEVEL_CRITICAL"            # life_fo
 MENTION_RECEIVED                 = "MENTION_RECEIVED"                  # canonical poller → other social_workers
 FELT_EXPERIENCE_CAPTURED         = "FELT_EXPERIENCE_CAPTURED"          # canonical poller → other social_workers
 ENGAGEMENT_SNAPSHOT_TAKEN        = "ENGAGEMENT_SNAPSHOT_TAKEN"         # canonical poller → other social_workers
+KNOWLEDGE_REUSE_HIT              = "KNOWLEDGE_REUSE_HIT"               # agno knowledge-cache reuse → synthesis chain_reuse (Affective §7.C)
 
 # rFP_health_monitor_worker.md + D-SPEC-67 (SPEC v1.12.0, 2026-05-17) — pluggable
 # L3 health-monitor framework bus surface. SOLE-sanctioned heal path = bus

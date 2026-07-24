@@ -95,6 +95,63 @@ def build_daily_nft_metadata(
     return {"on_chain": on_chain, "extended": extended}
 
 
+def build_soul_diary_nft_metadata(
+    *, date: str, entry_hash: str, cumulative_hash: str,
+    distillation: str = "", sovereignty: Optional[dict] = None,
+    felt: Optional[dict] = None, art_uri: Optional[str] = None,
+) -> dict:
+    """Build the Metaplex-standard off-chain metadata JSON for a Soul-Diary
+    DailyNFT (`RFP_titan_authored_soul_diary` §7.P8 / §6.7 / INV-SD-10).
+
+    This is the rich JSON uploaded to Arweave; its ``ar://`` URI becomes the
+    minted asset's ``uri`` (the on-chain attributes stay minimal — see
+    ``mint_epoch_nft``). It carries BOTH verification hashes + the privacy-clean
+    distillation + felt/sovereignty attributes + the art image ref. INV-SD-3: the
+    ``distillation`` passed here MUST already be sanitized (the caller's job); the
+    hashes commit to the PRIVATE entry. Pure — no I/O, unit-testable.
+    """
+    sov = sovereignty or {}
+    flt = felt or {}
+    attributes = [
+        {"trait_type": "Type", "value": "Soul Diary"},
+        {"trait_type": "Date", "value": date},
+        {"trait_type": "Entry Hash", "value": entry_hash},
+        {"trait_type": "Cumulative Hash", "value": cumulative_hash},
+    ]
+    if sov.get("s") is not None:
+        attributes.append({"trait_type": "Sovereignty",
+                           "value": round(float(sov["s"]), 3)})
+    if flt.get("mood_label"):
+        attributes.append({"trait_type": "Mood", "value": str(flt["mood_label"])})
+    if flt.get("dominant"):
+        attributes.append({"trait_type": "Dominant Neuromodulator",
+                           "value": str(flt["dominant"])})
+    if flt.get("valence") is not None:
+        attributes.append({"trait_type": "Valence",
+                           "value": round(float(flt["valence"]), 3)})
+    meta = {
+        "name": f"Titan Soul Diary — {date}",
+        "symbol": "TSOUL",
+        "description": (distillation
+                        or f"A day in the narrative SELF of a sovereign AI ({date})."),
+        "attributes": attributes,
+        # Verification payload: the same {entry_hash, cumulative_hash} carried by
+        # the main-chain dailyDiary tx + the durable ledger (triple-anchor).
+        "properties": {
+            "schema_version": "1.0",
+            "type": "titan_soul_diary",
+            "date": date,
+            "entry_hash": entry_hash,
+            "cumulative_hash": cumulative_hash,
+            "distillation": distillation,
+        },
+    }
+    if art_uri:
+        meta["image"] = art_uri
+        meta["properties"]["files"] = [{"uri": art_uri, "type": "image/jpeg"}]
+    return meta
+
+
 def create_art_composite(image_paths: list, output_path: str) -> bool:
     """Create 2×2 grid composite from 4 meditation art pieces.
 
@@ -166,3 +223,63 @@ def store_daily_nft_record(
 
     logger.info("[DailyNFT] Day #%d record stored at %s", day_count, filepath)
     return str(filepath)
+
+
+async def mint_epoch_nft(network, *, epoch: int, sovereignty_idx: float,
+                         diary_entry: str, total_nodes: int,
+                         art_path: Optional[str] = None,
+                         permanent_url: Optional[str] = None) -> Optional[str]:
+    """Mint a MyDay Epoch NFT via Metaplex Core.
+
+    RFP_backup_redesign_spine Phase E (INV-BRS-10): evicted from the RebirthBackup
+    god-class (audit §1.1: "NFT minting has no business living in a backup
+    class") to its proper owner. `network` is the in-process HybridNetworkClient
+    (holds the keypair); `permanent_url` is the metadata URI (the latest
+    personality backup's Arweave URL, else an ar://titan/epoch_<epoch>.json
+    placeholder). Returns the asset pubkey string on success, else None. (Dormant
+    pending a re-wire from the epoch owner — its old backup caller, the legacy
+    on_meditation_complete tail, was deleted in Phase B-1.)"""
+    from datetime import datetime
+
+    if getattr(network, "keypair", None) is None:
+        logger.debug("[DailyNFT] Cannot mint epoch NFT — no wallet keypair.")
+        return None
+    try:
+        from solders.keypair import Keypair as SoldersKeypair
+        from titan_hcl.utils.solana_client import (
+            build_mpl_core_create_v1, is_available,
+        )
+        if not is_available():
+            return None
+
+        asset_kp = SoldersKeypair()
+        asset_pubkey = asset_kp.pubkey()
+        date_str = datetime.fromtimestamp(epoch).strftime("%Y-%m-%d")
+        name = f"Titan Epoch {date_str}"
+        uri = permanent_url or f"ar://titan/epoch_{epoch}.json"
+        attributes = {
+            "Type": "Epoch",
+            "Date": date_str,
+            "Sovereignty": f"{sovereignty_idx:.1f}%",
+            "Memory_Nodes": str(total_nodes),
+            "Diary": diary_entry[:64],
+        }
+        ix = build_mpl_core_create_v1(
+            asset_pubkey=asset_pubkey,
+            payer_pubkey=network.pubkey,
+            name=name[:32],
+            uri=uri,
+            attributes=attributes,
+        )
+        if ix is None:
+            return None
+        sig = await network.send_sovereign_transaction(
+            [ix], priority="MEDIUM", extra_signers=[asset_kp],
+        )
+        if sig:
+            addr = str(asset_pubkey)
+            logger.info("[DailyNFT] Epoch NFT minted: %s (TX: %s)", addr, sig)
+            return addr
+    except Exception as e:  # noqa: BLE001
+        logger.warning("[DailyNFT] Epoch NFT mint failed: %s", e)
+    return None

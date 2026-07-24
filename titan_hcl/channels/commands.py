@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Callable, Awaitable, Optional
 
 import httpx
+from titan_hcl.params import get_params, load_titan_params
 
 logger = logging.getLogger(__name__)
 
@@ -52,8 +53,7 @@ class CommandRegistry:
     def _load_maker_ids(self) -> None:
         """Load registered maker platform IDs from config."""
         try:
-            from titan_hcl.config_loader import load_titan_config
-            cfg = load_titan_config()
+            cfg = load_titan_params()
             maker_ids = cfg.get("channels", {}).get("maker_platform_ids", "")
             if maker_ids:
                 self._maker_ids = {mid.strip() for mid in maker_ids.split(",") if mid.strip()}
@@ -308,8 +308,7 @@ class CommandRegistry:
 
     async def _cmd_wallet(self, args: str, user_id: str) -> str:
         try:
-            from titan_hcl.config_loader import load_titan_config
-            cfg = load_titan_config()
+            cfg = load_titan_params()
             network_cfg = cfg.get("network", {})
             solana_network = network_cfg.get("solana_network", "devnet")
 
@@ -386,8 +385,7 @@ class CommandRegistry:
 
     async def _cmd_maker(self, args: str, user_id: str) -> str:
         try:
-            from titan_hcl.config_loader import load_titan_config
-            cfg = load_titan_config()
+            cfg = load_titan_params()
             network = cfg.get("network", {})
             twitter = cfg.get("twitter_social", {})
 
@@ -450,12 +448,11 @@ class CommandRegistry:
 
     async def _cmd_settings(self, args: str, user_id: str) -> str:
         try:
-            from titan_hcl.config_loader import load_titan_config
             config_path = _PROJECT_ROOT / "titan_hcl" / "config.toml"
             # Read the merged view (config.toml + ~/.titan/secrets.toml) for display.
             # Writes below still go to config.toml; sensitive-key writes are refused
             # with a pointer to ~/.titan/secrets.toml.
-            cfg = load_titan_config()
+            cfg = load_titan_params()
 
             if not args:
                 # List top-level sections
@@ -539,13 +536,10 @@ class CommandRegistry:
             new_raw = pattern.sub(replacement, raw, count=1)
             config_path.write_text(new_raw, encoding="utf-8")
 
-            # Signal hot-reload
-            try:
-                async with httpx.AsyncClient(timeout=5.0) as client:
-                    await client.post(f"{self.titan_url}/maker/reload-config",
-                                      headers={"X-Titan-Internal-Key": _get_internal_key()})
-            except Exception:
-                pass  # Best-effort reload
+            # Hot-reload is automatic now (RFP_config_as_shm_state §7.C): the in-kernel
+            # config daemon watches config.toml's mtime and re-seeds the affected SHM
+            # section slots within ~1s; workers re-apply on their heartbeat. No reload
+            # signal is sent (the old POST /maker/reload-config had no route — it 404'd).
 
             return f"Updated [{section_name}] {key} = {_mask_sensitive(key, new_val)}"
 
@@ -683,7 +677,6 @@ def _mask_sensitive(key: str, value) -> str:
 def _get_internal_key() -> str:
     """Load internal API key from merged config."""
     try:
-        from titan_hcl.config_loader import load_titan_config
-        return load_titan_config().get("api", {}).get("internal_key", "") or ""
+        return get_params("api").get("internal_key", "") or ""
     except Exception:
         return ""

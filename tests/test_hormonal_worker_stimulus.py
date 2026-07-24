@@ -87,19 +87,16 @@ class TestHormonalWorkerWiring:
             or "accumulate(stimulus" in src
 
     def test_broadcast_topics_extends_for_hormonal(self):
-        """plugin.py wires HORMONE_STIMULUS into hormonal_module
-        broadcast_topics per B.7."""
-        import inspect
-        from titan_hcl.core import plugin
-        src = inspect.getsource(plugin.TitanHCL._register_workers) \
-            if hasattr(plugin.TitanHCL, "_register_workers") \
-            else inspect.getsource(plugin)
-        # Either the helper is named differently — fall back to module source.
-        if "_HORMONAL_WORKER_BROADCAST_TOPICS" not in src:
-            with open(plugin.__file__) as f:
-                src = f.read()
+        """module_catalog.py wires HORMONE_STIMULUS into hormonal_module
+        broadcast_topics (registration moved from plugin.py to module_catalog.py).
+        HORMONE_CONSUME is deliberately NOT on hormonal_module — EXPRESSION
+        consumption is applied by cognitive_worker against the NNS hormonal
+        instance expression actually reads (2026-06-01 correction)."""
+        from titan_hcl import module_catalog
+        with open(module_catalog.__file__) as f:
+            src = f.read()
         assert "_HORMONAL_WORKER_BROADCAST_TOPICS" in src
-        assert "bus.HORMONE_STIMULUS" in src
+        assert "_bus_constants.HORMONE_STIMULUS" in src
 
 
 # ── ns_worker producer side (B.6) ────────────────────────────────────
@@ -118,11 +115,44 @@ class TestNsWorkerProducer:
         assert "hormone_name" in src
         assert "IMPULSE" in src
 
+    def test_cognitive_worker_consumes_hormone_consume_into_nns(self):
+        """cognitive_worker handles HORMONE_CONSUME by depleting each named
+        hormone in the NNS HormonalSystem (neural_nervous_system._hormonal) —
+        the nns_hormonal_state.bin instance expression_worker reads. This is
+        the corrected target (2026-06-01); hormonal_worker's separate instance
+        the urge never reads, so consuming there had no effect."""
+        import inspect
+        from titan_hcl import bus
+        from titan_hcl.modules import cognitive_worker as cw
+        src = inspect.getsource(cw)
+        assert "bus.HORMONE_CONSUME" in src
+        assert "_hormonal" in src and ".consume(" in src
+        assert bus.HORMONE_CONSUME in cw._COGNITIVE_WORKER_SUBSCRIBE_TOPICS
+
+    def test_hormonal_worker_does_not_consume_hormone_consume(self):
+        """Regression: hormonal_worker must NOT handle HORMONE_CONSUME (it owns
+        a different hormonal_state.bin instance the expression urge never reads
+        — routing consumption there did nothing)."""
+        import inspect
+        from titan_hcl.modules import hormonal_worker as hw
+        src = inspect.getsource(hw)
+        assert "if msg_type == bus.HORMONE_CONSUME" not in src
+
+    def test_expression_worker_emits_hormone_consume(self):
+        """expression_worker publishes HORMONE_CONSUME (dst='all', like the
+        sibling NS_REWARD emit) with the per-fire consumption dict; cognitive_worker's
+        broadcast filter selects it."""
+        import inspect
+        from titan_hcl.modules import expression_worker as ew
+        src = inspect.getsource(ew)
+        assert "bus.HORMONE_CONSUME" in src
+
     def test_broadcast_topics_extends_for_ns(self):
-        """plugin.py wires ACTION_RESULT into ns_module broadcast_topics
-        per B.4 + B.12."""
-        from titan_hcl.core import plugin
-        with open(plugin.__file__) as f:
+        """module_catalog.py wires ACTION_RESULT into ns_module
+        broadcast_topics per B.4 + B.12 (worker registration moved from
+        plugin.py to module_catalog.py)."""
+        from titan_hcl import module_catalog
+        with open(module_catalog.__file__) as f:
             src = f.read()
         assert "_NS_WORKER_BROADCAST_TOPICS" in src
-        assert "bus.ACTION_RESULT" in src
+        assert "_bus_constants.ACTION_RESULT" in src

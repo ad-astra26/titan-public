@@ -70,6 +70,99 @@ VAULT_PROGRAM_ID = "52an8WjtfxpkCqZZ1AYFkaDTGb4RyNFFD9VQRVdxcpJw"
 # PDA seed for Titan vault accounts — MUST match b"titan_vault" in lib.rs
 VAULT_PDA_SEED = b"titan_vault"
 
+# ---------------------------------------------------------------------------
+# Light Protocol — v1 CPI system accounts (for compress_memory_batch /
+# append_epoch_snapshot ZK-compressed writes)
+# ---------------------------------------------------------------------------
+# These are network-agnostic (identical devnet + mainnet-beta) and pinned in
+# the light-sdk 0.23 / light-compressed-account 0.11 crate constants. VERIFIED
+# 2026-06-15 against the vendored crate `constants.rs` + on-chain PDA derivation
+# (see titan-docs/PLAN_zk_vault_proof_completion.md + memory/solana_zk_compression.md).
+# NOTE: the account-compression AUTHORITY below (HwXnGK3t…) is the 0.23-SDK
+# value — it deliberately DIFFERS from the zkcompression.com docs page (HZH7qS…),
+# which is for a different deployment context and would mismatch the v1 CPI.
+LIGHT_SYSTEM_PROGRAM_ID = "SySTEM1eSU2p4BGQfQpimFEWWSC1XDFeun3Nqzz3rT7"
+LIGHT_ACCOUNT_COMPRESSION_PROGRAM_ID = "compr6CUsB5m2jS4Y3831ztGSTnDpnKJTKS95d64XVq"
+LIGHT_ACCOUNT_COMPRESSION_AUTHORITY = "HwXnGK3tPkkVY6P439H2p68AxpeuWXd5PcrAxFpbmfbA"
+LIGHT_REGISTERED_PROGRAM_PDA = "35hkDgaAKwMCaxRz2ocSZ6NaUrtKkyNqU6c4RV3tYJRh"
+LIGHT_NOOP_PROGRAM_ID = "noopb9bkMVfRPU8AsbpTUg8AQkHtKwMYZiFUjNRtMmV"
+# Public V1 (concurrent / ZK) state tree + its nullifier queue. Documented
+# defaults; public trees CAN rotate, so callers may override at runtime. The
+# output-only create path only needs the state tree (nullifier queue is for
+# spending/nullifying inputs, which these instructions never do).
+LIGHT_V1_STATE_TREE = "smt2rJAFdyJJupwMKAqTNAJwvjhmiZ4JYGZmbVRw1Ho"
+LIGHT_V1_NULLIFIER_QUEUE = "nfq2hgS7NYemXsFaFUCe3EMXSDSfnZnAe27jC6aPP1X"
+# CPI-signer PDA seed — MUST match derive_light_cpi_signer!(..) in lib.rs.
+LIGHT_CPI_AUTHORITY_SEED = b"cpi_authority"
+
+
+def derive_light_cpi_authority(program_id_str: str = None) -> Optional["Pubkey"]:
+    """Derive the program's Light CPI-authority PDA = PDA([b"cpi_authority"], program_id).
+
+    This is the per-program signer Light expects at remaining_accounts[1]; it is
+    NOT a network constant — it is derived from the vault program ID.
+    """
+    if not _SOLANA_AVAILABLE:
+        return None
+    try:
+        program_id = Pubkey.from_string(program_id_str or VAULT_PROGRAM_ID)
+        pda, _bump = Pubkey.find_program_address([LIGHT_CPI_AUTHORITY_SEED], program_id)
+        return pda
+    except Exception as e:  # noqa: BLE001
+        logger.error("[SolanaClient] Failed to derive Light CPI authority: %s", e)
+        return None
+
+
+def build_light_v1_remaining_accounts(
+    program_id_str: str = None,
+    state_tree_str: str = None,
+) -> Optional[list]:
+    """Build the Light Protocol v1 CPI `remaining_accounts` for an OUTPUT-ONLY,
+    addressless compressed-account create (compress_memory_batch /
+    append_epoch_snapshot).
+
+    Order is fixed by light-sdk 0.23 `cpi::v1::CpiAccounts` (8 system accounts +
+    1 output state-tree). The signer/fee-payer (authority) is passed as a NAMED
+    account by the instruction builder — it is NOT included here. `output_tree_index`
+    in the instruction data must select the state tree's slot within the tree
+    sub-slice (index 0 → the single state tree at position 8).
+
+    Returns the list of AccountMeta, or None if the SDK is unavailable / a pubkey
+    is malformed.
+    """
+    if not _SOLANA_AVAILABLE:
+        return None
+    try:
+        cpi_authority = derive_light_cpi_authority(program_id_str)
+        if cpi_authority is None:
+            return None
+        invoking_program = Pubkey.from_string(program_id_str or VAULT_PROGRAM_ID)
+        state_tree = Pubkey.from_string(state_tree_str or LIGHT_V1_STATE_TREE)
+
+        def ro(pubkey_str):
+            return AccountMeta(
+                pubkey=Pubkey.from_string(pubkey_str),
+                is_signer=False, is_writable=False,
+            )
+
+        return [
+            ro(LIGHT_SYSTEM_PROGRAM_ID),                       # 0
+            AccountMeta(pubkey=cpi_authority,                  # 1
+                        is_signer=False, is_writable=False),
+            ro(LIGHT_REGISTERED_PROGRAM_PDA),                  # 2
+            ro(LIGHT_NOOP_PROGRAM_ID),                         # 3
+            ro(LIGHT_ACCOUNT_COMPRESSION_AUTHORITY),           # 4
+            ro(LIGHT_ACCOUNT_COMPRESSION_PROGRAM_ID),          # 5
+            AccountMeta(pubkey=invoking_program,               # 6
+                        is_signer=False, is_writable=False),
+            ro(SYSTEM_PROGRAM_ID),                             # 7
+            AccountMeta(pubkey=state_tree,                     # 8 (output_tree_index=0)
+                        is_signer=False, is_writable=True),
+        ]
+    except Exception as e:  # noqa: BLE001
+        logger.error("[SolanaClient] Failed to build Light v1 remaining accounts: %s", e)
+        return None
+
 # Anchor instruction discriminators (from IDL — SHA256("global:<instruction_name>")[:8])
 _VAULT_IX_INITIALIZE = bytes([48, 191, 163, 44, 71, 129, 63, 164])
 _VAULT_IX_COMMIT_STATE = bytes([201, 80, 148, 145, 9, 196, 225, 56])
@@ -227,6 +320,23 @@ def build_compute_budget_instruction(
         )
     except Exception as e:
         logger.error("[SolanaClient] Failed to build compute budget instruction: %s", e)
+        return None
+
+
+def build_compute_unit_limit_instruction(units: int) -> Optional["Instruction"]:
+    """Build a ComputeBudget **SetComputeUnitLimit** instruction (raises the
+    200k-CU default cap). Required for the ZK-Vault SovereignState create/update —
+    the addressed create + on-chain Groth16 verify + InsertIntoQueues exceeds 200k
+    (devnet-measured: 200k default failed mid-InsertIntoQueues). Discriminator
+    byte 2 + u32 LE units (max 1,400,000)."""
+    if not _SOLANA_AVAILABLE:
+        return None
+    try:
+        program_id = Pubkey.from_string(COMPUTE_BUDGET_PROGRAM_ID)
+        data = bytes([2]) + int(units).to_bytes(4, byteorder="little")
+        return Instruction(program_id=program_id, accounts=[], data=data)
+    except Exception as e:  # noqa: BLE001
+        logger.error("[SolanaClient] Failed to build compute unit limit instruction: %s", e)
         return None
 
 
@@ -567,6 +677,26 @@ LIGHT_COMPRESSION_PROGRAM_ID = "compr6CUsB5m2jS4Y3831ztGSTnDpnKJTKS95d64XVq"
 # Anchor discriminators for ZK compression instructions (from IDL build)
 _VAULT_IX_COMPRESS_MEMORY_BATCH = bytes([105, 76, 210, 140, 189, 129, 57, 135])
 _VAULT_IX_APPEND_EPOCH_SNAPSHOT = bytes([213, 217, 65, 120, 202, 70, 5, 131])
+# E2 — the running canonical sovereign-state account (SNARK-per-write).
+# anchor global discriminators = sha256("global:<name>")[:8] (pattern verified
+# vs _VAULT_IX_APPEND_EPOCH_SNAPSHOT). See RFP_zk_vault_snark_per_write.md §7.
+_VAULT_IX_CREATE_SOVEREIGN_STATE = bytes([223, 34, 252, 254, 61, 152, 166, 36])
+_VAULT_IX_UPDATE_SOVEREIGN_STATE = bytes([86, 247, 246, 161, 125, 6, 201, 176])
+
+# Light v1 ADDRESS tree + queue (canonical public infra; the actual tree used is
+# taken from the live Photon proof per write — these are fallback/derivation
+# reference only). v1 address tree per light-sdk address.rs:66 doc example.
+# 🚩 [I]-VERIFY-ON-DEVNET: these two are from a crate DOC EXAMPLE, NOT traced
+# live. The derived address is bound to the address-tree pubkey, so a wrong tree
+# = wrong address = genesis create FAILS. Trace the real canonical v1 address
+# tree/queue against the live devnet Photon indexer BEFORE the genesis tx (and
+# before ANY mainnet spend). The crate's v2 example uses a DIFFERENT tree
+# (amt2kaJA…) with the same queue — version ambiguity is real. (RFP §7.B live-[I].)
+LIGHT_V1_ADDRESS_TREE = "amt1Ayt45jfbdw5YSo7iz6WZxUmnZsQTYXy82hVwyC2"
+LIGHT_V1_ADDRESS_QUEUE = "aq1S9z4reTSQAdgWHGD2zDaS39sjGrAxbR31vxJ2F4F"
+# SovereignState canonical address seed prefix — MUST match lib.rs
+# create_sovereign_state derive_address seeds.
+_SOVEREIGN_STATE_SEED = b"sovereign_state"
 
 
 def compute_batch_root(memory_hashes: List[bytes]) -> bytes:
@@ -617,26 +747,35 @@ def build_compress_memory_batch_instruction(
     proof_bytes: bytes = None,
     merkle_context: dict = None,
     program_id_str: str = None,
+    state_tree_str: str = None,
 ) -> Optional["Instruction"]:
     """
-    Build the compress_memory_batch instruction with ZK proof context.
+    Build the complete compress_memory_batch instruction (ZK-compressed write).
 
-    This builds only the instruction data portion. The full remaining accounts
-    (Light Protocol system accounts + tree accounts) must be appended by the
-    caller based on the Photon validity proof response.
+    Creates an OUTPUT-ONLY, addressless Light compressed account, so NO validity
+    proof is required (the on-chain Light system program rejects a proof when
+    there is nothing to prove — `ProofIsSome`/6018). `proof_bytes` therefore
+    defaults to None → Borsh `Option::None`, which the program maps to
+    `ValidityProof(None)`. The Light v1 system `remaining_accounts` are appended
+    here (8 system accounts + 1 output state tree), so the caller can send the
+    returned instruction directly.
 
     Args:
-        authority_pubkey: The Titan's wallet Pubkey.
+        authority_pubkey: The Titan's wallet Pubkey (named signer / fee payer).
         batch_root: 32-byte Merkle root of memory hashes.
         node_count: Number of memories in the batch.
         epoch_id: Meditation cycle number.
         sovereignty_score: Basis points (0-10000).
-        proof_bytes: 128-byte Groth16 proof (a:32 + b:64 + c:32). None for empty proof.
-        merkle_context: Tree addresses and indices from Photon (unused in data, used by caller for accounts).
+        proof_bytes: 128-byte Groth16 proof (a:32 + b:64 + c:32). None (default)
+            for the output-only path — see above.
+        merkle_context: Reserved (Photon tree context); unused for output-only.
         program_id_str: Override vault program ID.
+        state_tree_str: Override the Light V1 state tree (defaults to the
+            documented public tree).
 
     Returns:
-        Instruction object (without remaining accounts), or None if SDK unavailable.
+        Complete Instruction (with Light remaining accounts), or None if SDK
+        unavailable / accounts could not be built.
     """
     if not _SOLANA_AVAILABLE or authority_pubkey is None:
         return None
@@ -674,15 +813,22 @@ def build_compress_memory_batch_instruction(
             + struct.pack("<H", node_count)
             + struct.pack("<Q", epoch_id)
             + struct.pack("<H", sovereignty_score)
-            + bytes([0])  # output_tree_index — set by caller or default 0
+            + bytes([0])  # output_tree_index = 0 → the state tree at tree-slot 0
         )
+
+        remaining = build_light_v1_remaining_accounts(program_id_str, state_tree_str)
+        if remaining is None:
+            logger.error("[SolanaClient] compress_memory_batch: Light remaining accounts unavailable")
+            return None
+
+        accounts = [
+            AccountMeta(pubkey=vault_pda, is_signer=False, is_writable=False),
+            AccountMeta(pubkey=authority_pubkey, is_signer=True, is_writable=True),
+        ] + remaining
 
         return Instruction(
             program_id=program_id,
-            accounts=[
-                AccountMeta(pubkey=vault_pda, is_signer=False, is_writable=False),
-                AccountMeta(pubkey=authority_pubkey, is_signer=True, is_writable=True),
-            ],
+            accounts=accounts,
             data=data,
         )
     except Exception as e:
@@ -699,22 +845,30 @@ def build_append_epoch_snapshot_instruction(
     proof_bytes: bytes = None,
     merkle_context: dict = None,
     program_id_str: str = None,
+    state_tree_str: str = None,
 ) -> Optional["Instruction"]:
     """
-    Build the append_epoch_snapshot instruction with ZK proof context.
+    Build the complete append_epoch_snapshot instruction (ZK-compressed write).
+
+    Like compress_memory_batch this creates an OUTPUT-ONLY, addressless Light
+    compressed account → NO validity proof required (`proof_bytes=None` →
+    `ValidityProof(None)`), and the Light v1 system `remaining_accounts` are
+    appended here so the instruction can be sent directly.
 
     Args:
-        authority_pubkey: The Titan's wallet Pubkey.
+        authority_pubkey: The Titan's wallet Pubkey (named signer / fee payer).
         state_root: 32-byte full cognitive state root.
         memory_count: Total memories at this point.
         sovereignty_score: Basis points (0-10000).
         shadow_url_hash: 32-byte SHA-256 hash of Shadow Drive archive.
-        proof_bytes: 128-byte Groth16 proof. None for empty proof.
-        merkle_context: Tree addresses and indices from Photon.
+        proof_bytes: 128-byte Groth16 proof. None (default) for the output-only path.
+        merkle_context: Reserved (Photon tree context); unused for output-only.
         program_id_str: Override vault program ID.
+        state_tree_str: Override the Light V1 state tree.
 
     Returns:
-        Instruction object (without remaining accounts), or None if SDK unavailable.
+        Complete Instruction (with Light remaining accounts), or None if SDK
+        unavailable / accounts could not be built.
     """
     if not _SOLANA_AVAILABLE or authority_pubkey is None:
         return None
@@ -751,19 +905,322 @@ def build_append_epoch_snapshot_instruction(
             + struct.pack("<Q", memory_count)
             + struct.pack("<H", sovereignty_score)
             + shadow_url_hash
-            + bytes([0])
+            + bytes([0])  # output_tree_index = 0 → the state tree at tree-slot 0
         )
+
+        remaining = build_light_v1_remaining_accounts(program_id_str, state_tree_str)
+        if remaining is None:
+            logger.error("[SolanaClient] append_epoch_snapshot: Light remaining accounts unavailable")
+            return None
+
+        accounts = [
+            AccountMeta(pubkey=vault_pda, is_signer=False, is_writable=False),
+            AccountMeta(pubkey=authority_pubkey, is_signer=True, is_writable=True),
+        ] + remaining
 
         return Instruction(
             program_id=program_id,
-            accounts=[
-                AccountMeta(pubkey=vault_pda, is_signer=False, is_writable=False),
-                AccountMeta(pubkey=authority_pubkey, is_signer=True, is_writable=True),
-            ],
+            accounts=accounts,
             data=data,
         )
     except Exception as e:
         logger.error("[SolanaClient] Failed to build append_epoch_snapshot: %s", e)
+        return None
+
+
+# ---------------------------------------------------------------------------
+# E2 — SovereignState (the running canonical SNARK-per-write account)
+# RFP_zk_vault_snark_per_write.md §7.A/§7.B. Addressed compressed account:
+#   genesis = create_sovereign_state (non-inclusion proof + address tree/queue)
+#   each subsequent write = update_sovereign_state (new_mut, inclusion proof)
+# ---------------------------------------------------------------------------
+
+def derive_light_v1_address(
+    authority_pubkey,
+    address_tree_str: str = None,
+    program_id_str: str = None,
+) -> Optional[bytes]:
+    """Compute the Titan's canonical SovereignState compressed-account address —
+    the SAME 32-byte address the program derives on-chain via light-sdk v1
+    `derive_address([b"sovereign_state", authority], address_tree, program_id)`
+    (Keccak-based, NOT Poseidon; `light-sdk-types-0.23/address.rs:38-55`).
+
+    Needed CLIENT-side only to request the genesis non-inclusion proof from
+    Photon (`getValidityProof` new-address). Validated byte-exact against the
+    crate test vectors in `tests/test_zk_vault_sovereign_state.py`.
+
+    Returns the 32-byte address, or None if the SDK is unavailable / inputs bad.
+    """
+    if not _SOLANA_AVAILABLE or authority_pubkey is None:
+        return None
+    try:
+        from titan_hcl.utils._keccak import keccak256
+        program_id = Pubkey.from_string(program_id_str or VAULT_PROGRAM_ID)
+        address_tree = Pubkey.from_string(address_tree_str or LIGHT_V1_ADDRESS_TREE)
+        prog_b = bytes(program_id)
+        auth_b = bytes(authority_pubkey)
+        tree_b = bytes(address_tree)
+        # address_seed = keccak(program_id ‖ seed ‖ authority)[0:=0]  (legacy variant, no bump)
+        seed = bytearray(keccak256(prog_b + _SOVEREIGN_STATE_SEED + auth_b))
+        seed[0] = 0
+        # address = keccak(address_tree ‖ address_seed ‖ 0xFF)[0:=0]  (const_array variant w/ bump)
+        addr = bytearray(keccak256(tree_b + bytes(seed) + bytes([0xFF])))
+        addr[0] = 0
+        return bytes(addr)
+    except Exception as e:  # noqa: BLE001
+        logger.error("[SolanaClient] derive_light_v1_address failed: %s", e)
+        return None
+
+
+def _light_v1_system_accounts(program_id_str: str = None) -> Optional[list]:
+    """The 8 canonical Light v1 system accounts (get_light_system_account_metas
+    order) — the shared prefix of every v1 CPI remaining-accounts list. Packed
+    (tree/queue/address) accounts are appended by the caller at offset 8."""
+    if not _SOLANA_AVAILABLE:
+        return None
+    cpi_authority = derive_light_cpi_authority(program_id_str)
+    if cpi_authority is None:
+        return None
+    invoking_program = Pubkey.from_string(program_id_str or VAULT_PROGRAM_ID)
+
+    def ro(pubkey_str):
+        return AccountMeta(pubkey=Pubkey.from_string(pubkey_str),
+                           is_signer=False, is_writable=False)
+
+    return [
+        ro(LIGHT_SYSTEM_PROGRAM_ID),                  # 0
+        AccountMeta(pubkey=cpi_authority, is_signer=False, is_writable=False),  # 1
+        ro(LIGHT_REGISTERED_PROGRAM_PDA),             # 2
+        ro(LIGHT_NOOP_PROGRAM_ID),                    # 3
+        ro(LIGHT_ACCOUNT_COMPRESSION_AUTHORITY),      # 4
+        ro(LIGHT_ACCOUNT_COMPRESSION_PROGRAM_ID),     # 5
+        AccountMeta(pubkey=invoking_program, is_signer=False, is_writable=False),  # 6
+        ro(SYSTEM_PROGRAM_ID),                        # 7
+    ]
+
+
+def _writable(pubkey_str):
+    return AccountMeta(pubkey=Pubkey.from_string(pubkey_str),
+                       is_signer=False, is_writable=True)
+
+
+def build_create_sovereign_state_instruction(
+    authority_pubkey,
+    *,
+    proof_bytes: bytes,
+    address_merkle_tree_index: int,
+    address_queue_index: int,
+    address_root_index: int,
+    state_root: bytes,
+    memory_count: int,
+    sovereignty_score: int,
+    shadow_url_hash: bytes,
+    output_tree_index: int = 0,
+    output_state_tree_str: str = None,
+    address_tree_str: str = None,
+    address_queue_str: str = None,
+    program_id_str: str = None,
+) -> Optional["Instruction"]:
+    """GENESIS: addressed create with a REQUIRED non-inclusion proof (INV-ZKW-3).
+
+    Instruction data: disc + Some(128B proof) + PackedAddressTreeInfo
+    {addr_mt_index:u8, addr_q_index:u8, root_index:u16} + output_tree_index:u8
+    + state_root[32] + memory_count:u64 + sovereignty:u16 + shadow_url_hash[32].
+    (epoch_number is read on-chain from vault.commit_count — not a client arg.)
+    Accounts: [vault_pda, authority] + 8 system + [output_state_tree(8),
+    address_tree(9), address_queue(10)] (§7.B CREATE ordering).
+    """
+    if not _SOLANA_AVAILABLE or authority_pubkey is None:
+        return None
+    if not proof_bytes or len(proof_bytes) != 128:
+        logger.error("[SolanaClient] create_sovereign_state requires a 128-byte proof")
+        return None
+    if len(state_root) != 32 or len(shadow_url_hash) != 32:
+        logger.error("[SolanaClient] state_root and shadow_url_hash must be 32 bytes each.")
+        return None
+    try:
+        program_id = Pubkey.from_string(program_id_str or VAULT_PROGRAM_ID)
+        pda_result = derive_vault_pda(authority_pubkey, program_id_str)
+        if pda_result is None:
+            return None
+        vault_pda, _ = pda_result
+
+        data = (
+            _VAULT_IX_CREATE_SOVEREIGN_STATE
+            + bytes([1]) + proof_bytes                       # Option::Some(proof)
+            + bytes([address_merkle_tree_index & 0xFF])      # PackedAddressTreeInfo.address_merkle_tree_pubkey_index
+            + bytes([address_queue_index & 0xFF])            # .address_queue_pubkey_index
+            + struct.pack("<H", address_root_index)          # .root_index
+            + bytes([output_tree_index & 0xFF])
+            + state_root
+            + struct.pack("<Q", memory_count)
+            + struct.pack("<H", sovereignty_score)
+            + shadow_url_hash
+        )
+
+        system = _light_v1_system_accounts(program_id_str)
+        if system is None:
+            logger.error("[SolanaClient] create_sovereign_state: system accounts unavailable")
+            return None
+        packed = [
+            _writable(output_state_tree_str or LIGHT_V1_STATE_TREE),     # packed idx 0 → remaining[8]
+            _writable(address_tree_str or LIGHT_V1_ADDRESS_TREE),        # packed idx 1 → remaining[9]
+            _writable(address_queue_str or LIGHT_V1_ADDRESS_QUEUE),      # packed idx 2 → remaining[10]
+        ]
+        accounts = [
+            AccountMeta(pubkey=vault_pda, is_signer=False, is_writable=False),
+            AccountMeta(pubkey=authority_pubkey, is_signer=True, is_writable=True),
+        ] + system + packed
+
+        return Instruction(program_id=program_id, accounts=accounts, data=data)
+    except Exception as e:  # noqa: BLE001
+        logger.error("[SolanaClient] Failed to build create_sovereign_state: %s", e)
+        return None
+
+
+def build_update_sovereign_state_instruction(
+    authority_pubkey,
+    *,
+    proof_bytes: bytes,
+    old_state: dict,
+    address: bytes,
+    leaf_index: int,
+    root_index: int,
+    prove_by_index: bool = False,
+    merkle_tree_index: int = 0,
+    queue_index: int = 1,
+    output_state_tree_index: int = 0,
+    state_root: bytes,
+    memory_count: int,
+    sovereignty_score: int,
+    shadow_url_hash: bytes,
+    state_tree_str: str = None,
+    nullifier_queue_str: str = None,
+    program_id_str: str = None,
+) -> Optional["Instruction"]:
+    """UPDATE: new_mut consume+recreate with a REQUIRED inclusion proof (INV-ZKW-2).
+
+    Instruction data: disc + Some(128B proof) + CompressedAccountMeta
+    {tree_info(root_index:u16, prove_by_index:bool, mt_index:u8, q_index:u8,
+    leaf_index:u32), address[32], output_state_tree_index:u8} + old_state
+    (SovereignState borsh, 122B — the program re-hashes it to prove the input)
+    + new state_root[32] + memory_count:u64 + sovereignty:u16 + shadow_url_hash[32].
+    (epoch_number is read on-chain from vault.commit_count — not a client arg.)
+    Accounts: [vault_pda, authority] + 8 system + [state_tree(8),
+    nullifier_queue(9)] (§7.B UPDATE ordering).
+    """
+    if not _SOLANA_AVAILABLE or authority_pubkey is None:
+        return None
+    if not proof_bytes or len(proof_bytes) != 128:
+        logger.error("[SolanaClient] update_sovereign_state requires a 128-byte proof")
+        return None
+    if len(state_root) != 32 or len(shadow_url_hash) != 32 or len(address) != 32:
+        logger.error("[SolanaClient] state_root/shadow_url_hash/address must be 32 bytes each.")
+        return None
+    try:
+        program_id = Pubkey.from_string(program_id_str or VAULT_PROGRAM_ID)
+        pda_result = derive_vault_pda(authority_pubkey, program_id_str)
+        if pda_result is None:
+            return None
+        vault_pda, _ = pda_result
+
+        old_blob = _serialize_sovereign_state(old_state)
+        if old_blob is None:
+            return None
+
+        # CompressedAccountMeta.tree_info = PackedStateTreeInfo (field order!)
+        tree_info = (
+            struct.pack("<H", root_index)                # root_index: u16
+            + bytes([1 if prove_by_index else 0])        # prove_by_index: bool
+            + bytes([merkle_tree_index & 0xFF])          # merkle_tree_pubkey_index: u8
+            + bytes([queue_index & 0xFF])                # queue_pubkey_index: u8
+            + struct.pack("<I", leaf_index)              # leaf_index: u32
+        )
+        account_meta = tree_info + address + bytes([output_state_tree_index & 0xFF])
+
+        data = (
+            _VAULT_IX_UPDATE_SOVEREIGN_STATE
+            + bytes([1]) + proof_bytes                   # Option::Some(proof)
+            + account_meta
+            + old_blob                                   # old_state: SovereignState (122B)
+            + state_root
+            + struct.pack("<Q", memory_count)
+            + struct.pack("<H", sovereignty_score)
+            + shadow_url_hash
+        )
+
+        system = _light_v1_system_accounts(program_id_str)
+        if system is None:
+            logger.error("[SolanaClient] update_sovereign_state: system accounts unavailable")
+            return None
+        packed = [
+            _writable(state_tree_str or LIGHT_V1_STATE_TREE),          # packed idx 0 → remaining[8]
+            _writable(nullifier_queue_str or LIGHT_V1_NULLIFIER_QUEUE),  # packed idx 1 → remaining[9]
+        ]
+        accounts = [
+            AccountMeta(pubkey=vault_pda, is_signer=False, is_writable=False),
+            AccountMeta(pubkey=authority_pubkey, is_signer=True, is_writable=True),
+        ] + system + packed
+
+        return Instruction(program_id=program_id, accounts=accounts, data=data)
+    except Exception as e:  # noqa: BLE001
+        logger.error("[SolanaClient] Failed to build update_sovereign_state: %s", e)
+        return None
+
+
+def _serialize_sovereign_state(s: dict) -> Optional[bytes]:
+    """Borsh-serialize a SovereignState (122B) from a decoded dict (hex strings
+    for the 32-byte fields). Field order MUST match lib.rs `SovereignState`."""
+    try:
+        authority = bytes.fromhex(s["authority"]) if isinstance(s["authority"], str) else bytes(s["authority"])
+        state_root = bytes.fromhex(s["state_root"]) if isinstance(s["state_root"], str) else bytes(s["state_root"])
+        shadow = bytes.fromhex(s["shadow_url_hash"]) if isinstance(s["shadow_url_hash"], str) else bytes(s["shadow_url_hash"])
+        if len(authority) != 32 or len(state_root) != 32 or len(shadow) != 32:
+            logger.error("[SolanaClient] _serialize_sovereign_state: 32-byte field wrong length")
+            return None
+        return (
+            authority
+            + struct.pack("<Q", int(s["epoch_number"]))
+            + state_root
+            + struct.pack("<Q", int(s["memory_count"]))
+            + struct.pack("<H", int(s["sovereignty_score"]))
+            + shadow
+            + struct.pack("<q", int(s["timestamp"]))
+        )
+    except Exception as e:  # noqa: BLE001
+        logger.error("[SolanaClient] _serialize_sovereign_state failed: %s", e)
+        return None
+
+
+def decode_sovereign_state(data: bytes) -> Optional[dict]:
+    """Decode raw SovereignState data from a Photon response (same 122-byte
+    Borsh layout as CompressedEpochSnapshot; distinguished on-chain by its own
+    LightDiscriminator). Robust to an 8-byte discriminator prefix is handled by
+    the caller trying both offsets."""
+    if not data or len(data) < 122:
+        return None
+    try:
+        offset = 0
+        authority = data[offset:offset + 32]; offset += 32
+        epoch_number = struct.unpack_from("<Q", data, offset)[0]; offset += 8
+        state_root = data[offset:offset + 32]; offset += 32
+        memory_count = struct.unpack_from("<Q", data, offset)[0]; offset += 8
+        sovereignty_score = struct.unpack_from("<H", data, offset)[0]; offset += 2
+        shadow_url_hash = data[offset:offset + 32]; offset += 32
+        timestamp = struct.unpack_from("<q", data, offset)[0]
+        return {
+            "type": "SovereignState",
+            "authority": authority.hex(),
+            "epoch_number": epoch_number,
+            "state_root": state_root.hex(),
+            "memory_count": memory_count,
+            "sovereignty_score": sovereignty_score,
+            "sovereignty_percent": round(sovereignty_score / 100, 2),
+            "shadow_url_hash": shadow_url_hash.hex(),
+            "timestamp": timestamp,
+        }
+    except Exception as e:  # noqa: BLE001
+        logger.error("[SolanaClient] Failed to decode SovereignState: %s", e)
         return None
 
 
@@ -1306,3 +1763,162 @@ async def fetch_mpl_core_asset(network_client, asset_pubkey_str: str) -> Optiona
     except Exception as e:
         logger.error("[SolanaClient] Failed to fetch MPL Core asset: %s", e)
         return None
+
+
+# ---------------------------------------------------------------------------
+# Live RPC read seam — Sovereign Resurrection chain walk (RFP 5J-3 / D3a)
+# ---------------------------------------------------------------------------
+# The sovereign resurrection engine (scripts/backup_restore_sovereign.py) walks
+# the Titan wallet's Solana signature history newest→oldest, then fetches each
+# transaction's SPL-Memo text to decode the v=3 backup chain. These are the two
+# read primitives it imports by name. They mirror wallet_observer.py's request
+# shape (httpx → JSON-RPC) but add FULL pagination (the resurrection walk needs
+# the entire history, not just the most recent page) and robust memo extraction
+# (jsonParsed instruction first, log-message fallback). Reads only — no signing.
+
+# Default public mainnet RPC (read-only, rate-limited). Production callers pass an
+# explicit rpc_url (premium endpoint from config) for the full historical walk.
+DEFAULT_MAINNET_RPC = "https://api.mainnet-beta.solana.com"
+
+# getSignaturesForAddress hard cap per call (Solana RPC limit).
+_SIG_PAGE_LIMIT = 1000
+
+
+async def _rpc_post(rpc_url: str, method: str, params: list) -> dict:
+    """POST a single JSON-RPC call; return the parsed JSON body.
+
+    Raises on transport error or a JSON-RPC ``error`` object so callers can tell
+    a genuine failure from an empty-but-successful result (never silent-None on
+    transport failure — that would mask a truncated chain walk as "no memos").
+    """
+    import asyncio
+    import httpx
+
+    payload = {"jsonrpc": "2.0", "id": 1, "method": method, "params": params}
+    async with httpx.AsyncClient(timeout=20.0) as client:
+        # Retry-with-backoff on 429/5xx — a full-history resurrection walk fetches
+        # one memo per backup-event signature and free-tier RPCs rate-limit it.
+        last = None
+        for attempt in range(6):
+            resp = await client.post(rpc_url, json=payload)
+            if resp.status_code == 429 or resp.status_code >= 500:
+                last = resp
+                await asyncio.sleep(min(10.0, 0.5 * (2 ** attempt)))  # 0.5,1,2,4,8,10
+                continue
+            resp.raise_for_status()
+            body = resp.json()
+            break
+        else:
+            last.raise_for_status()
+            return {}
+    if isinstance(body, dict) and body.get("error"):
+        raise RuntimeError(f"RPC {method} error: {body['error']}")
+    return body
+
+
+async def get_signatures_for_address(
+    pubkey: str,
+    *,
+    rpc_url: Optional[str] = None,
+    limit: Optional[int] = None,
+    commitment: str = "confirmed",
+) -> List[str]:
+    """Return ALL transaction signatures for ``pubkey``, newest → oldest.
+
+    Fully paginates ``getSignaturesForAddress`` via the ``before`` cursor so the
+    resurrection engine sees the complete chain back to the genesis anchor, not
+    just the most recent page.
+
+    Args:
+        pubkey: Base58 wallet address to walk.
+        rpc_url: RPC endpoint (defaults to public mainnet-beta — pass a premium
+            endpoint for a long historical walk to avoid rate limits).
+        limit: Optional cap on total signatures (None = walk the whole history).
+        commitment: Solana commitment level.
+
+    Returns:
+        List of base58 signature strings, newest first. Empty list if the wallet
+        has no transactions. Raises on transport / RPC error.
+    """
+    url = rpc_url or DEFAULT_MAINNET_RPC
+    out: List[str] = []
+    before: Optional[str] = None
+    while True:
+        opts: dict = {"limit": _SIG_PAGE_LIMIT, "commitment": commitment}
+        if before:
+            opts["before"] = before
+        body = await _rpc_post(url, "getSignaturesForAddress", [pubkey, opts])
+        page = body.get("result") or []
+        if not page:
+            break
+        for entry in page:
+            sig = entry.get("signature") if isinstance(entry, dict) else None
+            if sig:
+                out.append(sig)
+                if limit is not None and len(out) >= limit:
+                    return out[:limit]
+        if len(page) < _SIG_PAGE_LIMIT:
+            break  # last page
+        before = page[-1].get("signature") if isinstance(page[-1], dict) else None
+        if not before:
+            break
+    return out
+
+
+def _extract_memo_from_tx(tx: dict) -> Optional[str]:
+    """Pull the SPL-Memo text out of a jsonParsed transaction, or None.
+
+    Tries the parsed instruction stream first (authoritative), then falls back to
+    the ``Memo (len N): ...`` log-message form. Returns the raw memo string so the
+    caller can hand it straight to ``parse_v3_memo``.
+    """
+    if not tx:
+        return None
+    # 1. Parsed instruction stream (top-level + inner).
+    msg = (tx.get("transaction") or {}).get("message") or {}
+    inst_groups = [msg.get("instructions") or []]
+    for inner in (tx.get("meta") or {}).get("innerInstructions") or []:
+        inst_groups.append(inner.get("instructions") or [])
+    for group in inst_groups:
+        for ix in group:
+            if not isinstance(ix, dict):
+                continue
+            prog = ix.get("program")
+            prog_id = ix.get("programId")
+            if prog == "spl-memo" or prog_id == MEMO_PROGRAM_ID:
+                parsed = ix.get("parsed")
+                if isinstance(parsed, str):
+                    return parsed
+                if isinstance(parsed, dict):
+                    # some encoders wrap it: {"info": {"memo": "..."}} or similar
+                    info = parsed.get("info")
+                    if isinstance(info, dict) and isinstance(info.get("memo"), str):
+                        return info["memo"]
+    # 2. Log-message fallback ("Program log: Memo (len N): <text>").
+    for log in (tx.get("meta") or {}).get("logMessages") or []:
+        if "Memo (len" in log and "): " in log:
+            return log[log.index("): ") + 3:]
+    return None
+
+
+async def get_memo_for_tx(
+    sig: str,
+    *,
+    rpc_url: Optional[str] = None,
+) -> Optional[str]:
+    """Return the SPL-Memo text of transaction ``sig``, or None if it carries none.
+
+    Uses ``getTransaction`` with jsonParsed encoding. Returns None for a
+    successfully-fetched transaction that simply has no memo (so the resurrection
+    walk skips it); raises only on transport / RPC error.
+    """
+    url = rpc_url or DEFAULT_MAINNET_RPC
+    body = await _rpc_post(
+        url, "getTransaction",
+        [sig, {"encoding": "jsonParsed", "maxSupportedTransactionVersion": 0,
+               "commitment": "confirmed"}],
+    )
+    tx = body.get("result")
+    if not tx:
+        return None
+    return _extract_memo_from_tx(tx)

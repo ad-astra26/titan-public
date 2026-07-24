@@ -15,7 +15,8 @@ Owns under `microkernel.l0_rust_enabled=true`:
 
 # Boot signals
 
-  → MODULE_READY                — once on boot (guardian_HCL)
+  (Phase 11 §11.I.2 D2: legacy boot-signal bus emit DELETED — SHM slot
+   `module_self_reflection_worker_state.bin` state=booted is the contract)
   → MODULE_HEARTBEAT            — every HEARTBEAT_INTERVAL_S (10s per SPEC §10.B)
 
 # Subscribed types (SPEC §9.B self_reflection_worker Bus subscriptions row):
@@ -79,6 +80,8 @@ from queue import Empty
 from typing import Optional
 
 from titan_hcl import bus
+from titan_hcl.core.module_error_handler import with_error_envelope
+from titan_hcl.errors import Severity as _phase11_sev
 
 logger = logging.getLogger("self_reflection_worker")
 
@@ -87,6 +90,7 @@ MODULE_NAME = "self_reflection_worker"
 
 # Cadence + lifecycle constants (defaults — overridable via [self_reflection] params).
 HEARTBEAT_INTERVAL_S = 10.0           # SPEC §10.B MODULE_HEARTBEAT_INTERVAL_S
+_PREDICTION_CHECKPOINT_INTERVAL_S = 300.0  # periodic disk checkpoint — survives crash
 POLL_INTERVAL_S = 0.2
 PUBLISHER_DEFAULT_S = 2.5             # SELF_REFLECTION_STATS_UPDATED + PREDICTION_STATS_UPDATED
 CODING_EXPLORER_PUBLISHER_S = 5.0     # CODING_EXPLORER_STATS_UPDATED
@@ -123,7 +127,21 @@ _SELF_REFLECTION_WORKER_SUBSCRIBE_TOPICS: list[str] = [
     # inner_self_insight.bin SHM slot for cognitive_worker's next tick.
     # Closes F-8 fleet-wide.
     bus.META_INTROSPECT_REQUEST,
+    bus.MODULE_PROBE_REQUEST,          # Phase 11 §11.I.3 probe handler
 ]
+
+
+# Phase 11 §11.I.5 (Chunk 11N) — module-level readiness sentinel; gates
+# SHM-slot heartbeat() (legacy bus heartbeat fires unconditionally for
+# the boot window so guardian_HCL's stale-heartbeat detector doesn't
+# kill a slow boot).
+from titan_hcl.modules._heartbeat_grace import (
+    boot_deadline_from_now, shm_heartbeat_allowed,
+)
+from titan_hcl.params import get_params
+
+_WORKER_READY: bool = False
+_BOOT_DEADLINE = None  # boot-grace deadline (monotonic); None=no grace
 
 
 def _send_msg(send_queue, msg_type: str, src: str, dst: str, payload: dict,
@@ -139,8 +157,13 @@ def _send_msg(send_queue, msg_type: str, src: str, dst: str, payload: dict,
         pass
 
 
-def _send_heartbeat(send_queue, name: str, extra: Optional[dict] = None) -> None:
-    """Emit MODULE_HEARTBEAT to guardian_HCL with current RSS."""
+def _send_heartbeat(send_queue, name: str, extra: Optional[dict] = None,
+                    state_writer: Optional[object] = None) -> None:
+    """Emit MODULE_HEARTBEAT to guardian_HCL with current RSS.
+
+    Phase 11 §11.I.5: also publishes state_writer.heartbeat() on the SHM
+    slot once _WORKER_READY is True. SHM writes are best-effort.
+    """
     try:
         import resource
         rss_mb = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024.0
@@ -151,9 +174,15 @@ def _send_heartbeat(send_queue, name: str, extra: Optional[dict] = None) -> None
     if extra:
         payload.update(extra)
     _send_msg(send_queue, bus.MODULE_HEARTBEAT, name, "guardian", payload)
+    if state_writer is not None and shm_heartbeat_allowed(_WORKER_READY, _BOOT_DEADLINE):
+        try:
+            state_writer.heartbeat()
+        except Exception:  # noqa: BLE001 — never crash the heartbeat
+            pass
 
 
-def _heartbeat_loop(recv_queue, send_queue, name: str, *, flag_off: bool) -> None:
+def _heartbeat_loop(recv_queue, send_queue, name: str, *, flag_off: bool,
+                    state_writer: Optional[object] = None) -> None:
     """Heartbeat-only loop for flag-off / defensive-noop branches.
 
     Used when:
@@ -168,7 +197,9 @@ def _heartbeat_loop(recv_queue, send_queue, name: str, *, flag_off: bool) -> Non
     while True:
         now = time.time()
         if now - last_heartbeat_ts >= HEARTBEAT_INTERVAL_S:
-            _send_heartbeat(send_queue, name, extra={"flag_off_noop": flag_off})
+            _send_heartbeat(
+                send_queue, name, extra={"flag_off_noop": flag_off},
+                state_writer=state_writer)
             last_heartbeat_ts = now
         try:
             msg = recv_queue.get(timeout=POLL_INTERVAL_S)
@@ -176,7 +207,26 @@ def _heartbeat_loop(recv_queue, send_queue, name: str, *, flag_off: bool) -> Non
             continue
         except Exception:
             continue
-        if msg.get("type") == bus.MODULE_SHUTDOWN:
+        _mt = msg.get("type")
+        # ── Phase 11 §11.I.3 — MODULE_PROBE_REQUEST handler (flag-off branch) ──
+        if _mt == bus.MODULE_PROBE_REQUEST and state_writer is not None:
+            try:
+                from titan_hcl.core.probe_dispatcher import (
+                    handle_module_probe_request,
+                )
+                handle_module_probe_request(
+                    msg,
+                    probe_fn=None,
+                    send_queue=send_queue,
+                    module_name=name,
+                    state_writer=state_writer,
+                )
+            except Exception as _probe_err:  # noqa: BLE001
+                logger.warning(
+                    "[SelfReflectionWorker] MODULE_PROBE_REQUEST handler failed: %s",
+                    _probe_err)
+            continue
+        if _mt == bus.MODULE_SHUTDOWN:
             logger.info(
                 "[SelfReflectionWorker] Shutdown received (flag_off branch)")
             return
@@ -185,7 +235,7 @@ def _heartbeat_loop(recv_queue, send_queue, name: str, *, flag_off: bool) -> Non
 def _resolve_data_path(config: dict, key: str, default: str) -> str:
     """Resolve a config-driven path against project root (so the subprocess
     writes to the canonical data/ subtree, not subprocess cwd)."""
-    raw = (config.get("self_reflection", {}) or {}).get(key, default)
+    raw = (get_params("self_reflection") or {}).get(key, default)
     if os.path.isabs(raw):
         return raw
     project_root = os.path.normpath(
@@ -202,7 +252,7 @@ def _init_self_reasoning(config: dict, db_path: str):
             "[SelfReflectionWorker] SelfReasoningEngine import failed: %s",
             e, exc_info=True)
         return None
-    sr_cfg = (config.get("self_reasoning", {}) or {})
+    sr_cfg = (get_params("self_reasoning") or {})
     try:
         sr = SelfReasoningEngine(config=sr_cfg, db_path=db_path)
         logger.info(
@@ -232,9 +282,9 @@ def _init_coding_explorer(config: dict, db_path: str, send_queue):
         return None
     # Backwards-compat shim — prefer [self_reflection.coding_explorer], fall
     # back to [cgn.coding] for keys missing in the new section.
-    ce_cfg_new = (config.get("self_reflection", {}) or {}).get(
+    ce_cfg_new = (get_params("self_reflection") or {}).get(
         "coding_explorer", {}) or {}
-    ce_cfg_old = (config.get("cgn", {}) or {}).get("coding", {}) or {}
+    ce_cfg_old = (get_params("cgn") or {}).get("coding", {}) or {}
     ce_cfg = {**ce_cfg_old, **ce_cfg_new}  # new wins on conflict
     try:
         ce = CodingExplorer(send_queue=send_queue, config=ce_cfg, db_path=db_path)
@@ -292,8 +342,82 @@ def _init_prediction_engine(config: dict):
         return None
 
 
+# ── G18 state readers (NEUROMOD_STATE + EPOCH_COUNTER) ──────────────────────
+# Phase 3A/3B (rFP_haov_efficacy_closure): the restored coding_explorer.explore()
+# driver + self_reasoning.check_predictions() driver both need live neuromod
+# levels + the consciousness epoch. Per SPEC G18 these are SHM *state* reads —
+# never bus/RPC. Mirrors the meditation_worker NEUROMOD_STATE reader precedent
+# (meditation_worker.py:187) and the ShmReaderBank EPOCH_COUNTER read.
+# NEUROMOD_NAMES axis order matches state_registry.NEUROMOD_STATE (D-SPEC-54):
+# (DA, 5HT, NE, ACh, Endorphin, GABA); field 0 = level.
+_NEUROMOD_NAMES = ("DA", "5HT", "NE", "ACh", "Endorphin", "GABA")
+_NM_FIELD_LEVEL = 0
+
+
+def _init_shm_readers(titan_id: str) -> dict:
+    """Attach NEUROMOD_STATE + EPOCH_COUNTER readers (G18 state reads).
+
+    Best-effort, reattach-tolerant: each slot independently optional; callers
+    degrade to defaults ({} neuromods / epoch 0) and retry next tick.
+    """
+    readers: dict = {"neuromod": None, "epoch": None}
+    try:
+        from titan_hcl.core.state_registry import (
+            EPOCH_COUNTER, NEUROMOD_STATE, StateRegistryReader,
+            ensure_shm_root,
+        )
+        shm_root = ensure_shm_root(titan_id)
+        try:
+            readers["neuromod"] = StateRegistryReader(NEUROMOD_STATE, shm_root)
+        except Exception as e:
+            logger.info(
+                "[SelfReflectionWorker] neuromod_state.bin reader unavailable "
+                "(coding/self_model drivers use neutral neuromods): %s", e)
+        try:
+            readers["epoch"] = StateRegistryReader(EPOCH_COUNTER, shm_root)
+        except Exception as e:
+            logger.info(
+                "[SelfReflectionWorker] epoch_counter.bin reader unavailable "
+                "(epoch-gated drivers will idle): %s", e)
+    except Exception as e:
+        logger.warning(
+            "[SelfReflectionWorker] SHM reader init failed: %s — coding/"
+            "self_model epoch+neuromod drivers degraded this run", e)
+    return readers
+
+
+def _read_neuromods(state_refs: dict) -> dict:
+    """Read 6 modulator levels from NEUROMOD_STATE → {name: level}. {} on miss."""
+    reader = (state_refs.get("_shm_readers") or {}).get("neuromod")
+    if reader is None:
+        return {}
+    try:
+        arr = reader.read()
+        if arr is None or getattr(arr, "shape", None) != (6, 4):
+            return {}
+        return {_NEUROMOD_NAMES[i]: float(arr[i, _NM_FIELD_LEVEL])
+                for i in range(6)}
+    except Exception:
+        return {}
+
+
+def _read_epoch(state_refs: dict) -> int:
+    """Read current consciousness epoch from EPOCH_COUNTER SHM. 0 on miss."""
+    reader = (state_refs.get("_shm_readers") or {}).get("epoch")
+    if reader is None:
+        return 0
+    try:
+        arr = reader.read()
+        if arr is None or len(arr) < 1:
+            return 0
+        return int(arr[0])
+    except Exception:
+        return 0
+
+
 # ARG ORDER (template-canonical): every Guardian-spawned L2 worker entry
 # follows (recv_queue, send_queue, name, config).
+@with_error_envelope(module_name="self_reflection_worker", subsystem="entry", severity=_phase11_sev.FATAL)
 def self_reflection_worker_main(recv_queue, send_queue, name: str,
                                   config: dict) -> None:
     """Main loop for the self_reflection_worker subprocess.
@@ -330,46 +454,63 @@ def self_reflection_worker_main(recv_queue, send_queue, name: str,
         logger.debug(
             "[SelfReflectionWorker] pdeathsig install skipped: %s", _err)
 
+    global _WORKER_READY, _BOOT_DEADLINE
+    _WORKER_READY = False
+    _BOOT_DEADLINE = boot_deadline_from_now()
+
     # Canonical titan_id resolution.
     from titan_hcl.core.state_registry import resolve_titan_id
     titan_id = (
-        (config.get("info_banner", {}) or {}).get("titan_id")
+        (get_params("info_banner") or {}).get("titan_id")
         or resolve_titan_id()
         or "T1"
     )
     boot_ts = time.time()
 
-    # === BOILERPLATE: two-flag gating ===
-    microkernel_cfg = (config or {}).get("microkernel", {}) or {}
-    l0_rust = bool(microkernel_cfg.get("l0_rust_enabled", False))
+    # ── Phase 11 §11.I.5 (Chunk 11N) — SHM state-slot writer ──
+    # Constructed BEFORE the slow flag-resolution + 3-engine init so the
+    # slot publishes state="starting" immediately. Heartbeats keep
+    # last_heartbeat fresh during the cold-boot window.
+    _state_writer = None
+    try:
+        from titan_hcl.core.module_state import (
+            BootPriority,
+            ModuleStateWriter,
+        )
+        _state_writer = ModuleStateWriter(
+            module_name=name,
+            layer="L2",
+            boot_priority=BootPriority.OPTIONAL_POST_BOOT,
+        )
+        _state_writer.write_state("starting")
+    except Exception as _sw_err:  # noqa: BLE001
+        logger.warning(
+            "[SelfReflectionWorker] Phase 11 ModuleStateWriter init failed: %s",
+            _sw_err)
+
+    # === BOILERPLATE: flag-gated activation ===
+    # l0_rust is permanently true (Phase C canonical) — the legacy
+    # spirit_worker_main no-op branch was retired (config-shm Phase D).
+    microkernel_cfg = get_params("microkernel") or {}
     worker_enabled = bool(microkernel_cfg.get(
         "self_reflection_worker_enabled", True))
     sr_section_enabled = bool(
-        (config.get("self_reflection", {}) or {}).get("enabled", True))
-
-    if not l0_rust:
-        logger.info(
-            "[SelfReflectionWorker] microkernel.l0_rust_enabled=false — "
-            "legacy spirit_worker_main owns SelfReasoning + CodingExplorer; "
-            "PredictionEngine stays in cognitive_worker (Track 1 drift state). "
-            "Entering heartbeat-only no-op loop.")
-        _send_msg(send_queue, bus.MODULE_READY, name, "guardian", {
-            "titan_id": titan_id, "ts": boot_ts, "flag_off_noop": True,
-            "chunk": "B3", "reason": "l0_rust_enabled=false",
-        })
-        _heartbeat_loop(recv_queue, send_queue, name, flag_off=True)
-        return
+        (get_params("self_reflection") or {}).get("enabled", True))
 
     if not (worker_enabled and sr_section_enabled):
         logger.info(
             "[SelfReflectionWorker] worker_enabled=%s self_reflection.enabled=%s "
             "— entering heartbeat-only no-op loop.",
             worker_enabled, sr_section_enabled)
-        _send_msg(send_queue, bus.MODULE_READY, name, "guardian", {
-            "titan_id": titan_id, "ts": boot_ts, "flag_off_noop": True,
-            "chunk": "B3", "reason": "worker_disabled",
-        })
-        _heartbeat_loop(recv_queue, send_queue, name, flag_off=True)
+        # Phase 11 §11.I.2 — slot=booted (no-op branch is "booted, idle")
+        _WORKER_READY = True
+        if _state_writer is not None:
+            try:
+                _state_writer.write_state("booted")
+            except Exception:  # noqa: BLE001
+                pass
+        _heartbeat_loop(recv_queue, send_queue, name, flag_off=True,
+                        state_writer=_state_writer)
         return
 
     logger.info(
@@ -383,16 +524,32 @@ def self_reflection_worker_main(recv_queue, send_queue, name: str,
     coding_explorer = _init_coding_explorer(config, db_path, send_queue)
     prediction_engine = _init_prediction_engine(config)
 
+    # RFP_supervision_lifecycle §7.D / Phase D.1 — bus-INDEPENDENT save of the
+    # PredictionEngine's learned state on any shutdown (SIGTERM/control-group/
+    # PDEATHSIG). _save_state is atomic + idempotent; guarded against None init.
+    from titan_hcl.core.worker_shutdown import register_shutdown_save
+    register_shutdown_save(
+        name,
+        lambda: prediction_engine._save_state() if prediction_engine is not None else None,
+    )
+
     if self_reasoning is None and coding_explorer is None and prediction_engine is None:
         # All 3 engines failed to init — defensive heartbeat-only.
         logger.warning(
             "[SelfReflectionWorker] all 3 engines failed to init — "
             "entering defensive heartbeat loop.")
-        _send_msg(send_queue, bus.MODULE_READY, name, "guardian", {
-            "titan_id": titan_id, "ts": boot_ts, "flag_off_noop": True,
-            "chunk": "B3", "reason": "all_engines_init_failed",
-        })
-        _heartbeat_loop(recv_queue, send_queue, name, flag_off=True)
+        # Phase 11 §11.I.2 — slot=unhealthy is more honest than booted here;
+        # downstream probe will report degraded. Use booted to remain
+        # available for shutdown/probe RPC; the engine fault is surfaced via
+        # absence of *_STATS_UPDATED publications.
+        _WORKER_READY = True
+        if _state_writer is not None:
+            try:
+                _state_writer.write_state("booted")
+            except Exception:  # noqa: BLE001
+                pass
+        _heartbeat_loop(recv_queue, send_queue, name, flag_off=True,
+                        state_writer=_state_writer)
         return
 
     # state_refs dict — template-canonical shape for B5 dispatcher + B7
@@ -413,10 +570,15 @@ def self_reflection_worker_main(recv_queue, send_queue, name: str,
         "_publisher_ts": time.time(),
         "_coding_publisher_ts": time.time(),
         "_prediction_publisher_ts": time.time(),
+        # Phase 3A/3B (rFP_haov_efficacy_closure) — G18 SHM readers for the
+        # restored coding_explorer.explore() + self_reasoning.check_predictions()
+        # drivers, + epoch tracker for the 100-epoch self-prediction cadence.
+        "_shm_readers": _init_shm_readers(titan_id),
+        "_last_self_pred_check_epoch": 0,
     }
 
     # Cadences (from [self_reflection] params with defaults).
-    sr_cfg = (config.get("self_reflection", {}) or {})
+    sr_cfg = (get_params("self_reflection") or {})
     publisher_cadence_s = float(sr_cfg.get(
         "publisher_cadence_s", PUBLISHER_DEFAULT_S))
     coding_publisher_cadence_s = float(sr_cfg.get(
@@ -442,21 +604,18 @@ def self_reflection_worker_main(recv_queue, send_queue, name: str,
     )
     _publisher_thread.start()
 
-    # Signal MODULE_READY to guardian_HCL.
+    # ── Phase 11 §11.I.2 — slot transition: starting → booted ──
+    # (legacy boot-signal bus emit deleted per locked D2 / no-shim policy)
     sandbox_status = ("active" if coding_explorer is not None
                       and coding_explorer._sandbox is not None else "absent")
-    _send_msg(send_queue, bus.MODULE_READY, name, "guardian", {
-        "titan_id": titan_id, "ts": boot_ts, "chunk": "B7",
-        "engines": {
-            "self_reasoning": self_reasoning is not None,
-            "coding_explorer": coding_explorer is not None,
-            "prediction_engine": prediction_engine is not None,
-        },
-        "sandbox": sandbox_status,
-        "publisher_cadence_s": publisher_cadence_s,
-        "coding_publisher_cadence_s": coding_publisher_cadence_s,
-        "prediction_publisher_cadence_s": prediction_publisher_cadence_s,
-    })
+    _WORKER_READY = True
+    if _state_writer is not None:
+        try:
+            _state_writer.write_state("booted")
+        except Exception as _swb_err:  # noqa: BLE001
+            logger.warning(
+                "[SelfReflectionWorker] Phase 11 write_state(booted) failed: %s",
+                _swb_err)
     logger.info(
         "[SelfReflectionWorker] online — SelfReasoning=%s + CodingExplorer=%s "
         "+ PredictionEngine=%s booted (sandbox=%s)",
@@ -468,15 +627,41 @@ def self_reflection_worker_main(recv_queue, send_queue, name: str,
     # dream_start / dream_end handlers per rFP §2.B.5); B6 wires the sandbox
     # lifecycle (30s health + 60s orphan); B7 wires the cadence-driven +
     # on-event publishers. Until then, drain recv_queue and act only on
-    # MODULE_SHUTDOWN. The skeleton emits MODULE_READY + heartbeats so
+    # MODULE_SHUTDOWN. The skeleton sets SHM slot=booted + heartbeats so
     # guardian classifies us as online during the soak between B3 and B5.
     last_heartbeat_ts = 0.0
+    last_prediction_checkpoint = time.time()  # first checkpoint ~5min after boot
+    _prediction_ckpt_thread = [None]          # single-slot non-blocking writer
     while True:
         now = time.time()
 
         if now - last_heartbeat_ts >= HEARTBEAT_INTERVAL_S:
-            _send_heartbeat(send_queue, name)
+            _send_heartbeat(send_queue, name, state_writer=_state_writer)
             last_heartbeat_ts = now
+
+        # ── Periodic disk checkpoint (survives ANY crash) — NON-BLOCKING ──
+        # PredictionEngine self-persists every _save_every predictions, but that
+        # is COUNT-based: when predictions are sparse, novelty_state.json can go
+        # stale for a long time (observed ~16d). This adds a TIME-based 5-min
+        # flush via the engine's atomic _save_state(), offloaded to a single-slot
+        # daemon thread so the disk write never blocks the heartbeat.
+        if (prediction_engine is not None
+                and now - last_prediction_checkpoint
+                > _PREDICTION_CHECKPOINT_INTERVAL_S):
+            last_prediction_checkpoint = now
+            if (_prediction_ckpt_thread[0] is None
+                    or not _prediction_ckpt_thread[0].is_alive()):
+                def _do_pred_ckpt(_pe=prediction_engine):
+                    try:
+                        _pe._save_state()
+                    except Exception as _ckpt_err:  # noqa: BLE001
+                        logger.warning(
+                            "[SelfReflectionWorker] periodic checkpoint "
+                            "failed: %s", _ckpt_err)
+                _prediction_ckpt_thread[0] = threading.Thread(
+                    target=_do_pred_ckpt, daemon=True,
+                    name="self_reflection-checkpoint")
+                _prediction_ckpt_thread[0].start()
 
         # Sandbox subprocess lifecycle polled cadences (chunk B6 per
         # rFP §2.B.6). CodingSandboxHelper.status() is a lightweight PATH
@@ -499,6 +684,25 @@ def self_reflection_worker_main(recv_queue, send_queue, name: str,
             continue
 
         msg_type = msg.get("type")
+
+        # ── Phase 11 §11.I.3 — MODULE_PROBE_REQUEST handler ──
+        if msg_type == bus.MODULE_PROBE_REQUEST and _state_writer is not None:
+            try:
+                from titan_hcl.core.probe_dispatcher import (
+                    handle_module_probe_request,
+                )
+                handle_module_probe_request(
+                    msg,
+                    probe_fn=None,
+                    send_queue=send_queue,
+                    module_name=name,
+                    state_writer=_state_writer,
+                )
+            except Exception as _probe_err:  # noqa: BLE001
+                logger.warning(
+                    "[SelfReflectionWorker] MODULE_PROBE_REQUEST handler failed: %s",
+                    _probe_err)
+            continue
 
         # B.2.1 supervision-transfer dispatch.
         try:
@@ -535,10 +739,14 @@ def _save_state_on_shutdown(state_refs: dict) -> None:
     pe = state_refs.get("prediction_engine")
     if pe is not None:
         try:
-            if hasattr(pe, "save_state"):
-                pe.save_state()
+            # PredictionEngine's persist method is _save_state (atomic
+            # tmp+rename). The prior guard checked hasattr(pe, "save_state")
+            # — a method that does NOT exist — so the graceful-shutdown flush
+            # silently never ran (novelty_state.json stale on every clean stop).
+            if hasattr(pe, "_save_state"):
+                pe._save_state()
                 logger.info(
-                    "[SelfReflectionWorker] prediction_engine.save_state() ok")
+                    "[SelfReflectionWorker] prediction_engine._save_state() ok")
         except Exception as e:
             logger.warning(
                 "[SelfReflectionWorker] prediction_engine save failed: %s", e)
@@ -735,7 +943,7 @@ def _dispatch_msg(msg: dict, msg_type: str, state_refs: dict,
         return
 
     if msg_type == bus.KERNEL_EPOCH_TICK:
-        _handle_epoch_tick(payload, state_refs)
+        _handle_epoch_tick(payload, state_refs, send_queue, name)
         return
 
     if msg_type == bus.SAVE_NOW:
@@ -752,7 +960,7 @@ def _dispatch_msg(msg: dict, msg_type: str, state_refs: dict,
         # cognitive_worker's next pre-warmed-cache read per G20.
         # No response publish (cognitive_worker's tick is fire-and-forget;
         # result flows back via SHM, not bus).
-        _handle_meta_introspect_request(payload, state_refs, name)
+        _handle_meta_introspect_request(payload, state_refs, name, send_queue)
         return
 
     if msg_type == bus.CGN_KNOWLEDGE_REQ:
@@ -840,8 +1048,55 @@ def _get_or_init_inner_self_insight_writer(state_refs: dict):
         return None
 
 
+def _get_or_init_diag_writer(state_refs: dict, spec, ref_key: str):
+    """Lazy-init a StateRegistryWriter for a diagnostics slot (2026-06-22 —
+    self_reflection_state.bin / coding_explorer_state.bin). Completes the
+    Track-2 read-side migration so /v6/cognition/{self-reflection,coding-explorer}
+    surface the live engine stats via SHM (canonical, G18/G21) instead of the
+    empty coordinator. Returns the writer or None on init failure (caller still
+    publishes the legacy bus event so no regression on init failure)."""
+    if ref_key in state_refs:
+        return state_refs[ref_key]
+    try:
+        from titan_hcl.core.state_registry import (
+            StateRegistryWriter, resolve_shm_root, resolve_titan_id,
+        )
+        writer = StateRegistryWriter(spec, resolve_shm_root(resolve_titan_id()))
+        state_refs[ref_key] = writer
+        state_refs[ref_key + "_errs"] = 0
+        logger.info(
+            "[SelfReflectionWorker] %s writer attached (diagnostics SHM slot, "
+            "2026-06-22 Track-2 read-side completion)", spec.name)
+        return writer
+    except Exception as e:
+        logger.warning(
+            "[SelfReflectionWorker] %s writer init failed: %s — SHM diag "
+            "write disabled this run", getattr(spec, "name", "?"), e,
+            exc_info=True)
+        state_refs[ref_key] = None
+        return None
+
+
+def _write_diag_slot(state_refs: dict, spec, ref_key: str, payload: dict) -> None:
+    """Write a diagnostics payload dict to its variable msgpack SHM slot.
+    Best-effort: SHM-write failure never breaks the legacy bus publish."""
+    writer = _get_or_init_diag_writer(state_refs, spec, ref_key)
+    if writer is None:
+        return
+    try:
+        import msgpack
+        writer.write_variable(msgpack.packb(payload, use_bin_type=True))
+    except Exception as e:  # noqa: BLE001
+        n = state_refs.get(ref_key + "_errs", 0) + 1
+        state_refs[ref_key + "_errs"] = n
+        if n % 100 == 1:
+            logger.warning(
+                "[SelfReflectionWorker] %s SHM write failed (#%d): %s",
+                getattr(spec, "name", "?"), n, e)
+
+
 def _handle_meta_introspect_request(payload: dict, state_refs: dict,
-                                      name: str) -> None:
+                                      name: str, send_queue=None) -> None:
     """rFP_meta_reasoning_self_reasoning_resolver_migration / SPEC §9.B
     + D-SPEC-70 v1.15.0 — handler for META_INTROSPECT_REQUEST from
     cognitive_worker._prim_introspect.
@@ -926,6 +1181,31 @@ def _handle_meta_introspect_request(payload: dict, state_refs: dict,
             "[SelfReflectionWorker] sr.introspect returned non-dict "
             "(%s) — SHM slot NOT updated", type(result).__name__)
         return
+
+    # ── 3A Layer-A: gap-driven coding exploration (rFP §3 Phase 3A) ──
+    # Faithful to the legacy spirit_worker path: after a coherence-check
+    # introspect populates _coherence_gaps, derive exploration triggers and
+    # drive a coding exercise on the highest-urgency one. get_exploration_triggers
+    # self-gates (returns [] when no gaps) → no-op outside coherence gaps. The
+    # always-on Layer-B time-fallback lives in _handle_epoch_tick.
+    ce = state_refs.get("coding_explorer")
+    if (send_queue is not None and ce is not None and ce.can_explore
+            and hasattr(sr, "get_exploration_triggers")):
+        try:
+            _triggers = sr.get_exploration_triggers()
+        except Exception as _gt_err:
+            logger.debug(
+                "[SelfReflectionWorker] get_exploration_triggers failed: %s",
+                _gt_err)
+            _triggers = []
+        if _triggers:
+            _drive_coding_exploration(
+                state_refs, send_queue, name,
+                trigger=_triggers[0],
+                epoch=epoch,
+                neuromods=neuromods or _read_neuromods(state_refs),
+                context=_build_coding_explore_context(
+                    state_refs, sr, payload.get("msl_data")))
 
     shm_payload = {
         "primitive": str(result.get("primitive", "INTROSPECT")),
@@ -1057,10 +1337,43 @@ def _handle_dreaming_state_updated(payload: dict, state_refs: dict) -> None:
                     pass  # attribute may be slotted; non-fatal
             if hasattr(sr, "consolidate_training"):
                 try:
-                    sr.consolidate_training()
+                    consolidate_result = sr.consolidate_training()
                     logger.info(
                         "[SelfReflectionWorker] self_reasoning."
                         "consolidate_training() ok")
+                    # L2 / Sub-phase E (housekeeping 2026-05-26):
+                    # push the two INTROSPECT signals to meta-reasoning's
+                    # subsystem cache so the INTROSPECT compound reward
+                    # at meta_reasoning_rewards.py:305 stops reading the
+                    # stub 0.0 default (line 317 comment retired).
+                    introspect_signals = (
+                        consolidate_result.get("introspect_signals")
+                        if isinstance(consolidate_result, dict) else None
+                    )
+                    if introspect_signals:
+                        meta_engine = state_refs.get("meta_engine")
+                        if meta_engine is not None and hasattr(
+                                meta_engine, "update_subsystem_cache"):
+                            try:
+                                meta_engine.update_subsystem_cache(
+                                    self_prediction_accuracy=introspect_signals.get(
+                                        "self_prediction_accuracy"),
+                                    self_profile_divergence=introspect_signals.get(
+                                        "self_profile_divergence"),
+                                )
+                                logger.info(
+                                    "[SelfReflectionWorker] INTROSPECT signals "
+                                    "pushed to meta_engine: accuracy=%.3f "
+                                    "divergence=%.3f",
+                                    introspect_signals.get(
+                                        "self_prediction_accuracy", 0.0),
+                                    introspect_signals.get(
+                                        "self_profile_divergence", 0.0))
+                            except Exception as e:
+                                logger.warning(
+                                    "[SelfReflectionWorker] meta_engine."
+                                    "update_subsystem_cache(INTROSPECT) "
+                                    "failed: %s", e)
                 except Exception as e:
                     logger.warning(
                         "[SelfReflectionWorker] self_reasoning."
@@ -1088,8 +1401,179 @@ def _handle_cgn_cross_insight(payload: dict, state_refs: dict) -> None:
                 e)
 
 
-def _handle_epoch_tick(payload: dict, state_refs: dict) -> None:
-    """Per-epoch tick — drive engines' cooldown bookkeeping.
+def _build_coding_explore_context(state_refs: dict, sr,
+                                  msl_data: dict = None) -> dict:
+    """Best-effort context for coding_explorer.explore() action selection.
+
+    Phase-C-faithful reconstruction of the legacy spirit_worker context build:
+    the in-process objects (msl / language_stats / reasoning_engine) no longer
+    live here, so we assemble from what the worker already caches
+    (REASONING_STATS_UPDATED) + the introspect payload's msl_data + the
+    in-process prediction EMA. explore() degrades gracefully on missing keys.
+    """
+    ctx: dict = {}
+    msl_data = msl_data or {}
+    for _k in ("chi_coherence", "i_confidence"):
+        _v = msl_data.get(_k)
+        if _v is not None:
+            try:
+                ctx[_k] = float(_v)
+            except (TypeError, ValueError):
+                pass
+    rstats = state_refs.get("_last_reasoning_stats") or {}
+    if rstats:
+        try:
+            ctx["total_chains"] = int(rstats.get("total_chains", 0) or 0)
+            ctx["commit_rate"] = float(rstats.get("commit_rate", 0.0) or 0.0)
+        except (TypeError, ValueError):
+            pass
+    if sr is not None:
+        try:
+            ctx["prediction_accuracy"] = float(sr._prediction_accuracy_ema)
+        except Exception:
+            pass
+    return ctx
+
+
+def _drive_coding_exploration(state_refs: dict, send_queue, name: str, *,
+                              trigger: dict, epoch: int, neuromods: dict,
+                              context: dict) -> None:
+    """Run ONE coding_explorer.explore() exercise — the restored dropped loop.
+
+    rFP_haov_efficacy_closure Phase 3A / BUG-CODING-EXPLORER-EXPLORE-CALLER-
+    DROPPED: commit 72f95a6b deleted both explore() call sites with spirit_worker.
+    explore() internally records the result → emits the consumer="coding"
+    CGN_TRANSITION (the HAOV `coding` consumer feed) + META-CGN producers #5/#6
+    (problem_solved / test_failed). This is what wakes the dormant `coding`
+    HAOV consumer.
+
+    Faithful-restore scope (Maker 2026-05-30, option A): CGN/HAOV/META-CGN only;
+    NO synthesis procedural-fork logging (deferred to a separate rFP). The legacy
+    Layer-A neuromod nudge (apply_external_nudge) is intentionally NOT recreated:
+    neuromods are SHM-owned by neuromod_worker under Phase C, so a cross-worker
+    nudge would need its own bus command + greenlight — out of scope here.
+    """
+    ce = state_refs.get("coding_explorer")
+    if ce is None or not ce.can_explore:
+        return
+    try:
+        result = ce.explore(trigger=trigger, epoch=epoch,
+                            neuromods=neuromods, context=context)
+        if result is not None:
+            logger.info(
+                "[SelfReflectionWorker→CodingExplore] %s/%s → %s reward=%.3f "
+                "tests=%d/%d (trigger=%s)",
+                result.action, result.concept,
+                "PASS" if result.sandbox_success else "FAIL",
+                result.reward, result.tests_passed, result.tests_total,
+                trigger.get("gap_metric", trigger.get("action", "?")))
+    except Exception as e:
+        logger.warning(
+            "[SelfReflectionWorker] coding_explorer.explore() failed: %s", e)
+
+
+def _drive_self_prediction_check(state_refs: dict, send_queue, name: str,
+                                 epoch: int, neuromods: dict,
+                                 msl_data: dict = None,
+                                 language: dict = None) -> None:
+    """Run self_reasoning.check_predictions() + emit self_model CGN_TRANSITIONs.
+
+    Restores dropped loop #2 (rFP_haov_efficacy_closure Phase 3B; commit
+    72f95a6b removed the caller). check_predictions is the ONLY updater of
+    `_prediction_accuracy_ema` (frozen at 0.5 since retirement) and the resolver
+    of SelfPredictions created by introspect→_make_prediction.
+
+    For each resolved prediction we emit the legacy ground-truth effects that
+    still have a LIVE destination:
+      • CGN_TRANSITION consumer="self_model" (the producer the rFP §1.3 inventory
+        flagged as entirely MISSING — this is what wakes the self_model HAOV
+        consumer). Reward = legacy contract 0.5 confirmed / -0.1 falsified.
+      • TIMECHAIN_COMMIT meta-fork (self-insight provenance — timechain_worker
+        is a live subscriber).
+      • emit_chain_outcome_insight peer cross-insight (Phase C §23.1).
+    The legacy also emitted SELF_PREDICTION_VERIFIED, but that constant has NO
+    subscriber (dead even pre-retirement — spirit_worker only emitted it, never
+    consumed it); recreating it would reintroduce the F4 dead-route anti-pattern,
+    so it is intentionally dropped.
+    """
+    sr = state_refs.get("self_reasoning")
+    if sr is None or not hasattr(sr, "check_predictions"):
+        return
+    try:
+        verifications = sr.check_predictions(
+            epoch, neuromods, msl_data or {}, language or {})
+    except Exception as e:
+        logger.warning(
+            "[SelfReflectionWorker] self_reasoning.check_predictions() "
+            "failed: %s", e)
+        return
+    if not verifications:
+        return
+    for v in verifications:
+        target = v.get("target", "unknown")
+        confirmed = bool(v.get("confirmed", False))
+        reward = 0.5 if confirmed else -0.1
+        # (1) self_model CGN_TRANSITION — the missing HAOV producer (rFP §1.3).
+        # §7.D-A2: CGN is fully IQL → carry an informative `state` (30D: neuromods
+        # + prediction-target hash + prediction error = the pre-verification
+        # context) + `action` (the self-modelling op being verified =
+        # "predict_transition", idx 1) so self_model's ConsumerQNet/V actually
+        # train. Previously state/action were absent → IQL-blind.
+        _sm_state = [0.0] * 30
+        _sm_nm = neuromods or {}
+        for _i, _k in enumerate(
+                ("DA", "5-HT", "NE", "ACh", "Endorphin", "GABA")):
+            _sm_state[_i] = float(
+                _sm_nm.get(_k, _sm_nm.get(_k.replace("-", ""), 0.5)))
+        _sm_state[6] = (hash(str(target)) % 1000) / 1000.0
+        _sm_state[7] = float(v.get("error", 0) or 0.0)
+        _send_msg(send_queue, "CGN_TRANSITION", name, "cgn", {
+            "type": "experience",  # (b) self-pred is simultaneous → record_experience → observe_for + IQL train
+            "consumer": "self_model",
+            "concept_id": f"self_pred_{target}",
+            "state": _sm_state,
+            "action": 1,  # "predict_transition" (action_dims=6)
+            "action_params": [0.0, 0.0, 0.0, 0.0],
+            "reward": reward,
+            "outcome_context": {
+                "source": "self_prediction",
+                "metric": str(target)[:100],
+                "predicted": v.get("predicted", 0),
+                "actual": v.get("actual", 0),
+                "error": v.get("error", 0),
+                "confirmed": confirmed,
+            },
+        })
+        # (2) meta-fork TimeChain commit (live: timechain_worker).
+        _send_msg(send_queue, bus.TIMECHAIN_COMMIT, name, "timechain", {
+            "fork": "meta", "thought_type": "meta",
+            "source": "self_reasoning",
+            "content": {"event": "SELF_PREDICTION_VERIFIED",
+                        "prediction": str(target)[:100],
+                        "error": v.get("error", 0),
+                        "confirmed": confirmed},
+            "significance": 0.6, "novelty": 0.5, "coherence": 0.5,
+            "tags": ["self_insight", "prediction_verified"],
+        })
+        # (3) peer cross-insight (informative-only gate inside; falsified only).
+        try:
+            from titan_hcl.logic.cgn_consumer_client import (
+                emit_chain_outcome_insight)
+            emit_chain_outcome_insight(
+                send_queue, name, "self_model", float(reward),
+                ctx={"source": "self_prediction", "confirmed": confirmed})
+        except Exception:
+            pass
+    logger.info(
+        "[SelfReflectionWorker] self_model: %d prediction(s) verified "
+        "(EMA accuracy=%.3f)", len(verifications),
+        getattr(sr, "_prediction_accuracy_ema", 0.5))
+
+
+def _handle_epoch_tick(payload: dict, state_refs: dict, send_queue,
+                       name: str) -> None:
+    """Per-epoch tick — drive engines' cooldown bookkeeping + the restored
+    coding-exploration time-fallback (3A) + self-prediction check (3B).
 
     Per rFP §2.B.3: tick_cooldown for self_reasoning + coding_explorer.
     PredictionEngine doesn't have a tick() — it's input-driven via
@@ -1112,6 +1596,48 @@ def _handle_epoch_tick(payload: dict, state_refs: dict) -> None:
             logger.debug(
                 "[SelfReflectionWorker] coding_explorer.tick_cooldown() failed: %s",
                 e)
+
+    # ── 3A Layer-B: coding-exploration time-fallback (rFP §3 Phase 3A) ──
+    # The dominant activation path on saturated-stable Titans: the gap-driven
+    # Layer-A (introspect coherence gaps) rarely fires, so this 6h time-fallback
+    # guarantees coding activity. Cheap timestamp gate first; only read SHM +
+    # build context when it actually fires.
+    if ce is not None and ce.can_explore:
+        _now = time.time()
+        try:
+            _fire = ce.should_fire_fallback(_now)
+        except Exception:
+            _fire = False
+        if _fire:
+            try:
+                _trigger = ce.build_fallback_trigger(_now)
+            except Exception as _bft_err:
+                logger.warning(
+                    "[SelfReflectionWorker] build_fallback_trigger failed: %s",
+                    _bft_err)
+                _trigger = None
+            if _trigger is not None:
+                logger.info(
+                    "[SelfReflectionWorker] CodingExplorer time-fallback fired "
+                    "(silence threshold %.0fs)", ce._time_fallback_seconds)
+                _drive_coding_exploration(
+                    state_refs, send_queue, name,
+                    trigger=_trigger,
+                    epoch=_read_epoch(state_refs),
+                    neuromods=_read_neuromods(state_refs),
+                    context=_build_coding_explore_context(state_refs, sr))
+
+    # ── 3B: self-prediction check every 100 epochs (rFP §3 Phase 3B) ──
+    # check_predictions resolves introspect-created SelfPredictions + is the only
+    # updater of _prediction_accuracy_ema. Legacy cadence = every 100 epochs.
+    if sr is not None and hasattr(sr, "check_predictions"):
+        _epoch = _read_epoch(state_refs)
+        _last = state_refs.get("_last_self_pred_check_epoch", 0)
+        if _epoch > 0 and (_epoch - _last) >= 100:
+            state_refs["_last_self_pred_check_epoch"] = _epoch
+            _drive_self_prediction_check(
+                state_refs, send_queue, name, _epoch,
+                _read_neuromods(state_refs))
 
 
 # ── Sandbox subprocess lifecycle (chunk B6) ─────────────────────────────────
@@ -1352,12 +1878,24 @@ def _publish_self_reflection_stats(state_refs: dict, send_queue, name: str,
         logger.debug(
             "[SelfReflectionWorker] self_reasoning.get_stats failed: %s", e)
         return
-    _send_msg(send_queue, bus.SELF_REFLECTION_STATS_UPDATED, name, "all", {
+    payload = {
         "titan_id": titan_id,
         "stats": stats,
         "last_dream_state": state_refs.get("_last_dream_state"),
         "ts": time.time(),
-    })
+    }
+    _send_msg(send_queue, bus.SELF_REFLECTION_STATS_UPDATED, name, "all", payload)
+    # Canonical SHM read-side (2026-06-22) — completes the Track-2 migration so
+    # the api StateAccessor surfaces this via spirit._shm.read_self_reflection_state().
+    from titan_hcl.core.state_registry import SELF_REFLECTION_STATE
+    _write_diag_slot(state_refs, SELF_REFLECTION_STATE,
+                     "_self_reflection_state_writer", payload)
+    # Persist cumulative observation counters (~every 30s @ 2.5s cadence) so
+    # observed_chains/meta survive restart (2026-06-22).
+    n = state_refs.get("_selfref_persist_tick", 0) + 1
+    state_refs["_selfref_persist_tick"] = n
+    if n % 12 == 1 and hasattr(sr, "persist_counters"):
+        sr.persist_counters()
 
 
 def _publish_coding_explorer_stats(state_refs: dict, send_queue, name: str,
@@ -1372,13 +1910,17 @@ def _publish_coding_explorer_stats(state_refs: dict, send_queue, name: str,
         logger.debug(
             "[SelfReflectionWorker] coding_explorer.get_stats failed: %s", e)
         return
-    _send_msg(send_queue, bus.CODING_EXPLORER_STATS_UPDATED, name, "all", {
+    payload = {
         "titan_id": titan_id,
         "stats": stats,
         "sandbox_disabled": state_refs.get("_sandbox_disabled", False),
         "sandbox_last_status": state_refs.get("_sandbox_last_status"),
         "ts": time.time(),
-    })
+    }
+    _send_msg(send_queue, bus.CODING_EXPLORER_STATS_UPDATED, name, "all", payload)
+    from titan_hcl.core.state_registry import CODING_EXPLORER_STATE
+    _write_diag_slot(state_refs, CODING_EXPLORER_STATE,
+                     "_coding_explorer_state_writer", payload)
 
 
 def _publish_prediction_stats(state_refs: dict, send_queue, name: str,

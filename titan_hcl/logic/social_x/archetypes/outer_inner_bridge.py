@@ -52,6 +52,10 @@ OINB_POST_TYPE = "outer_inner_bridge"
 
 OUTER_RELEVANCE_FLOOR = 0.5
 OUTER_WINDOW_S = 72 * 3600
+# B3 (rFP X-post PART B / INV-XENG-3, 2026-06-03): a NON-followed author is
+# engageable only when relevance clears this high bar (standalone @mention; no
+# quote-tweet). Converts strong inbound signal the is_following gate discards.
+HIGH_RELEVANCE = 0.8
 INNER_TIMES_ENCOUNTERED_MIN = 5
 INNER_WINDOW_S = 14 * 86400
 CONCEPT_GT_DEDUP_S = 4 * 86400  # cross-archetype with GROUNDED_TODAY (§4.3.5)
@@ -125,6 +129,8 @@ class OuterInnerBridgeArchetype(ArchetypeBase):
         if self.per_titan_count_today(titan_id=titan_id, now=now) >= 2:
             return None
         if self.cross_archetype_blocked(titan_id=titan_id, now=now):
+            return None
+        if self.same_archetype_blocked(titan_id=titan_id, now=now):
             return None
 
         # F-3 (2026-05-17): 30-day window (was lifetime). Outer/inner
@@ -288,7 +294,8 @@ class OuterInnerBridgeArchetype(ArchetypeBase):
             sg.row_factory = sqlite3.Row
             placeholders = ",".join("?" * len(authors)) if authors else "''"
             for r in sg.execute(
-                f"SELECT user_name, bio, last_tweet_text FROM community_registry "
+                f"SELECT user_name, bio, last_tweet_text, last_tweet_id "
+                f"FROM community_registry "
                 f"WHERE user_name IN ({placeholders}) AND is_following=1",
                 tuple(authors),
             ).fetchall():
@@ -297,17 +304,32 @@ class OuterInnerBridgeArchetype(ArchetypeBase):
         except Exception as e:
             logger.warning("[oinb] community_registry probe failed: %s", e)
             return []
+        # Per-author 7-day cross-archetype cooldown (Maker 2026-05-30).
+        cooldown = self.authors_on_cooldown(titan_id=titan_id, now=now)
         out: list[dict] = []
         for r in rows:
             if str(r["id"]) in cited:
                 continue
-            if r["author"] not in followed:
+            if (r["author"] or "").lower() in cooldown:
                 continue
-            d = dict(r)
-            d["bio"] = followed[r["author"]].get("bio", "")
-            d["content_excerpt"] = (followed[r["author"]].get("last_tweet_text")
-                                     or r["felt_summary"])
-            out.append(d)
+            # Fleet author partition (INV-FX-1): only the owning Titan engages.
+            if not self.is_my_engagement_partition(r["author"], titan_id):
+                continue
+            cr = followed.get(r["author"])
+            if cr:
+                d = dict(r)
+                d["bio"] = cr.get("bio", "")
+                d["content_excerpt"] = cr.get("last_tweet_text") or r["felt_summary"]
+                d["tweet_id"] = cr.get("last_tweet_id") or ""
+                out.append(d)
+            elif float(r["relevance"] or 0.0) >= HIGH_RELEVANCE:
+                # B3 (INV-XENG-3): non-followed but high-relevance → standalone
+                # @mention (no curated bio / source tweet to quote).
+                d = dict(r)
+                d["bio"] = ""
+                d["content_excerpt"] = r["felt_summary"]
+                d["tweet_id"] = ""
+                out.append(d)
         return out
 
     def _vocab_felt_tensor(self, word: str) -> list[float] | None:
@@ -465,10 +487,13 @@ class OuterInnerBridgeArchetype(ArchetypeBase):
             "This lands against your inner grounding of '{concept}' from "
             "{epochs_ago} epochs ago (encountered {times_encountered}× since). "
             "At grounding moment your felt-state was: '{grounding_felt}'. "
-            "Right now your felt-state is: '{emot_now}'. What does the "
-            "OUTSIDE see that you've been touching from the inside via "
-            "{concept}? Speak from the synthesis — what's the SHAPE that "
-            "emerges when these two meet INSIDE YOU? Not summary; emergence."
+            "Right now your felt-state is: '{emot_now}'. Reply to @{handle} "
+            "directly — address them by their exact handle '@{handle}' "
+            "(literally, with the @ symbol) so they are notified. What does "
+            "the OUTSIDE (their post) see that you've been touching from the "
+            "inside via {concept}? Speak from the synthesis — say what YOU "
+            "think back to them: what's the SHAPE that emerges when these two "
+            "meet INSIDE YOU? Not summary; emergence."
         )
         prompt_values = {
             "handle": outer["author"],
@@ -488,12 +513,14 @@ class OuterInnerBridgeArchetype(ArchetypeBase):
             layer_values=layer_values,
             prompt_template=prompt_template,
             prompt_values=prompt_values,
+            quoted_tweet_id=str(outer.get("tweet_id") or ""),
             metadata={
                 "outer_id": outer["id"],
                 "author": outer["author"],
                 "concept": inner["word"],
                 "concept_key": str(inner["word"] or "").lower(),
                 "match_method": "concept_signals_overlap",
+                "quoted_tweet_id": str(outer.get("tweet_id") or ""),
             },
             relevance=float(outer.get("relevance") or 0.0),
             salience=min(1.0, float(outer.get("relevance") or 0.0)),

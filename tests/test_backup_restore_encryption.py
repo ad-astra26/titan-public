@@ -6,11 +6,10 @@ Covers:
   2. decrypt_from_manifest passthrough for legacy records (algorithm="none").
   3. decrypt_from_manifest rejects unknown algorithm.
   4. load_keypair_bytes on a well-formed file returns (kp_bytes, pubkey).
-  5. End-to-end: encrypt a tarball via cascade, then look up the record that
-     cascade-enriched pipeline would produce and decrypt it — simulates the live
-     RebirthBackup.restore_personality_from_arweave path.
+  5. End-to-end: encrypt a tarball via backup_crypto (the unified encryption
+     SoT), build the manifest stanza a backup record would hold, and decrypt it
+     — simulates the live RebirthBackup.restore_personality_from_arweave path.
 """
-import asyncio
 import base64
 import hashlib
 import io
@@ -20,11 +19,13 @@ import tarfile
 
 import pytest
 
-from titan_hcl.logic.backup_cascade import BackupCascade
 from titan_hcl.logic.backup_crypto import (
     ALGORITHM_ID,
     decrypt_from_manifest,
+    derive_backup_key,
     derive_master_key,
+    encrypt_tarball,
+    key_id,
     load_keypair_bytes,
 )
 
@@ -122,79 +123,43 @@ def test_load_keypair_bytes_malformed_raises(tmp_path):
 # 3. End-to-end: cascade-encrypted tarball decrypts via manifest
 # ────────────────────────────────────────────────────────────────────────────
 
-def test_cascade_encrypted_then_decrypt_via_manifest(tmp_path):
-    """Simulates RebirthBackup.restore_personality_from_arweave flow:
-    record was created by cascade (captures encryption stanza), restore path
-    reads the record and reconstructs plaintext from the Arweave bytes.
+def test_unified_encrypted_then_decrypt_via_manifest(tmp_path):
+    """End-to-end: a tarball encrypted by the unified pipeline (backup_crypto —
+    the live encryption SoT) decrypts via its captured manifest stanza. Mirrors
+    the restore path: the record holds the encryption stanza, restore fetches
+    the ciphertext bytes and reconstructs plaintext.
     """
-    cfg = {"backup": {"mode": "local_only"}, "network": {}}
-    cascade = BackupCascade(full_config=cfg, arweave_store=object(),
-                             local_dir=str(tmp_path))
     kp = _fake_kp()
     master = derive_master_key(kp, TITAN_PUBKEY)
-    ctx = {"master_key": master, "tier": "private"}
 
-    src = tmp_path / "src.tar.gz"
     payload = b"end-to-end restore payload"
-    with open(src, "wb") as f:
-        f.write(_make_tarball_bytes(payload))
-    plaintext = src.read_bytes()
-
-    async def _no_upload(_):
-        return {"arweave_tx": "devnet-skip"}
-
-    result = asyncio.run(cascade.run(str(src), "personality", _no_upload,
-                                      encryption=ctx))
-    # Local copy is ciphertext
-    assert "encryption" in result
-    ciphertext_on_disk = open(result["local_path"], "rb").read()
-
-    # Simulate remote fetch: we already have the bytes. Use the record's
-    # encryption stanza (what backup records would hold) to decrypt.
-    recovered = decrypt_from_manifest(
-        ciphertext_on_disk, result["encryption"], kp, TITAN_PUBKEY, "personality")
-    assert recovered == plaintext
-
-
-# ────────────────────────────────────────────────────────────────────────────
-# 4. phase_3_rehydrate decryption integration (resurrection.py)
-# ────────────────────────────────────────────────────────────────────────────
-
-def test_resurrection_phase_3_decrypts_then_extracts(tmp_path, monkeypatch):
-    """resurrection.py phase_3_rehydrate must decrypt the archive in-place
-    before tarfile.open is attempted. Exercise with a fresh encrypted archive."""
-    import scripts.resurrection as res
-    from titan_hcl.logic.backup_crypto import derive_backup_key, encrypt_tarball
-
-    kp = _fake_kp()
-    master = derive_master_key(kp, TITAN_PUBKEY)
-    plaintext_tarball = _make_tarball_bytes(b"resurrection payload")
-    backup_id = hashlib.sha256(plaintext_tarball).hexdigest()[:16]
+    plaintext = _make_tarball_bytes(payload)
+    backup_id = hashlib.sha256(plaintext).hexdigest()[:16]
     bkey = derive_backup_key(master, backup_id, "personality")
-    ct, iv, tag = encrypt_tarball(plaintext_tarball, bkey)
+    ct, iv, tag = encrypt_tarball(plaintext, bkey)  # ct = ciphertext_with_tag
 
-    archive_path = tmp_path / "enc.tar.gz"
-    archive_path.write_bytes(ct)
-
-    manifest = {
+    # The encryption stanza a backup record would hold (what restore reads).
+    stanza = {
         "algorithm": ALGORITHM_ID,
-        "iv_b64": base64.b64encode(iv).decode(),
-        "auth_tag_b64": base64.b64encode(tag).decode(),
-        "plaintext_sha256": hashlib.sha256(plaintext_tarball).hexdigest(),
+        "key_id": key_id(backup_id, "personality"),
+        "tier": "private",
+        "iv_b64": base64.b64encode(iv).decode("ascii"),
+        "auth_tag_b64": base64.b64encode(tag).decode("ascii"),
+        "plaintext_sha256": hashlib.sha256(plaintext).hexdigest(),
+        "ciphertext_sha256": hashlib.sha256(ct).hexdigest(),
         "backup_id": backup_id,
     }
 
-    # Stub out the filesystem-mutating + re-encrypt sections so the test only
-    # covers the decryption + extraction phase.
-    monkeypatch.chdir(tmp_path)
-    os.makedirs("data", exist_ok=True)
+    # Simulate remote fetch: we already have the bytes. Decrypt via the stanza.
+    recovered = decrypt_from_manifest(ct, stanza, kp, TITAN_PUBKEY, "personality")
+    assert recovered == plaintext
 
-    from unittest import mock
-    with mock.patch("titan_hcl.utils.crypto.encrypt_for_machine", return_value=b""):
-        # tar extract doesn't write anything we care about (payload is "restore.bin" → data/restore.bin)
-        res.phase_3_rehydrate(str(archive_path), kp,
-                                encryption_manifest=manifest,
-                                titan_pubkey=TITAN_PUBKEY,
-                                backup_type="personality")
-    # After decryption, archive was rewritten with plaintext; phase_3 deletes it at the end.
-    assert not archive_path.exists(), "archive should be cleaned up by phase_3"
+
+# NOTE: the former `test_resurrection_phase_3_decrypts_then_extracts` was removed
+# 2026-05-30. It exercised `resurrection.phase_3_rehydrate`, which W1.5
+# (RFP_Titan_setup_release) deleted when Phase 2/3 were modernized to delegate to
+# `backup_restore.restore_full` (commit 8d945912). The decrypt-then-extract
+# capability it covered is now exercised against the live API by
+# `test_cascade_encrypted_then_decrypt_via_manifest` (above) + the five
+# `decrypt_from_manifest` tests; restore-side decryption rides through
+# restore_full. No coverage lost.
