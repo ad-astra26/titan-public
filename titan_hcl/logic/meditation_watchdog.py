@@ -196,18 +196,26 @@ class MeditationWatchdog:
                 ))
 
         # ── F4: backup count lag ──
+        # 2026-07-24 (PLAN_meditation_supervision_selfheal, D2 fix 1) — compare
+        # LIKE-FOR-LIKE. `count` counts EVERY completed cycle incl. success=False;
+        # backup.meditation_count counts only SUCCESSFUL ones, so `count` vs backup
+        # is apples-to-oranges (the frozen 5411-lag false noise). Use the tracker's
+        # successful_count, falling back to `count` for pre-fix states/tests that
+        # never wrote the field (backward-compatible — old behaviour preserved).
         if backup_state_count is not None:
-            lag = count - int(backup_state_count)
+            successful_count = int(tracker.get("successful_count", count) or count)
+            lag = successful_count - int(backup_state_count)
             if lag >= self.backup_lag_threshold:
                 alerts.append(WatchdogAlert(
                     severity="MEDIUM",
                     failure_mode="F4_BACKUP_LAG",
                     detail=(
-                        f"spirit_count={count} backup_count={backup_state_count} "
-                        f"lag={lag}"
+                        f"successful_count={successful_count} "
+                        f"backup_count={backup_state_count} lag={lag}"
                     ),
                     diagnostic={
-                        "spirit_count": count,
+                        "successful_count": successful_count,
+                        "all_cycles_count": count,
                         "backup_count": int(backup_state_count),
                         "lag": lag,
                     },

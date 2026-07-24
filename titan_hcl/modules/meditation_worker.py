@@ -977,6 +977,26 @@ def meditation_worker_main(recv_queue, send_queue, name: str,
             publisher.get_count(), publisher.get_count_since_nft(),
             publisher.snapshot()["tracker"]["last_epoch"],
             publisher.snapshot()["tracker"]["last_ts"])
+        # D2 fix 1 — one-time backfill of successful_count for pre-fix states
+        # that never tracked it. Align to the backup worker's meditation_count
+        # (which counts the SAME thing — successful meditations), so F4 starts at
+        # lag≈0 instead of the spurious all-cycles-minus-successful offset (the
+        # 6163-vs-752 false 5411-lag). Once persisted, future boots skip this.
+        if ("successful_count" not in restored_tracker
+                and publisher.get_count() > 0):
+            seed = 0
+            try:
+                bs_path = os.path.join("data", "backup_state.json")
+                if os.path.exists(bs_path):
+                    with open(bs_path) as _bf:
+                        seed = int(json.load(_bf).get("meditation_count", 0) or 0)
+            except Exception:
+                seed = 0
+            publisher.seed_successful_count(seed)
+            logger.info(
+                "[MeditationWorker] successful_count backfilled to %d from "
+                "backup_state.json (D2 fix 1 — F4 like-for-like baseline; "
+                "all-cycles count=%d)", seed, publisher.get_count())
 
     watchdog = None
     if med_cfg.get("watchdog_enabled", True):

@@ -72,7 +72,15 @@ class MeditationStatePublisher:
         # update_tracker_field / record_completion / set_phase).
         self._tracker: dict[str, Any] = {
             "last_epoch": 0,
-            "count": 0,
+            "count": 0,               # ALL completed cycles (incl. success=False)
+            # 2026-07-24 (PLAN_meditation_supervision_selfheal, D2 fix 1) —
+            # SUCCESSFUL (productive) completions only. `count` counts every
+            # completed cycle incl. success=False "nothing to consolidate" ones;
+            # backup.meditation_count counts only successful ones (backup.py
+            # skips success=False). Comparing `count` vs backup in F4_BACKUP_LAG
+            # is apples-to-oranges (the frozen 5411-lag noise). This field is the
+            # like-for-like counter F4 compares against backup.
+            "successful_count": 0,
             "count_since_nft": 0,
             "last_ts": 0.0,
             "in_meditation": False,
@@ -120,7 +128,8 @@ class MeditationStatePublisher:
         Tolerant of partial restore — only known keys are copied; unknown
         keys ignored; missing keys retain defaults.
         """
-        for k in ("last_epoch", "count", "count_since_nft", "last_ts"):
+        for k in ("last_epoch", "count", "successful_count",
+                  "count_since_nft", "last_ts"):
             if k in tracker:
                 try:
                     self._tracker[k] = type(self._tracker[k])(tracker[k])
@@ -152,6 +161,11 @@ class MeditationStatePublisher:
         self._tracker["count"] = int(self._tracker.get("count", 0)) + 1
         self._tracker["count_since_nft"] = int(
             self._tracker.get("count_since_nft", 0)) + 1
+        # D2 fix 1 — only PRODUCTIVE cycles advance successful_count, so it
+        # tracks 1:1 with backup.meditation_count (the F4 like-for-like signal).
+        if isinstance(completion, dict) and completion.get("success"):
+            self._tracker["successful_count"] = int(
+                self._tracker.get("successful_count", 0)) + 1
         self._tracker["current_phase"] = "idle"
         self._last_completion = dict(completion) if isinstance(completion, dict) else None
 
@@ -197,6 +211,16 @@ class MeditationStatePublisher:
 
     def get_count_since_nft(self) -> int:
         return int(self._tracker.get("count_since_nft", 0))
+
+    def get_successful_count(self) -> int:
+        return int(self._tracker.get("successful_count", 0))
+
+    def seed_successful_count(self, value: int) -> None:
+        """One-time backfill (D2 fix 1): align successful_count to the backup
+        worker's meditation_count on a pre-fix state that never tracked it, so
+        F4 starts from lag≈0 instead of a spurious 5411 offset. Called at worker
+        boot ONLY when successful_count is unset but a baseline exists."""
+        self._tracker["successful_count"] = max(0, int(value))
 
     def is_in_meditation(self) -> bool:
         return bool(self._tracker.get("in_meditation", False))
