@@ -3091,6 +3091,16 @@ def _module_wrapper(entry_fn: Callable, name: str, recv_queue, send_queue,
         format=f"%(asctime)s [%(levelname)s] [{name}] %(message)s",
         datefmt="%H:%M:%S",
     )
+    # Workers are separate processes with their OWN logging config, so the
+    # parent's filter does not reach them — install here too, or every worker
+    # (which is where the blank-exception failures were actually observed)
+    # stays unprotected. After basicConfig: attaches to its handlers.
+    try:
+        from titan_hcl.utils.blank_exception_filter import (
+            install as _install_blank_exc)
+        _install_blank_exc()
+    except Exception:  # noqa: BLE001 — logging hygiene must never break boot
+        pass
     logger = logging.getLogger(name)
     logger.info("Module '%s' process started (pid=%d)", name, os.getpid())
 

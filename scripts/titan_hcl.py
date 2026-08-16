@@ -90,6 +90,12 @@ def setup_logging():
         format="%(asctime)s [%(levelname)s] %(message)s",
         datefmt="%H:%M:%S",
     )
+    # An exception whose str() is empty renders as "failed ()" — a failure
+    # indistinguishable from no failure. Five synthesis subsystems were
+    # failing invisibly this way on T1 2026-08-16. Must run AFTER
+    # basicConfig: it attaches to the handlers basicConfig just created.
+    from titan_hcl.utils.blank_exception_filter import install as _install_blank_exc
+    _install_blank_exc()
 
 
 def print_banner():

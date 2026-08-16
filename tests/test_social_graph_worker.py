@@ -85,10 +85,28 @@ def _find_response(msgs: list[dict], rid: str) -> dict | None:
 
 
 def test_subscribe_topics_minimal():
-    """Worker subscribes only to QUERY (dispatch) + MODULE_SHUTDOWN +
-    SAVE_NOW lifecycle. Verifies PLAN §3.1 contract."""
+    """The subscription surface is EXACTLY these four — no more.
+
+    This is a growth guard, not a mirror: it stays an exact-equality assert so
+    a fifth topic still fails here and has to be argued for. Each entry names
+    why it exists, so a future reader can tell a required topic from drift:
+
+      QUERY                 — SocialGraphProxy dispatch (dst=social_graph)
+      MODULE_SHUTDOWN       — clean shutdown
+      SAVE_NOW              — B.1 shadow_swap orchestrator (WAL checkpoint)
+      MODULE_PROBE_REQUEST  — Phase 11 §11.I.3 readiness probe
+
+    `MODULE_PROBE_REQUEST` was added to the worker for Phase 11 §11.I.3 and
+    this guard was not updated with it, so the test had been RED
+    (BUG-SOCIAL-GRAPH-SUBSCRIBE-TOPICS-DRIFT-20260816). Verified before
+    changing it — the CODE is right and the guard was stale, not the reverse:
+    `social_graph_worker.py:379` has a real handler, 43 worker modules
+    reference the topic, and a worker that never receives the probe cannot
+    answer it — which is precisely the readiness false-negative that blocked
+    respawns for ~70h in the 2026-07-24 meditation-supervision incident.
+    """
     assert _SOCIAL_GRAPH_WORKER_SUBSCRIBE_TOPICS == [
-        bus.QUERY, bus.MODULE_SHUTDOWN, bus.SAVE_NOW,
+        bus.QUERY, bus.MODULE_SHUTDOWN, bus.SAVE_NOW, bus.MODULE_PROBE_REQUEST,
     ]
 
 
