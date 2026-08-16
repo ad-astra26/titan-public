@@ -58,6 +58,8 @@ import logging
 import os
 import struct
 import threading
+
+from titan_hcl.utils.gil_yield import PhaseYielder as _PhaseYielder
 import time
 from queue import Empty
 from typing import Any, Optional
@@ -4094,6 +4096,10 @@ def synthesis_worker_main(recv_queue, send_queue, name: str,
 
         def _run_dream_sequence() -> None:
             _dseq_t0 = time.monotonic()
+            # Yields the GIL between coarse phases so the heartbeat thread
+            # gets a window, and records per-phase timings so the next
+            # session knows WHICH step to chunk internally.
+            _dseq_y = _PhaseYielder()
             logger.info(
                 "[synthesis_worker] DREAM SEQUENCE START (window_since=%.0f) — "
                 "compute runs on the synthesis-dream thread", since_ts)
@@ -4156,6 +4162,7 @@ def synthesis_worker_main(recv_queue, send_queue, name: str,
                     db_writer.flush()
                 except Exception:
                     pass
+            _dseq_y.phase("procedural_miner")
             # 3) Procedural miner — now sees a fully-scored window.
             if procedural_miner is not None:
                 try:
@@ -4175,6 +4182,7 @@ def synthesis_worker_main(recv_queue, send_queue, name: str,
                     logger.warning(
                         "[synthesis_worker] procedural_miner crashed: %s", e,
                         exc_info=True)
+            _dseq_y.phase("skill_verify")
             # 4) Verify newly-compiled skills (INV-Syn-20). Without this pass
             #    verified_at stays NULL forever -> read_for_match(verified_only)
             #    is always empty -> no skill ever delegatable (skills=0 cause b).
@@ -4199,6 +4207,7 @@ def synthesis_worker_main(recv_queue, send_queue, name: str,
                     logger.warning(
                         "[synthesis_worker] skill verification pass failed: %s",
                         e, exc_info=True)
+            _dseq_y.phase("consolidation")
             # 5) ConsolidationPass — concept synthesis (independent of skills).
             if consolidation_pass is not None:
                 try:
@@ -4230,6 +4239,7 @@ def synthesis_worker_main(recv_queue, send_queue, name: str,
                     logger.warning(
                         "[synthesis_worker] consolidation_pass crashed: %s", e,
                         exc_info=True)
+            _dseq_y.phase("presence_rollup")
             # 5.5) PresenceRollup fold (RFP_verifiable_autobiographical_presence_memory
             #      §7.B) — fold the current cycle's person_interactions atoms into the
             #      presence_cycle_rollup index (idempotent; raw atoms retained). Soft.
@@ -4243,6 +4253,7 @@ def synthesis_worker_main(recv_queue, send_queue, name: str,
                 except Exception as e:  # noqa: BLE001
                     logger.warning(
                         "[synthesis_worker] presence_rollup fold failed: %s", e)
+            _dseq_y.phase("fork_gc")
             # 6) ForkGC sweep — after consolidation (which may mark new
             #    graduated/abandoned forks the sweep then handles).
             if fork_gc is not None:
@@ -4258,10 +4269,10 @@ def synthesis_worker_main(recv_queue, send_queue, name: str,
                     logger.warning(
                         "[synthesis_worker] fork_gc sweep crashed: %s", e,
                         exc_info=True)
+            # Per-phase timings, not just a total: the total says "something
+            # took 178s", which is useless for deciding WHAT to chunk next.
             logger.info(
-                "[synthesis_worker] DREAM SEQUENCE END — total=%.1fs (GIL-held "
-                "compute in these steps starves the 30s heartbeat → shm_pid_dead)",
-                time.monotonic() - _dseq_t0)
+                "[synthesis_worker] DREAM SEQUENCE END — %s", _dseq_y.summary())
 
         threading.Thread(
             target=_run_dream_sequence, name="synthesis-dream",

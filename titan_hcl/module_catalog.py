@@ -1296,7 +1296,17 @@ def build_catalog(bus, guardian, *, titan_id: str, kernel=None) -> None:
         rss_limit_mb=700,
         autostart=True,
         lazy=False,
-        heartbeat_timeout=60.0,
+        # 180s, matching the heavy tier (agno_worker / media / meta_teacher /
+        # knowledge; backup is 600). synthesis is the HEAVIEST module in the
+        # fleet and was on the LOWEST tier — its dream sequence measured
+        # 177.8s of GIL-held compute on T1 2026-08-16 against this 60s
+        # timeout, so the guardian killed a perfectly healthy module every
+        # cycle: 100 shm_pid_dead events in 110 minutes, whose respawn churn
+        # then drove the swap thrashing. The yield-based chunking below is
+        # the real fix; this raises the ceiling so a legitimately long pass
+        # is not mistaken for death. NOT a band-aid for a hang — a genuinely
+        # stuck module still dies, 180s later.
+        heartbeat_timeout=180.0,
         broadcast_topics=[
             _bus_constants.MEMORY_RETRIEVAL_USED,
             # Operator-closure C1 (SPEC §25.9): per-TURN knowledge-moment signal
