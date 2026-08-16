@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Optional
 
 from titan_hcl.persistence import get_client
+from titan_hcl.persistence.wal_checkpoint import checkpoint_wal
 
 logger = logging.getLogger(__name__)
 
@@ -36,7 +37,15 @@ class InnerMemoryStore:
     def __init__(self, db_path: str = "./data/inner_memory.db"):
         self._db_path = db_path
         Path(db_path).parent.mkdir(parents=True, exist_ok=True)
-        self._lock = threading.Lock()
+        # REENTRANT by requirement, not by taste (BUG-INNER-MEMORY-GET-STATS-
+        # SELF-DEADLOCK-20260816). 14 public methods guard this one sqlite
+        # connection with this one lock, and they legitimately compose —
+        # `get_stats()` calls the public `get_vocab_stats()`. With a plain
+        # threading.Lock that composition blocked the calling thread forever on
+        # a lock it already held (6 of 13 tests in test_inner_memory.py hung
+        # indefinitely). A non-reentrant lock makes every future public→public
+        # call a silent landmine; RLock removes the defect class outright.
+        self._lock = threading.RLock()
         # Persistent connection — used for READS only (WAL allows concurrent readers).
         # Writes route through the IMW client (get_client().write(...)) so that
         # when persistence.enabled=true, they are serialized through the daemon.
@@ -753,8 +762,11 @@ class InnerMemoryStore:
     def close(self):
         """Checkpoint WAL and close the database connection."""
         with self._lock:
-            try:
-                self._conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-            except Exception:
-                pass
+            # BUG-CONSCIOUSNESS-WAL-READMARK-PIN-20260816: was a bare
+            # `except Exception: pass` (directive_error_visibility violation)
+            # around a pragma that reports failure by RETURN VALUE, so it was
+            # doubly blind. One sanctioned path, always reported.
+            checkpoint_wal(self._conn, "TRUNCATE",
+                           label="[InnerMemory] close",
+                           key="logic.inner_memory.close")
             self._conn.close()

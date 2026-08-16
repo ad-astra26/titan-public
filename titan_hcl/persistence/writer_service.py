@@ -31,6 +31,7 @@ from .wire_format import (
     encode_frame,
 )
 from titan_hcl.utils.silent_swallow import swallow_warn
+from titan_hcl.persistence.wal_checkpoint import checkpoint_wal
 
 logger = logging.getLogger("titan.imw.service")
 
@@ -564,12 +565,14 @@ class IMWDaemon:
         for conn in (self._conn, self._shadow_conn):
             if conn is None:
                 continue
-            try:
-                conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-            except sqlite3.Error as e:
-                swallow_warn("[imw] periodic wal_checkpoint(TRUNCATE) failed", e,
-                             key="persistence.writer_service.wal_truncate",
-                             throttle=100)
+            # BUG-CONSCIOUSNESS-WAL-READMARK-PIN-20260816: this used to be
+            # `conn.execute(...)` inside `except sqlite3.Error`. The pragma does
+            # not RAISE on failure — it reports in its return row — so a
+            # checkpoint pinned by a leaked reader was invisible for 3 days
+            # while consciousness.db-wal grew to 1.82 GB. checkpoint_wal reads
+            # that row and counts an incomplete checkpoint on the warning monitor.
+            checkpoint_wal(conn, "TRUNCATE", label="[imw] periodic",
+                           key="persistence.writer_service.wal_truncate")
 
     async def _commit_loop(self) -> None:
         batch_window = self._cfg.batch_window_ms / 1000.0

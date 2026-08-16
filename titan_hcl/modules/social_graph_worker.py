@@ -437,11 +437,23 @@ def _checkpoint_wal(social_graph) -> None:
     """
     try:
         import sqlite3
+        from titan_hcl.persistence.wal_checkpoint import checkpoint_wal
         with sqlite3.connect(social_graph._db_path, timeout=5) as conn:
-            conn.execute("PRAGMA wal_checkpoint(FULL)")
-        logger.info(
-            "[SocialGraphWorker] WAL checkpoint complete (db=%s)",
-            social_graph._db_path)
+            # BUG-CONSCIOUSNESS-WAL-READMARK-PIN-20260816: this previously logged
+            # "WAL checkpoint complete" UNCONDITIONALLY — the pragma reports
+            # failure in its return row, so the success line was emitted even
+            # when zero frames moved. Report the real outcome instead.
+            res = checkpoint_wal(conn, "FULL",
+                                 label="[SocialGraphWorker]",
+                                 key="modules.social_graph_worker.wal_checkpoint")
+        if res.complete:
+            logger.info(
+                "[SocialGraphWorker] WAL checkpoint complete (db=%s, %s)",
+                social_graph._db_path, res)
+        else:
+            logger.warning(
+                "[SocialGraphWorker] WAL checkpoint did NOT complete (db=%s, %s)",
+                social_graph._db_path, res)
     except Exception as e:
         logger.warning(
             "[SocialGraphWorker] WAL checkpoint failed: %s",

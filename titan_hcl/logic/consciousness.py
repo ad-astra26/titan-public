@@ -22,6 +22,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 from titan_hcl.utils.silent_swallow import swallow_warn
+from titan_hcl.persistence.wal_checkpoint import checkpoint_wal
 from titan_hcl.params import get_params
 
 
@@ -665,11 +666,13 @@ class ConsciousnessDB:
         )
 
     def close(self):
-        try:
-            self._conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-        except Exception as _swallow_exc:
-            swallow_warn("[logic.consciousness] ConsciousnessDB.close: self._conn.execute('PRAGMA wal_checkpoint(TRUNCATE)')", _swallow_exc,
-                         key='logic.consciousness.ConsciousnessDB.close.line262', throttle=100)
+        # BUG-CONSCIOUSNESS-WAL-READMARK-PIN-20260816: the old `except Exception`
+        # here could never observe a failed checkpoint (the pragma returns its
+        # outcome, it does not raise). Route through the one sanctioned path so
+        # a close that leaves the WAL un-drained is reported, not assumed.
+        checkpoint_wal(self._conn, "TRUNCATE",
+                       label="[logic.consciousness] ConsciousnessDB.close",
+                       key="logic.consciousness.ConsciousnessDB.close")
         self._conn.close()
 
 
