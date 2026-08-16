@@ -387,6 +387,8 @@ async fn run_tick_loop(
     // Retry-open sensor cache every ~1s when None — Python sidecar
     // starts AFTER this Rust daemon. C-S5 closure 2026-05-08.
     let mut tick_count: u64 = 0;
+    // Bounded logging for a fault that can repeat at tick rate.
+    let mut tick_fail_log = titan_core::log_throttle::LogThrottle::new(1000);
     let retry_every_n: u64 = (1.0_f64 / 0.01419).ceil() as u64; // ~71 ticks ≈ 1s at 70.47 Hz
 
     loop {
@@ -458,7 +460,15 @@ async fn run_tick_loop(
                         &pulse_edges, &balanced_pulse_edges, &mut last_obs_restored,
                         chi_slot.as_ref(),
                     ).await {
-                        warn!(err = ?e, "tick failed (continuing)");
+                        // BUG-KERNEL-STATE-PUBLISH-BROKEN-PIPE-HOTLOOP-20260816:
+                        // this was unthrottled. A dead bus peer made it fire
+                        // ~105x/second for two days — 4.3M identical lines that
+                        // filled /var/log on a disk at 98%. Loud once, then
+                        // every 1000th, always carrying the running total.
+                        if let Some(total) = tick_fail_log.record() {
+                            warn!(err = ?e, total_failures = total,
+                                  "tick failed (continuing)");
+                        }
                     }
                     tick_count = tick_count.wrapping_add(1);
                     // §G5.2 item 4 — periodic checkpoint write.

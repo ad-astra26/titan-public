@@ -42,6 +42,7 @@ pub mod bus_specs;
 pub mod constants;
 pub mod frame;
 pub mod identity;
+pub mod log_throttle;
 pub mod middle_path;
 pub mod shm;
 pub mod small_filter_down;

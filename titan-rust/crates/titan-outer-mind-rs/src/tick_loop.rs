@@ -347,6 +347,8 @@ async fn run_tick_loop(
     let mut polarity_homeostat: PolarityHomeostat<15> =
         PolarityHomeostat::new(PolarityHomeostatCfg::for_mind());
     let mut tick_count: u64 = 0;
+    // Bounded logging for a fault that can repeat at tick rate.
+    let mut tick_fail_log = titan_core::log_throttle::LogThrottle::new(1000);
     // Mind @ 23.49 Hz: ~24 ticks ≈ 1s.
     let retry_every_n: u64 = (1.0_f64 / 0.04258).ceil() as u64;
 
@@ -410,7 +412,15 @@ async fn run_tick_loop(
                         &mut journey_acc, &balanced_pulse_edges,
                         &mut polarity_homeostat,
                     ).await {
-                        warn!(err = ?e, "tick failed (continuing)");
+                        // BUG-KERNEL-STATE-PUBLISH-BROKEN-PIPE-HOTLOOP-20260816:
+                        // this was unthrottled. A dead bus peer made it fire
+                        // ~105x/second for two days — 4.3M identical lines that
+                        // filled /var/log on a disk at 98%. Loud once, then
+                        // every 1000th, always carrying the running total.
+                        if let Some(total) = tick_fail_log.record() {
+                            warn!(err = ?e, total_failures = total,
+                                  "tick failed (continuing)");
+                        }
                     }
                     // §G5.2 item 4 — periodic checkpoint write.
                     if tick_count.is_multiple_of(CHECKPOINT_WRITE_EVERY_N_TICKS) {
