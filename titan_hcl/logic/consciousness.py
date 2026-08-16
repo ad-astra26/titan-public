@@ -291,8 +291,30 @@ class ConsciousnessDB:
                 "falling back to a direct durable write to avoid data loss",
                 table, getattr(result, "via", "?"), result.error)
             # fall through to the direct durable write below
-        self._conn.execute(sql, params)
-        self._conn.commit()
+        # BUG-CONSCIOUSNESS-WAL-READMARK-PIN-20260816 — the rollback is the whole
+        # fix, and it is not defensive padding.
+        #
+        # `sqlite3` (legacy isolation_level) auto-BEGINs before DML. If execute()
+        # raises — e.g. `database is locked` under transient contention — the
+        # implicit transaction is left OPEN and NOTHING rolls it back. The next
+        # SELECT on this long-lived connection then runs *inside* that
+        # never-committed transaction, so its WAL read-mark is never released.
+        # SQLite cannot backfill past the oldest held read-mark, so checkpointing
+        # is permanently dead and the WAL grows without bound.
+        #
+        # That is not hypothetical: T1, 2026-08-13 07:27:14, one
+        # `EXTREME insert failed: database is locked` pinned read-mark slot 1 at
+        # frame 186 and grew consciousness.db-wal to 1.82 GB (+118 MB/day) on a
+        # root filesystem at 97%. ONE transient lock error disabled checkpointing
+        # on mainnet for three days, silently.
+        try:
+            self._conn.execute(sql, params)
+            self._conn.commit()
+        except Exception:
+            # Close the implicit transaction so no read-mark can outlive the
+            # failure. rollback() on an already-clean connection is a no-op.
+            self._conn.rollback()
+            raise
 
     def _create_tables(self):
         self._conn.execute("""
