@@ -57,6 +57,7 @@ import logging
 import math
 import time
 from dataclasses import dataclass, field
+from titan_hcl.utils.gil_yield import maybe_yield
 from typing import Any, Callable, Literal, Optional
 
 from titan_hcl.synthesis.engram_store import (
@@ -369,7 +370,10 @@ class ConsolidationPass:
         result.clusters_considered = len(clusters)
 
         # Step 3+4 — propose + apply.
-        for cluster in clusters:
+        for _cl_i, cluster in enumerate(clusters):
+            # Each iteration may call an LLM + write the spine; yield so a long
+            # run cannot starve the heartbeat (same class as the clustering loop).
+            maybe_yield(_cl_i, every=1)
             if (len(result.concepts_created) + len(result.concepts_bumped)
                     >= self._cap_concepts):
                 logger.info(
@@ -469,7 +473,15 @@ class ConsolidationPass:
         size-DESC so the densest clusters get LLM budget first.
         """
         clusters: list[Cluster] = []
-        for tx in txs:
+        for _tx_i, tx in enumerate(txs):
+            # BUG-DREAM-GIL-STARVES-HEARTBEAT-FALSE-KILL-20260816: this is greedy
+            # O(n_tx x n_clusters) over a hand-rolled pure-Python cosine, and it
+            # measured 101.5s of the 192.9s dream sequence on T1 (the worst
+            # phase by far). Pure-Python means it holds the GIL, starving the
+            # worker's 30s heartbeat -> guardian false-kills a healthy module.
+            # Yielding bounds the hold to ~one chunk regardless of corpus size,
+            # which matters because this grows QUADRATICALLY with the corpus.
+            maybe_yield(_tx_i)
             best: Optional[Cluster] = None
             for cluster in clusters:
                 centroid = cluster.members[0]
