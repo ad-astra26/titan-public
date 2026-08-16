@@ -571,6 +571,52 @@ class ObservatoryDB:
             table="event_log",
         )
 
+    def prune_event_log(self, keep_rows: int = 100_000) -> int:
+        """Bound `event_log` to the newest `keep_rows`. Returns rows deleted.
+
+        WHY THIS EXISTS. `event_log` was append-only with **no retention of any
+        kind** and had grown to **12,418,808 rows / ~4.3 GB** on T1 — 94% of
+        observatory.db and the single largest reclaimable item on a box at 93%
+        disk (2026-08-16).
+
+        Safe by construction: every reader takes only the newest rows —
+        `dashboard.py` (`ORDER BY ts DESC LIMIT 20`), `pitch_chat.py`
+        (`ORDER BY ts DESC LIMIT ?`) and `get_events` (`ORDER BY ts DESC LIMIT ?
+        OFFSET ?`). Nothing scans the tail, so old rows are unreachable by the
+        product. `keep_rows` is deliberately generous (100k ≈ far beyond any
+        page the UI can reach) so paging can never fall off the end.
+
+        Deletes by id, not by timestamp: `id` is the INTEGER PRIMARY KEY, so the
+        cut is index-driven and cannot be skewed by clock changes or by rows
+        that share a `ts` (ts has 1-second resolution and bursts share it).
+
+        NOTE: DELETE returns pages to the SQLite freelist — the FILE only
+        shrinks on VACUUM, which needs exclusive access. Pruning stops the
+        growth immediately; reclaiming the bytes is a maintenance-window step.
+        """
+        with self._lock:
+            conn = self._connect()
+            try:
+                row = conn.execute("SELECT COUNT(*) FROM event_log").fetchone()
+                total = int(row[0]) if row else 0
+                if total <= keep_rows:
+                    return 0
+                cut = conn.execute(
+                    "SELECT id FROM event_log ORDER BY id DESC LIMIT 1 OFFSET ?",
+                    (keep_rows,),
+                ).fetchone()
+                if not cut:
+                    return 0
+                cur = conn.execute("DELETE FROM event_log WHERE id <= ?", (int(cut[0]),))
+                conn.commit()
+                deleted = int(cur.rowcount or 0)
+                logger.info(
+                    "[ObservatoryDB] event_log pruned: %d deleted, %d kept "
+                    "(file shrinks on VACUUM)", deleted, total - deleted)
+                return deleted
+            finally:
+                conn.close()
+
     def get_events(
         self, event_type: str = None, limit: int = 50, offset: int = 0,
     ) -> list[dict]:
