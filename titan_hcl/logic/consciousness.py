@@ -18,6 +18,7 @@ import math
 import sqlite3
 import struct
 import time
+from contextlib import closing
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -458,6 +459,28 @@ class ConsciousnessDB:
             table="trinity_corrective_events",
         )
 
+    # ── Guaranteed-finalize reads (BUG-CONSCIOUSNESS-WAL-READMARK-PIN-20260816) ──
+    # EVERY read goes through these. A bare `self._conn.execute(...).fetchone()`
+    # leaves the cursor on the frame's value stack; if anything raises mid-read
+    # and ANY holder retains the traceback (a log handler, a stored exception),
+    # that frame — and the live statement in it — is kept alive forever. SQLite
+    # then holds the read transaction, pinning a WAL read-mark, and checkpoint
+    # backfill freezes permanently. Measured on T1: read-mark slot 1 stuck at
+    # frame 186 since 2026-08-13 07:27 while the WAL grew to 1.82 GB.
+    # `closing()` finalizes the statement on the exception path too, so no
+    # retained traceback can pin the WAL.
+    def _read_all(self, sql: str, params=()) -> list:
+        """SELECT → all rows. The statement is ALWAYS finalized."""
+        with closing(self._conn.cursor()) as cur:
+            cur.execute(sql, params)
+            return cur.fetchall()
+
+    def _read_one(self, sql: str, params=()):
+        """SELECT → first row (or None). The statement is ALWAYS finalized."""
+        with closing(self._conn.cursor()) as cur:
+            cur.execute(sql, params)
+            return cur.fetchone()
+
     def update_corrective_nudge_fields(
         self,
         *,
@@ -478,14 +501,14 @@ class ConsciousnessDB:
         Returns True if a row was updated, False otherwise.
         """
         # Find most recent matching event_id with empty nudge_* fields.
-        row = self._conn.execute(
+        row = self._read_one(
             """SELECT event_id FROM trinity_corrective_events
                WHERE source_part = ? AND side = ? AND dominant_dim_idx = ?
                  AND nudge_value IS NULL
                  AND timestamp >= ?
                ORDER BY event_id DESC LIMIT 1""",
             (source_part, side, dominant_dim_idx, nudge_ts - match_within_seconds),
-        ).fetchone()
+        )
         if row is None:
             return False
         event_id = row[0]
@@ -524,7 +547,7 @@ class ConsciousnessDB:
             "nudge_ts FROM trinity_corrective_events" + clause +
             " ORDER BY event_id DESC LIMIT ?"
         )
-        rows = self._conn.execute(sql, params).fetchall()
+        rows = self._read_all(sql, params)
         out: List[dict] = []
         for r in rows:
             out.append({
@@ -568,7 +591,7 @@ class ConsciousnessDB:
             "snapshot_ring FROM trinity_journey_gifts" + clause +
             " ORDER BY gift_id DESC LIMIT ?"
         )
-        rows = self._conn.execute(sql, params).fetchall()
+        rows = self._read_all(sql, params)
         out: List[dict] = []
         for r in rows:
             out.append({
@@ -582,7 +605,7 @@ class ConsciousnessDB:
         return out
 
     def get_epoch_count(self) -> int:
-        row = self._conn.execute("SELECT MAX(epoch_id) FROM epochs").fetchone()
+        row = self._read_one("SELECT MAX(epoch_id) FROM epochs")
         return (row[0] or 0) if row else 0
 
     def insert_epoch(self, rec: EpochRecord):
@@ -603,13 +626,13 @@ class ConsciousnessDB:
         )
 
     def get_recent_epochs(self, n: int = TRAJECTORY_WINDOW) -> List[EpochRecord]:
-        rows = self._conn.execute(
+        rows = self._read_all(
             """SELECT epoch_id, timestamp, block_hash, state_vector, drift_vector,
                       trajectory_vector, journey_x, journey_y, journey_z,
                       curvature, density, distillation, anchored_tx
                FROM epochs ORDER BY epoch_id DESC LIMIT ?""",
             (n,),
-        ).fetchall()
+        )
         results = []
         for r in reversed(rows):  # chronological order
             results.append(EpochRecord(
@@ -624,17 +647,17 @@ class ConsciousnessDB:
 
     def get_all_journey_points(self) -> List[Tuple[float, float, float]]:
         """Return all journey points for density computation."""
-        rows = self._conn.execute(
+        rows = self._read_all(
             "SELECT journey_x, journey_y, journey_z FROM epochs ORDER BY epoch_id"
-        ).fetchall()
+        )
         return [(r[0], r[1], r[2]) for r in rows]
 
     def get_recent_journey_points(self, n: int = 2000) -> List[Tuple[float, float, float]]:
         """Return last N journey points for windowed density computation."""
-        rows = self._conn.execute(
+        rows = self._read_all(
             "SELECT journey_x, journey_y, journey_z FROM epochs ORDER BY epoch_id DESC LIMIT ?",
             (n,),
-        ).fetchall()
+        )
         return [(r[0], r[1], r[2]) for r in rows]
 
     def prune_epochs(self, keep_rows: int = 50_000) -> None:
