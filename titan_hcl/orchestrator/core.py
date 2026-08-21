@@ -176,6 +176,7 @@ from titan_hcl.orchestrator.module_registry import (
 )
 from titan_hcl.reload import OrchestratorReloadMixin
 from titan_hcl.orchestrator.dep_activation import OrchestratorDepActivationMixin
+from titan_hcl.core.spawn_owner import run_on_owner
 
 
 class Orchestrator(OrchestratorReloadMixin, OrchestratorDepActivationMixin):
@@ -675,7 +676,14 @@ class Orchestrator(OrchestratorReloadMixin, OrchestratorDepActivationMixin):
                     name=f"titan-{name}",
                     daemon=True,
                 )
-                proc.start()
+                # PDEATHSIG is armed against the spawning THREAD, not the
+                # process (prctl(2) BUGS). Spawning on whatever thread we
+                # happen to be on means the worker dies when that thread
+                # exits — which is what killed all 33 Phase-B modules at
+                # once on 2026-08-21 when `orchestrator-phase-b` returned.
+                # run_on_owner puts every spawn on one process-lifetime
+                # thread so INV-PROC-6's process-scoped semantics hold.
+                run_on_owner(proc.start)
                 info.process = proc
                 info.pid = proc.pid
                 info.state = ModuleState.STARTING
