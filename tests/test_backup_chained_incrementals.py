@@ -452,7 +452,7 @@ def test_plan_staged_build_v2_returns_none_on_defer(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_decrypting_fetch_roundtrips_mode_b(tmp_path):
+async def test_decrypting_fetch_roundtrips_mode_b(tmp_path, monkeypatch):
     from titan_hcl.logic.backup_crypto import (
         derive_master_key, encrypt_component_tarball)
 
@@ -481,6 +481,21 @@ async def test_decrypting_fetch_roundtrips_mode_b(tmp_path):
         str(tmp_path / "mirror"), chained=True, store=store,
         full_config={"backup": {"chained_incrementals": True,
                                  "wallet_keypair_path": str(kp_path)}})
+
+    # `_build_decrypting_fetch` resolves the keypair via `get_params("backup")`
+    # (the config-as-SHM contract, INV-CFG-7) — NOT via the `full_config` passed
+    # to the constructor. Without this patch the test encrypts with its own temp
+    # keypair while the product decrypts with whatever the live config resolves
+    # to, which on a real box is `data/titan_identity_keypair.json` — so the
+    # masters differ and AES-GCM fails with InvalidTag. That is a test-harness
+    # gap, not a product defect: it also means the test was reading the REAL
+    # mainnet keypair.
+    import titan_hcl.logic.backup as _backup_mod
+    monkeypatch.setattr(
+        _backup_mod, "get_params",
+        lambda section=None: ({"wallet_keypair_path": str(kp_path),
+                               "chained_incrementals": True}
+                              if section == "backup" else {}))
 
     fetch = backup._build_decrypting_fetch(manifest)
     out = await fetch(tx)

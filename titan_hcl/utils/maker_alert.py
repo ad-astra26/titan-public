@@ -78,26 +78,13 @@ def send_maker_alert(
         text = text[:3997] + "..."
 
     def _post():
-        try:
-            import httpx
-            url = f"https://api.telegram.org/bot{bot_token}/sendMessage"
-            r = httpx.post(
-                url,
-                json={
-                    "chat_id": bot_chat,
-                    "text": text,
-                    "parse_mode": "Markdown",
-                },
-                timeout=10.0,
-            )
-            if r.status_code != 200:
-                logger.warning(
-                    "[MakerAlert] Telegram POST non-200: %d %s",
-                    r.status_code, r.text[:200],
-                )
-        except Exception as e:
-            logger.debug("[MakerAlert] Delivery error (non-critical) for %s: %s",
-                         alert_key, e)
+        # Delivery must not depend on formatting. `send_telegram` retries
+        # unformatted when Telegram rejects the markup — without it, any alert
+        # containing a lone `_` (i.e. every snake_case diagnostic this codebase
+        # produces) is silently dropped. That is how "backups HALTED" never
+        # reached the Maker on 2026-08-21. See titan_hcl/utils/telegram_send.py.
+        from titan_hcl.utils.telegram_send import send_telegram
+        send_telegram(bot_token, bot_chat, text, context=f"MakerAlert/{alert_key}")
 
     threading.Thread(target=_post, daemon=True, name=f"maker-alert-{alert_key[:40]}").start()
     return True

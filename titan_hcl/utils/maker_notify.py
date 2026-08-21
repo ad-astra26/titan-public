@@ -156,23 +156,15 @@ def notify_maker(alert_class: str, titan_id: str, text: str,
 
     # Send via Telegram Bot API
     try:
-        import urllib.request as _ur
-        import urllib.parse as _up
-        url = f"https://api.telegram.org/bot{token}/sendMessage"
+        from titan_hcl.utils.telegram_send import send_telegram
         # Include titan_id prefix in body for Maker clarity
         body = f"[{titan_id}] {text}"
-        payload = _up.urlencode({
-            "chat_id": chat_id,
-            "text": body,
-            "parse_mode": "Markdown",
-            "disable_web_page_preview": "true",
-        }).encode("utf-8")
-        req = _ur.Request(
-            url, data=payload,
-            headers={"Content-Type": "application/x-www-form-urlencoded"},
-        )
-        with _ur.urlopen(req, timeout=15) as resp:
-            data = json.loads(resp.read().decode())
+        # Formatting is best-effort; delivery is mandatory. A lone `_` in a
+        # snake_case identifier used to make Telegram reject the whole message
+        # (2026-08-21) — send_telegram resends it unformatted instead.
+        ok = send_telegram(token, chat_id, body, timeout=15.0,
+                           context=f"MakerNotify/{alert_class}")
+        data = {"ok": ok, "description": "" if ok else "delivery failed"}
         if data.get("ok"):
             dedup[key] = now
             _save_dedup(dedup)
