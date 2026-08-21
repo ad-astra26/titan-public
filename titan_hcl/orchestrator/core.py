@@ -1083,6 +1083,37 @@ class Orchestrator(OrchestratorReloadMixin, OrchestratorDepActivationMixin):
                 "[Guardian] restart_async('%s', reason=%s) skipped — "
                 "reload in flight (SPEC §11.B.3)", name, reason)
             return None
+        # ── Boot-window duplicate suppression (2026-08-21) ──────────────────
+        # `reload_in_flight` clears when start() RETURNS, i.e. the instant the
+        # new process is spawned — not when it is up. In that gap the SHM slot
+        # still holds the OLD (killed) pid because the new worker has not
+        # written its slot yet, AND the Supervisor's `info.pid` still holds the
+        # old pid because it updates only on a MODULE_READY bus event. Both
+        # stale, therefore EQUAL, so the supervisor's stale-slot guard
+        # (`spid != _expected_pid`) does not fire and it reports shm_pid_dead
+        # on a pid we killed ourselves. One admin restart-module then costs TWO
+        # restarts of the 5/600s budget before the module is DISABLED.
+        #
+        # We cannot fix this in the Supervisor: it runs in `guardian_hcl`
+        # against its own metadata-only Orchestrator, and `reload_in_flight` is
+        # never published on the bus. `titan_hcl` is the process that knows it
+        # just spawned this pid, so the decision belongs here.
+        #
+        # BOUNDED by the probe-wait timeout on purpose: a module genuinely
+        # wedged in STARTING must stay restartable, or we trade a flap for a
+        # hang. Fail closed.
+        if info is not None and info.state == ModuleState.STARTING:
+            _booting_for = time.time() - float(info.start_time or 0.0)
+            if _booting_for < self._probe_wait_timeout_s:
+                logger.info(
+                    "[Guardian] restart_async('%s', reason=%s) skipped — a "
+                    "spawn from %.1fs ago is still booting (state=STARTING, "
+                    "pid=%s); the SHM slot and the supervisor's expected pid "
+                    "both still hold the OLD pid, so this is a duplicate, not "
+                    "a fault. Bounded by probe_wait_timeout=%.0fs.",
+                    name, reason, _booting_for, info.pid,
+                    self._probe_wait_timeout_s)
+                return None
         with self._restart_lock:
             if name in self._restarts_in_flight:
                 logger.debug(

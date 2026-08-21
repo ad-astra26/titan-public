@@ -52,19 +52,38 @@ import pytest
 
 
 # ---------------------------------------------------------------- mechanism --
-def _pdeathsig_child() -> None:
+def _pdeathsig_child(ready_path: str = "") -> None:
     """A minimal stand-in for a worker: arm PDEATHSIG, convert SIGTERM the way
-    `worker_shutdown` does, and exit 17 so the parent can tell what killed it."""
+    `worker_shutdown` does, and exit 17 so the parent can tell what killed it.
+
+    Touches `ready_path` AFTER arming, so the spawner can wait on a fact rather
+    than sleep a guessed interval. The original version slept 1.5s and flaked on
+    a loaded box: if the thread exits before the child reaches prctl(), no
+    signal is ever armed and the test reports the opposite of the truth.
+    """
     ctypes.CDLL("libc.so.6", use_errno=True).prctl(1, signal.SIGTERM, 0, 0, 0)
 
     def _floor(_signum, _frame):
         sys.exit(17)
 
     signal.signal(signal.SIGTERM, _floor)
+    if ready_path:
+        open(ready_path, "w").close()
     time.sleep(30)
 
 
-def test_pdeathsig_fires_when_the_spawning_THREAD_exits():
+def _await_ready(path, timeout_s: float = 30.0) -> None:
+    """Block until the child has ARMED PDEATHSIG. The whole experiment is
+    invalid if the parent thread exits first."""
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        if path.exists():
+            return
+        time.sleep(0.05)
+    raise AssertionError(f"child never armed PDEATHSIG within {timeout_s}s")
+
+
+def test_pdeathsig_fires_when_the_spawning_THREAD_exits(tmp_path):
     """THE MECHANISM, reproduced from first principles.
 
     This is the Linux semantic the whole incident rests on. It is asserted
@@ -73,13 +92,14 @@ def test_pdeathsig_fires_when_the_spawning_THREAD_exits():
     tells us.
     """
     ctx = mp.get_context("spawn")
+    ready = tmp_path / "armed"
     box: dict[str, mp.process.BaseProcess] = {}
 
     def spawner() -> None:
-        p = ctx.Process(target=_pdeathsig_child)
+        p = ctx.Process(target=_pdeathsig_child, args=(str(ready),))
         p.start()
         box["p"] = p
-        time.sleep(1.5)          # let the child arm PDEATHSIG
+        _await_ready(ready)      # armed — not "probably armed by now"
 
     t = threading.Thread(target=spawner, name="transient-spawner", daemon=True)
     t.start()
@@ -100,7 +120,7 @@ def test_pdeathsig_fires_when_the_spawning_THREAD_exits():
 
 
 # ------------------------------------------------------------------ the fix --
-def test_spawn_owner_thread_outlives_every_caller():
+def test_spawn_owner_thread_outlives_every_caller(tmp_path):
     """The fix's core property: the spawning thread must never be transient.
 
     `spawn_owner.run_on_owner()` executes the spawn on a single, process-
@@ -110,16 +130,17 @@ def test_spawn_owner_thread_outlives_every_caller():
     from titan_hcl.core.spawn_owner import owner_thread_alive, run_on_owner
 
     ctx = mp.get_context("spawn")
+    ready = tmp_path / "armed"
     box: dict[str, mp.process.BaseProcess] = {}
 
     def spawner() -> None:
         def _do() -> mp.process.BaseProcess:
-            p = ctx.Process(target=_pdeathsig_child)
+            p = ctx.Process(target=_pdeathsig_child, args=(str(ready),))
             p.start()
             return p
 
         box["p"] = run_on_owner(_do)
-        time.sleep(1.5)
+        _await_ready(ready)
 
     t = threading.Thread(target=spawner, name="transient-spawner", daemon=True)
     t.start()
