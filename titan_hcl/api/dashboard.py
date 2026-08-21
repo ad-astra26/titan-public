@@ -6811,6 +6811,12 @@ async def get_v4_backup_manifest(request: Request):
     try:
         import os as _os, json as _json
         from titan_hcl.logic.timechain_backup import _manifest_path
+        # `get_params` was called here with nothing bound in scope, inside the
+        # bare `except` below — so it raised NameError on EVERY call and was
+        # swallowed, silently leaving titan_id="T1". Harmless on T1 by luck;
+        # on T2/T3 this endpoint served T1's manifest. Guarded fleet-wide by
+        # scripts/check_unguarded_calls.py + the matching test.
+        from titan_hcl.params import get_params
         titan_id = "T1"
         try:
             titan_id = get_params("info_banner").get(
