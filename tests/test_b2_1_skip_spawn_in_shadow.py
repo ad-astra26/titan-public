@@ -66,7 +66,7 @@ def test_start_all_no_env_starts_everything_autostart():
                            autostart=False, start_method="spawn"))
 
     started = []
-    with patch.object(g, "start", side_effect=lambda n: started.append(n) or True):
+    with patch.object(g, "start", side_effect=lambda n, **_kw: started.append(n) or True):
         g.start_all()
     # autostart=True regardless of method → both started; m_off stays off
     assert sorted(started) == ["m_fork", "m_spawn"]
@@ -85,7 +85,7 @@ def test_start_all_with_env_skips_spawn_mode_only():
                            autostart=True, start_method="fork"))
 
     started = []
-    with patch.object(g, "start", side_effect=lambda n: started.append(n) or True):
+    with patch.object(g, "start", side_effect=lambda n, **_kw: started.append(n) or True):
         g.start_all()
     # spawn skipped; both fork started
     assert sorted(started) == ["m_fork", "m_fork_2"]
@@ -99,7 +99,7 @@ def test_start_all_env_zero_does_not_skip():
     g.register(ModuleSpec(name="m_spawn", layer="L3", entry_fn=_noop_entry,
                            autostart=True, start_method="spawn"))
     started = []
-    with patch.object(g, "start", side_effect=lambda n: started.append(n) or True):
+    with patch.object(g, "start", side_effect=lambda n, **_kw: started.append(n) or True):
         g.start_all()
     assert started == ["m_spawn"]
 
@@ -115,7 +115,7 @@ def test_start_all_skipping_does_not_skip_explicit_start():
     started_by_all = []
     started_explicit = []
     with patch.object(g, "start",
-                      side_effect=lambda n: (started_explicit.append(n) or True)):
+                      side_effect=lambda n, **_kw: (started_explicit.append(n) or True)):
         g.start_all()
         # start_all skipped; explicit start still works
         g.start("m_spawn")

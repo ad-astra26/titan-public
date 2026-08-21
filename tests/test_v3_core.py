@@ -6,6 +6,8 @@ Runs in isolation (no TorchRL mmap needed).
 import time
 import pytest
 
+from titan_hcl.supervisor import Supervisor
+
 
 def test_bus_subscribe_publish():
     """DivineBus routes messages to subscribers."""
