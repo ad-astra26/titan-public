@@ -71,6 +71,19 @@ def test_registry_is_non_empty():
 #: because only the felt_teaching instance was traced end-to-end; changing a
 #: live dst without tracing its consumer risks moving a bug instead of fixing
 #: one. This list is a RATCHET: it may shrink, never grow.
+#:
+#: REFINEMENT (traced 2026-08-21): these two differ from felt_teaching in their
+#: DELIVERY PATH, which is why they are not obviously broken. felt_teaching
+#: attaches to the Rust broker via `setup_worker_bus(consumer_name=
+#: "felt_teaching")`, so broker.rs name/alias matching is authoritative and a
+#: wrong dst is definitively unroutable. `neuromod_worker` and `social_worker`
+#: make no such call — they read the orchestrator-provided queue, routed by
+#: DivineBus `self._subscribers.get(dst)` (bus.py:1558), whose registration key
+#: was NOT established here. Live evidence is inconclusive: social_worker
+#: demonstrably receives catalysts from other producers, but no delivery of
+#: THESE two events was observed in 48h.
+#: So: resolve each by finding the DivineBus registration key for that module,
+#: not by assuming the catalog name applies to a queue-routed worker.
 #:   titan_hcl/modules/synthesis_worker.py  -> dst="neuromod"  (registered: neuromod_module)
 #:   titan_hcl/modules/meditation_worker.py -> dst="social"    (registered: social_worker)
 KNOWN_UNTRACED = {("synthesis_worker.py", "neuromod"),
