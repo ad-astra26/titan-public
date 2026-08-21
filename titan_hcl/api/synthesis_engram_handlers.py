@@ -37,6 +37,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import threading
 import time
 from typing import Any, Optional
 
@@ -50,6 +51,48 @@ SNAPSHOT_STALENESS_SECONDS = 600  # 10 min — far above synthesis_worker's 60s 
 
 
 _SNAPSHOT_CACHE: dict[str, dict] = {}  # path → {mtime, data}
+
+# ── Stale-while-revalidate (2026-08-21) ──────────────────────────────────────
+# The snapshot is 27.9 MB / 18,872 rows on T1 and json.load costs **2.08 s**,
+# against this endpoint's 3.0 s budget. The raw payload was already mtime-cached,
+# so steady-state requests were fine — but synthesis re-exports every ~1-2 min,
+# and the FIRST request after each export paid the whole parse in the request
+# path (2.08s parse + 0.164s dedupe + framework overhead) and tipped over the
+# budget. That is what made `/v6/synthesis/engrams` return `request_timeout` and
+# `arch_map synthesis` report engrams WARN "no exported_at (cold?)".
+#
+# So: never parse in the request path when we already have a usable view. On a
+# new mtime we serve the PREVIOUS view immediately and refresh in a background
+# single-flight thread. Bounded staleness — at most one export behind, well
+# inside SNAPSHOT_STALENESS_SECONDS (600s) — in exchange for never timing out.
+# Only the very first request of a process parses synchronously.
+_REFRESH_LOCK = threading.Lock()
+_REFRESHING: set[str] = set()
+
+
+def _refresh_snapshot_async(path: str, mtime: float) -> None:
+    """Parse `path` off the request path and install it. Single-flight."""
+    with _REFRESH_LOCK:
+        if path in _REFRESHING:
+            return
+        _REFRESHING.add(path)
+
+    def _work() -> None:
+        try:
+            with open(path, "r") as fh:
+                data = json.load(fh)
+            if isinstance(data, dict):
+                _SNAPSHOT_CACHE[path] = {"mtime": mtime, "data": data}
+        except Exception as e:  # noqa: BLE001 — a warm must never break serving
+            logger.warning(
+                "[synthesis_engram_handlers] background snapshot refresh "
+                "failed (%s): %s", path, e)
+        finally:
+            with _REFRESH_LOCK:
+                _REFRESHING.discard(path)
+
+    threading.Thread(target=_work, name="engram-snapshot-refresh",
+                     daemon=True).start()
 
 
 def _resolve_snapshot_path() -> str:
@@ -77,7 +120,12 @@ def _load_snapshot(path: Optional[str] = None) -> Optional[dict]:
     except OSError:
         return None
     cached = _SNAPSHOT_CACHE.get(path)
-    if cached is not None and cached.get("mtime") == mtime:
+    if cached is not None:
+        if cached.get("mtime") == mtime:
+            return cached["data"]
+        # Newer snapshot exists, but parsing it here would cost 2.08s inside a
+        # 3.0s budget. Serve the previous view now, refresh behind it.
+        _refresh_snapshot_async(path, mtime)
         return cached["data"]
     try:
         with open(path, "r") as f:
