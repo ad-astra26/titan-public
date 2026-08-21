@@ -41,6 +41,8 @@ What lives WHERE post-Phase-11 §11.I.1 split:
 from __future__ import annotations
 
 import logging
+
+from titan_hcl.utils.silent_swallow import swallow_warn
 import queue as _queue
 import time
 from collections import deque
@@ -109,6 +111,10 @@ def _load_constants() -> None:
         _MIN_CPU_DELTA_FOR_ALIVE = MIN_CPU_DELTA_FOR_ALIVE
         _MAX_STARVED_CYCLES = MAX_STARVED_CYCLES
         _REENABLE_COOLDOWN_S = REENABLE_COOLDOWN_S
+
+
+class _UnknownRegistryPid(RuntimeError):
+    """Marker for the skipped-pid-policing counter (see BUG-BOOT-PHASE-B-STALE-PID-CASCADE)."""
 
 
 class Supervisor:
@@ -399,10 +405,46 @@ class Supervisor:
             # 2026-06-24; agency is reply_only so its 30s SAVE_NOW-timeout widens the
             # window). A slot pid that doesn't match the expected pid is a stale
             # pre-respawn slot, NOT a fault — skip until the new process writes it.
-            # (Only when an expected pid is known; info.pid==0 ⇒ best-effort police.)
             _expected_pid = int(info.pid or 0)
             if spid > 0 and _expected_pid > 0 and spid != _expected_pid:
                 continue
+
+            # BUG-BOOT-PHASE-B-STALE-PID-CASCADE-20260821 — close the hole the
+            # guard above left open.
+            #
+            # That guard was added for the 2026-06-24 agency_worker flap and is
+            # correct, but it only engages when the expected pid is KNOWN. The
+            # original escape hatch ("info.pid==0 ⇒ best-effort police") then
+            # pid-policed against the SHM slot pid — which is exactly the stale
+            # pre-respawn value the guard exists to ignore. Phase B restarts
+            # several modules for dependency activation ("Activating dep 'llm'
+            # for module 'language'"), so the window is entered on every boot:
+            # measured on T1 2026-08-21, 99 shm_pid_dead within seconds of the
+            # Phase B boundary, on modules that were alive.
+            #
+            # With no expected pid there is nothing to compare against, so a
+            # slot pid cannot be shown to be current — and `os.kill` on a stale
+            # one reports ESRCH for a LIVE module. Liveness is NOT lost by
+            # skipping: heartbeat staleness and the explicit crashed/unhealthy
+            # slot states below still police this module. We only decline the
+            # one check that is known to produce false positives here.
+            # NOTE the shape: this SKIPS ONE CHECK, it does not `continue`.
+            # An earlier draft used `continue` and skipped the whole assessment
+            # — including the crashed/unhealthy slot states below — which would
+            # have made an unknown registry pid a blanket supervision exemption.
+            # The counterweight test caught it. Skip the pid check only.
+            _pid_policing_ok = True
+            if spid > 0 and _expected_pid == 0:
+                _pid_policing_ok = False
+                # Emit the evidence rather than assume it: this is the exact
+                # precondition the fix rests on, so it stays observable in prod.
+                swallow_warn(
+                    f"[Supervisor] pid-policing SKIPPED for '{name}' — registry "
+                    f"pid unknown (slot pid={spid}); a stale slot pid here would "
+                    f"false-fire shm_pid_dead on a live module",
+                    _UnknownRegistryPid(f"{name}: slot_pid={spid} expected_pid=0"),
+                    key="supervisor.core.pid_police_skipped_unknown_pid",
+                    throttle=50)
 
             # ── Fault detection ──
             fault_reason: Optional[str] = None
@@ -415,7 +457,7 @@ class Supervisor:
             # a transitional state forever — the supervisor used to `continue`
             # past these states and never noticed the death (live T1 bug
             # 2026-05-28: backup/meta_teacher stuck 'starting' after dying).
-            if spid > 0:
+            if spid > 0 and _pid_policing_ok:
                 import os as _os
                 import errno as _errno
                 try:
