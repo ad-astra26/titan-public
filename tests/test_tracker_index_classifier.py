@@ -67,6 +67,26 @@ def test_checkmark_phrasings_classify_closed(line):
         "OPEN is the 2026-08-21 index defect")
 
 
+@pytest.mark.parametrize("line", [
+    # Found 2026-08-21 in the synthesis-audit cluster: the vocabulary has
+    # "WONTFIX", the humans wrote "WON'T-FIX". One apostrophe and a hyphen, and
+    # a deliberately-closed entry sat on the active list for two months.
+    "- **Status:** 🚫 WON'T-FIX / NOT-A-BUG — closed 2026-06-22. The audit's fix CONTRADICTS the spec",
+    "- **Status:** 🚫 NOT-A-BUG — the behaviour is specified",
+    "- **Status:** WONTFIX — superseded by the P3 design",
+])
+def test_wontfix_phrasings_classify_closed(line):
+    assert not _is_open(line), (
+        f"{line!r} classified {_status(line)!r} — a deliberately-closed entry "
+        "counted ACTIVE is the same silent-default defect as the ✅ case")
+
+
+def test_the_wontfix_marker_is_also_guarded_against_unknown_phrasings():
+    """🚫 is as unambiguous a 'closed' marker as ✅ — guard it the same way."""
+    assert TI.contradictions("- **Status:** 🚫 SOME-NEW-WORDING-FOR-DECLINED")
+    assert not TI.contradictions("- **Status:** 🚫 WON'T-FIX — spec-contradicting")
+
+
 # ─────────────────────────────────────────── the guard that must not over-fire ──
 @pytest.mark.parametrize("line", [
     "- **Status:** 🆕 OPEN",
