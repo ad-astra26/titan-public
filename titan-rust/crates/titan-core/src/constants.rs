@@ -3,17 +3,17 @@
 //! DO NOT EDIT BY HAND. Edit the TOML, then run:
 //!     python scripts/generate_phase_c_constants.py
 //!
-//! SPEC version: 1.11.5
-//! Source SHA-256: a2cbbaf951e53a5f13683e6038fb616e1fd88346ec793d57c060ba18b744c0d3
+//! SPEC version: 1.11.6
+//! Source SHA-256: c78677e446e59d35b4eacecb3d7084d99a7333bf6b91f169e14d5baf70f0f624
 //!
 //! Per SPEC §19 + §2.6: hand-editing this file is a SPEC violation flagged by
 //! `arch_map phase-c verify`.
 #![allow(dead_code)]
 
 // ── SPEC version metadata ──────────────────────────────────────────────
-pub const SPEC_VERSION: &str = "1.11.5";
+pub const SPEC_VERSION: &str = "1.11.6";
 pub const SPEC_SOURCE_SHA256: &str =
-    "a2cbbaf951e53a5f13683e6038fb616e1fd88346ec793d57c060ba18b744c0d3";
+    "c78677e446e59d35b4eacecb3d7084d99a7333bf6b91f169e14d5baf70f0f624";
 
 // ── KERNEL ────────────────────────────────────────────────────────────────
 // titan-kernel-rs internals (boot, snapshot, signal handling, persistence)
@@ -120,6 +120,10 @@ pub const DAEMON_SHUTDOWN_GRACE_S: f64 = 3.0;
 // ── SUPERVISION ───────────────────────────────────────────────────────────
 // OTP-style supervision contract: max_restarts, intensity_window, backoff, dependency-aware respawn, escalation handshake
 
+/// Total wall-clock budget for titan_hcl's phase-split module drain (stop_all). MUST stay < KERNEL_PYTHON_DRAIN_GRACE_S so the drain finishes while the kernel still holds the bus broker open. Bounds the WHOLE drain, not one module — the pre-2026-08-21 design spent up to 48s PER module serially and reached only 2 of 43.
+pub const STOP_ALL_DRAIN_BUDGET_S: f64 = 45.0;
+/// Single shared window after SAVE_NOW is broadcast to every module, before SIGTERM goes out. One window for the whole fleet, not one per module — a module that does not implement the SAVE_NOW handshake can no longer consume the entire drain budget by timing out.
+pub const STOP_ALL_SAVE_WINDOW_S: f64 = 8.0;
 /// Max restarts per intensity window before escalation handshake fires
 pub const SUPERVISION_MAX_RESTARTS: u64 = 5;
 /// Rolling window for restart counting (OTP standard 60s, NOT today's Python 600s)

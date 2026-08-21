@@ -4,8 +4,8 @@ _phase_c_constants.py — AUTO-GENERATED from titan-docs/specs/SPEC_titan_archit
 DO NOT EDIT BY HAND. Edit the TOML, then run:
     python scripts/generate_phase_c_constants.py
 
-SPEC version: 1.11.5
-Source SHA-256: a2cbbaf951e53a5f13683e6038fb616e1fd88346ec793d57c060ba18b744c0d3
+SPEC version: 1.11.6
+Source SHA-256: c78677e446e59d35b4eacecb3d7084d99a7333bf6b91f169e14d5baf70f0f624
 
 Per SPEC §19 + §2.6: hand-editing this file is a SPEC violation flagged by
 `arch_map phase-c verify`.
@@ -14,8 +14,8 @@ from __future__ import annotations
 from typing import Final
 
 # ── SPEC version metadata ──────────────────────────────────────────────
-SPEC_VERSION: Final[str] = "1.11.5"
-SPEC_SOURCE_SHA256: Final[str] = "a2cbbaf951e53a5f13683e6038fb616e1fd88346ec793d57c060ba18b744c0d3"
+SPEC_VERSION: Final[str] = "1.11.6"
+SPEC_SOURCE_SHA256: Final[str] = "c78677e446e59d35b4eacecb3d7084d99a7333bf6b91f169e14d5baf70f0f624"
 
 
 # ── KERNEL ────────────────────────────────────────────────────────────────
@@ -127,6 +127,10 @@ DAEMON_SHUTDOWN_GRACE_S: Final[float] = 3.0
 # ── SUPERVISION ───────────────────────────────────────────────────────────
 # OTP-style supervision contract: max_restarts, intensity_window, backoff, dependency-aware respawn, escalation handshake
 
+# Total wall-clock budget for titan_hcl's phase-split module drain (stop_all). MUST stay < KERNEL_PYTHON_DRAIN_GRACE_S so the drain finishes while the kernel still holds the bus broker open. Bounds the WHOLE drain, not one module — the pre-2026-08-21 design spent up to 48s PER module serially and reached only 2 of 43.
+STOP_ALL_DRAIN_BUDGET_S: Final[float] = 45.0
+# Single shared window after SAVE_NOW is broadcast to every module, before SIGTERM goes out. One window for the whole fleet, not one per module — a module that does not implement the SAVE_NOW handshake can no longer consume the entire drain budget by timing out.
+STOP_ALL_SAVE_WINDOW_S: Final[float] = 8.0
 # Max restarts per intensity window before escalation handshake fires
 SUPERVISION_MAX_RESTARTS: Final[int] = 5
 # Rolling window for restart counting (OTP standard 60s, NOT today's Python 600s)

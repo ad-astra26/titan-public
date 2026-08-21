@@ -177,6 +177,10 @@ from titan_hcl.orchestrator.module_registry import (
 from titan_hcl.reload import OrchestratorReloadMixin
 from titan_hcl.orchestrator.dep_activation import OrchestratorDepActivationMixin
 from titan_hcl.core.spawn_owner import run_on_owner
+from titan_hcl._phase_c_constants import (
+    STOP_ALL_DRAIN_BUDGET_S,
+    STOP_ALL_SAVE_WINDOW_S,
+)
 
 
 class Orchestrator(OrchestratorReloadMixin, OrchestratorDepActivationMixin):
@@ -2465,7 +2469,8 @@ class Orchestrator(OrchestratorReloadMixin, OrchestratorDepActivationMixin):
             # 1Hz cadence. Use Event.wait so shutdown is responsive.
             self._module_ready_publisher_stop.wait(1.0)
 
-    def stop_all(self, reason: str = "shutdown") -> int:
+    def stop_all(self, reason: str = "shutdown",
+                 drain_budget_s: Optional[float] = None) -> int:
         """Gracefully stop all running modules. Returns the count stopped.
 
         RFP_supervision_lifecycle §7.D / SPEC §18.4: this runs under the Rust
@@ -2495,11 +2500,99 @@ class Orchestrator(OrchestratorReloadMixin, OrchestratorDepActivationMixin):
             self._restart_executor.shutdown(wait=False, cancel_futures=True)
         except Exception:  # noqa: BLE001
             pass
+        # ── PHASE-SPLIT DRAIN (SPEC §18.4 / D-SPEC-171, 2026-08-21) ─────────
+        # This used to iterate serially, calling the full `stop()` per module —
+        # SAVE_NOW + wait 30s, SIGTERM + join 15s, SIGKILL + join 3s, all under
+        # `_module_lock`. 48s worst case PER MODULE against a 60s
+        # KERNEL_PYTHON_DRAIN_GRACE_S, with 43 modules. The arithmetic never
+        # worked; it only looked fine because `imw` (which never acks SAVE_NOW)
+        # burned the whole budget first, so nobody saw modules 3..43 skipped.
+        # Live 2026-08-21: exactly TWO modules were drained and 43 processes
+        # were still alive when ExecStopPost SIGKILLed them cold.
+        #
+        # The property that matters is NOT "SAVE_DONE arrived" — it is that
+        # every worker RECEIVES SIGTERM, because that is what fires its
+        # bus-independent `register_shutdown_save` (G16 / Phase D.1). So the
+        # phases are split: broadcast to all, wait ONCE, signal all, reap once.
+        # Total ≈ the slowest module instead of the sum, which is what makes it
+        # fit the budget no matter how many modules exist.
+        budget = (float(drain_budget_s) if drain_budget_s is not None
+                  else STOP_ALL_DRAIN_BUDGET_S)
+        deadline = time.monotonic() + budget
+
+        # Target set is STATE-based, deliberately. The returned count feeds the
+        # KERNEL_SHUTDOWN_COMPLETE marker that a restart reads to confirm a
+        # clean, complete drain (RFP_supervision_lifecycle §7.D), so it must
+        # count every live module — not only those that happen to hold a
+        # process handle. The process operations below are each guarded
+        # instead. (Filtering on `i.process` here silently narrowed that
+        # contract and was caught by test_stop_all_returns_stopped_count.)
+        targets = [(n, i) for n, i in list(self._modules.items())
+                   if i.state in (ModuleState.RUNNING, ModuleState.STARTING,
+                                  ModuleState.UNHEALTHY)]
+        if not targets:
+            return 0
+
+        # Phase 1 — broadcast SAVE_NOW to EVERY module. A publish costs
+        # microseconds, so the fleet gets its checkpoint window simultaneously.
+        for name, _info in targets:
+            try:
+                self.bus.publish(make_msg(
+                    bus.SAVE_NOW, "guardian", name,
+                    {"module": name, "reason": reason}))
+            except Exception:  # noqa: BLE001 — a dead bus must not stall the drain
+                pass
+
+        # Phase 2 — ONE shared save window for the whole fleet.
+        _save_until = min(deadline, time.monotonic() + STOP_ALL_SAVE_WINDOW_S)
+        while time.monotonic() < _save_until:
+            time.sleep(0.05)
+
+        # Phase 3 — SIGTERM every module at once. THIS is the G16 trigger.
+        for name, info in targets:
+            if info.process is None:
+                continue
+            try:
+                info.process.terminate()
+            except Exception:  # noqa: BLE001
+                pass
+
+        # Phase 4 — one shared bounded reap; each join gets whatever is left.
+        for _name, info in targets:
+            if info.process is None:
+                continue
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            try:
+                info.process.join(timeout=remaining)
+            except Exception:  # noqa: BLE001
+                pass
+
+        # Phase 5 — SIGKILL anything still alive. It had the full window; a
+        # survivor here becomes the orphan ExecStopPost would have to kill.
+        for name, info in targets:
+            if info.process is None:
+                continue
+            try:
+                if info.process.is_alive():
+                    logger.warning(
+                        "[Guardian] Module '%s' still alive after the %.0fs "
+                        "drain — SIGKILL", name, budget)
+                    info.process.kill()
+            except Exception:  # noqa: BLE001
+                pass
+
+        # Phase 6 — per-module bookkeeping (queues, state, death-cause logging).
+        # `save_first=False`: the save window already happened above, and the
+        # processes are gone, so this is fast.
         stopped = 0
-        for name, info in self._modules.items():
-            if info.state in (ModuleState.RUNNING, ModuleState.STARTING, ModuleState.UNHEALTHY):
-                self.stop(name, reason=reason)
-                stopped += 1
+        for name, _info in targets:
+            try:
+                self.stop(name, reason=reason, save_first=False)
+            except Exception:  # noqa: BLE001
+                pass
+            stopped += 1
         return stopped
 
     def fast_kill(self, name: str) -> bool:
