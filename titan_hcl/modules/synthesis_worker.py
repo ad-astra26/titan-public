@@ -2664,8 +2664,16 @@ def synthesis_worker_main(recv_queue, send_queue, name: str,
             decompose_fn=decompose_fn,              # Bridge §7.1 Engram→Object decompose
             felt_bridge=felt_bridge,                # Bridge §7.1/§7.2 tables
             emit_candidate_fn=(                     # Bridge §7.3 handoff → felt_teaching
+                # dst MUST be the REGISTERED module name ("felt_teaching",
+                # module_catalog.py:1443), not the module/file name. The broker
+                # delivers a targeted dst only to a subscriber whose name or
+                # alias matches (broker.rs:578); "felt_teaching_worker" matches
+                # nothing and no alias bridges them, so every candidate event
+                # would be silently unroutable. Latent until the bridge queues
+                # its first candidate - found 2026-08-21 while auditing why
+                # felt_teaching had logged nothing in 48h.
                 lambda _p: _send(send_queue, ENGRAM_FELT_CANDIDATE, name,
-                                 "felt_teaching_worker", _p)),
+                                 "felt_teaching", _p)),
         )
         logger.info(
             "[synthesis_worker] ConsolidationPass ready — DREAM_STATE_CHANGED "
