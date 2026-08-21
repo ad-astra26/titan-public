@@ -1647,6 +1647,16 @@ _COLD_START_LANES: tuple = (
     ("direct",         {1: 0.85},        True),   # dereferenceable knowledge present → he KNOWS
     ("research",       {1: 0.05},        True),   # does not know, affordable → find out
     ("skill_delegate", {4: 1.0, 3: 0.8}, True),   # proficient learned skill matches → reuse
+    # The ladder's last rung (rule 5): does NOT know AND research unaffordable.
+    # Identical features to the `research` lane — only `affordable` differs,
+    # which is precisely the axis that separates them. This lane was MISSING
+    # until 2026-08-21, and its absence is why `src=idk_oracle` fired 0x
+    # fleet-wide for two months: IDK has no live reward stream, so this
+    # bootstrap is (per INV-OML-9) the ONLY place it can be learned — and it
+    # was never taught here. Live contexts cannot supply it either: every
+    # structural pass logs affordable=True, so rule 4 (research) always fires
+    # first. See BUG-IDK-ORACLE-DEAD-20260620.
+    ("IDK",            {1: 0.05},        False),  # does not know, unaffordable → honest non-answer
 )
 
 
