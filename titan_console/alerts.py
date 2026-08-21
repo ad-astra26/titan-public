@@ -130,11 +130,31 @@ class HealthMonitor:
     start() run its own daemon thread)."""
 
     def __init__(self, ctx: Context, *, interval_s: float = 60.0,
-                 sender=send_telegram):
+                 sender=send_telegram, down_after: int = 3):
         self.ctx = ctx
         self.interval_s = interval_s
         self._sender = sender
         self._last_up: Optional[bool] = None     # None = unknown (no alert on boot)
+        # Consecutive failed probes required before declaring DOWN.
+        #
+        # WHY (2026-08-21): the probe is a SINGLE `GET /health` with a 3.0s
+        # timeout (`titan_status._probe_health`) and the alert fired on any
+        # state change, so ONE slow sample produced "🔴 T1 is DOWN" followed by
+        # "✅ recovered" a minute later. Observed twice in ~1h on 2026-08-21
+        # (05:04→05:05, 06:16→06:17) while T1 had in fact been up CONTINUOUSLY
+        # for 4.5 days — the service never restarted, and `/health` measures
+        # 7ms mean / 14ms max, i.e. ~200x under the timeout.
+        #
+        # A single sample cannot distinguish "Titan is down" from "one probe was
+        # slow", and the probe runs in the SEPARATE titan_console process, so a
+        # stall on the monitor's own side is indistinguishable from a stall on
+        # Titan's. Confirming across consecutive polls is what makes this a
+        # LIVENESS check rather than a latency sample.
+        #
+        # Recovery stays edge-triggered on the FIRST success: being slow to say
+        # "down" is prudence, being slow to say "recovered" is just noise.
+        self.down_after = max(1, int(down_after))
+        self._consec_fail = 0
         self._stop = threading.Event()
         self._thread: Optional[threading.Thread] = None
 
@@ -143,6 +163,18 @@ class HealthMonitor:
         describing what happened (for tests/logs)."""
         status = titan_status(self.ctx)
         up = bool(status.get("up"))
+
+        # Debounce the DOWN edge only (see __init__ for why).
+        if up:
+            self._consec_fail = 0
+        else:
+            self._consec_fail += 1
+            if self._consec_fail < self.down_after:
+                # Not yet confident. Hold the previous state and stay quiet.
+                return {"transition": None, "up": self._last_up,
+                        "pending_fail": self._consec_fail,
+                        "down_after": self.down_after}
+
         prev = self._last_up
         self._last_up = up
         if prev is None or prev == up:

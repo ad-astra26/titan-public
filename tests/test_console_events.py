@@ -155,7 +155,13 @@ def test_health_transition_enqueues_to_device(tmp_path, monkeypatch):
                         lambda c: {"up": False, "why_down": "boom"})
     mon = alerts.HealthMonitor(ctx)
     mon._last_up = True                                   # prime "was up" → this is a down edge
-    res = mon.check_once()
+    # The DOWN edge is debounced (down_after consecutive failures) since
+    # 2026-08-21: a single slow probe was producing false "T1 is DOWN" alerts
+    # while Titan had been up for 4.5 days. This test is about the app-event
+    # ENQUEUE on a real transition, so drive a SUSTAINED failure to reach it —
+    # the assertion below is unchanged.
+    for _ in range(mon.down_after):
+        res = mon.check_once()
     assert res["transition"] == "down"
     fresh, _ = events.pending(ctx, "dev-1", 0)
     assert len(fresh) == 1 and fresh[0]["type"] == "health"
