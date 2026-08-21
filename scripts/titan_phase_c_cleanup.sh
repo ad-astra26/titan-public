@@ -32,6 +32,12 @@ TITAN_ID="${TITAN_ID:-T1}"
 _SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 TITAN_ROOT="${TITAN_ROOT:-$(cd "${_SELF_DIR}/.." && pwd)}"
 
+# Canonical process identity (INV-PROC-7). Never hand-roll a `pkill -f` argv
+# pattern here — setproctitle makes those silently match nothing.
+# shellcheck source=lib/titan_identity.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/titan_identity.sh"
+
+
 TITAN_DATA="${TITAN_ROOT}/data"
 TITAN_BIN_DIR="${TITAN_ROOT}/bin"
 TITAN_SHM="/dev/shm/titan_${TITAN_ID}"
@@ -43,8 +49,20 @@ log() { echo "[titan-cleanup ${TITAN_ID}] $*"; }
 
 # ── 1. Kill this install's Python multiprocessing orphans + legacy main ──
 log "killing Python orphans (cwd=${TITAN_ROOT})"
-pkill -9 -f "${TITAN_ROOT}/.*python.*titan_hcl" 2>/dev/null || true
-pkill -9 -f "${TITAN_ROOT}/test_env/bin/python" 2>/dev/null || true
+# Kill by CWD, not argv. INV-PROC-7's setproctitle replaces the command line
+# at startup, so the old `pkill -9 -f "…python.*titan_hcl"` patterns matched
+# NOTHING while the processes were plainly running — this script exited 0
+# having killed nothing, on the emergency path (verified live 2026-08-21).
+# cwd survives setproctitle AND keeps the per-instance scoping T2/T3 depend on,
+# sharing a host as they do. It is also what the log line above always claimed.
+_orphans="$(titan_pids_under_root "${TITAN_ROOT}")"
+if [ -n "${_orphans}" ]; then
+    log "  $(printf '%s\n' "${_orphans}" | wc -l) Titan process(es) under "${TITAN_ROOT}" — SIGKILL"
+    # shellcheck disable=SC2086
+    kill -9 ${_orphans} 2>/dev/null || true
+else
+    log "  none found"
+fi
 
 # ── 2. Kill any Rust daemon processes that escaped pdeathsig ──
 log "killing Rust daemon orphans (binary=${TITAN_BIN_DIR}/*)"
