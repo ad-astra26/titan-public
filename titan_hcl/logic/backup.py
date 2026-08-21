@@ -2030,8 +2030,17 @@ class RebirthBackup:
                 verify_patch_hash=False)
             if result.status != "success":
                 halt = getattr(result, "halt_reason", None)
+                # `result.errors` carries the ACTUAL failure (restore_worker /
+                # backup_restore append the component, arc_name, event id and the
+                # underlying exception). Logging only `halt_reason` reduces a
+                # diagnosable fault to a symptom name — which is why a 68-day
+                # backup halt read as the single word "apply_failed" with no
+                # indication of WHICH component or event failed (2026-08-21).
                 logger.warning("[Backup] §24 Phase B recover: restore_full "
-                               "status=%s halt=%s", result.status, halt)
+                               "status=%s halt=%s halt_event=%s errors=%s",
+                               result.status, halt,
+                               getattr(result, "halt_event_id", None),
+                               (getattr(result, "errors", None) or [])[:5])
                 return (False, halt)
             self._write_mirror_state(latest_id, self._hash_mirror_dir(base_dir))
             logger.info("[Backup] §24 Phase B: mirror RECONSTRUCTED to latest %s "
@@ -2253,7 +2262,31 @@ class RebirthBackup:
             result = await restore_full(
                 manifest=manifest, target_dir=scratch,
                 arweave_fetch=fetch, memo_fetch=mfetch,
-                arc_to_target=_arc_to_scratch, verify_zk_chain=True)
+                arc_to_target=_arc_to_scratch, verify_zk_chain=True,
+                # DELIBERATELY STRICT, and deliberately different from the
+                # mirror reconstruct (`_recover_mirror_to_latest`, which passes
+                # False). This is the SAFETY GATE: it is the only thing that
+                # proves a backup is restorable, so it must not be relaxed to
+                # make a red light go green.
+                #
+                # The asymmetry is the point. The reconstruct is a best-effort
+                # repair of a local working mirror and may tolerate the stale
+                # per-file `patch_bytes_sha256` values in pre-2026-05-31
+                # baselines (the ed5f4d0c truncation-race). The restore-test
+                # must NOT: if the chain cannot be replayed strictly, the
+                # correct outcome is a halt.
+                #
+                # ⚠️ The 68-day outage found 2026-08-21 was NOT caused by this
+                # value being wrong — it was caused by it being IMPLICIT. The
+                # arg was omitted, inherited the True default, and nobody knew
+                # the restore-test disagreed with the reconstruct about a
+                # baseline the codebase had already documented as stale
+                # (`560d`, packed 2026-05-29). The recovery for a legacy
+                # baseline is the designed one — `clear_halt(force_baseline=
+                # True)` / `/v6/admin/backup/clear-halt`, which rebases the
+                # next ship onto a CLEAN baseline so this check passes on
+                # correct data — NOT switching this to False.
+                verify_patch_hash=True)
             dur = time.time() - started
             if result.status == "success":
                 logger.info("[Backup] §24.12 restore-test PASS — walked %d events, "
@@ -2633,11 +2666,16 @@ class RebirthBackup:
         # rmtree staged.scratch_dir ourselves in the finally below.
         worker = BackupWorker(titan_id=self._titan_id,
                               chain_provider=self._ensure_chain())
-        result = await worker.ship_event(
-            staged, manifest=manifest, zk_committer=_v3_chain_commit,
-            bus_emit=_bus_emit, encryptor=self._build_v3_encryptor())
-
+        # ⚠️ The ship MUST be inside the try whose finally rmtree's
+        # staged.scratch_dir. It used to sit above it, so any exception from
+        # ship_event escaped before the finally and the ~890 MB staging dir was
+        # never released — ~5.3 GB/day of /tmp leak while backups were halted
+        # (BUG-BACKUP-RSS-FLAP-AND-TMP-STAGING-LEAK / 2026-08-21). A resource is
+        # released by the try it was acquired in, or it is not released at all.
         try:
+            result = await worker.ship_event(
+                staged, manifest=manifest, zk_committer=_v3_chain_commit,
+                bus_emit=_bus_emit, encryptor=self._build_v3_encryptor())
             if result.status == "stale_baseline":
                 logger.info(
                     "[Backup] §24 staged event STALE (baseline moved since build) — "

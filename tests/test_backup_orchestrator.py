@@ -121,6 +121,17 @@ def _orch(backup, tmp_path, monkeypatch, **cfg):
              "titan_id": "T1", "send_queue": q, "name": "backup"}
     oc = {"staged_by_utc": "23:59", "boot_settle_s": 0, "byte_budget_mb": 1}
     oc.update(cfg)
+    # BackupOrchestrator.__init__ reads its tuning from `get_params("backup")`
+    # (the config-as-SHM contract, INV-CFG-7) — NOT from the `config` argument.
+    # Without this patch every value below is silently ignored and the object
+    # takes module defaults, which made `test_not_idle_no_drip_before_deadline`
+    # CLOCK-DEPENDENT: `staged_by_utc` fell back to _DEF_STAGED_BY_UTC="06:00",
+    # so `_past_staged_by_deadline()` was True for the 18 hours from 06:00 to
+    # midnight UTC and the test only passed when run before 06:00.
+    import titan_hcl.modules.backup_orchestrator as _bo
+    monkeypatch.setattr(
+        _bo, "get_params",
+        lambda section=None: ({"orchestrator": oc} if section == "backup" else {}))
     o = BackupOrchestrator(state, {"backup": {"orchestrator": oc}}, q, "backup")
     o.drip_dir = str(tmp_path / "drip")
     return o
