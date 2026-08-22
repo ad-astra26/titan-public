@@ -1678,8 +1678,16 @@ class TitanKnowledgeGraph:
 
     def fork_list_all(self, status: str | None = None) -> list[dict]:
         """Return all HypothesisFork rows, optionally filtered by status.
-        Cheap because the table is GC-bounded (graduated/abandoned rows are
-        DETACH DELETE'd by the nightly sweep)."""
+
+        Cheap only while the table is actually GC-bounded (graduated/abandoned
+        rows DETACH DELETE'd by the nightly sweep). That assumption held
+        silently false for weeks — the sweep had never once completed
+        (BUG-FORK-GC-NEVER-COMPLETES-20260822) — so treat "cheap" as
+        conditional on the sweep being alive, not as a property of the table.
+
+        Swallows and returns [] on failure. For any decision where an empty
+        result must not be confused with a failed query, use
+        :meth:`fork_ids_all`, which raises."""
         try:
             if status is not None:
                 qr = self._conn.execute(
@@ -1708,6 +1716,26 @@ class TitanKnowledgeGraph:
                 status, e,
             )
             return []
+
+    def fork_ids_all(self) -> set[str]:
+        """Every HypothesisFork node id in the graph, in ONE query.
+
+        Exists to kill an N+1: the GC sweep used to call
+        :meth:`fork_get_node` once per ended fork, which put N Kuzu
+        round-trips on the single synthesis writer thread and timed the whole
+        sweep out permanently (BUG-FORK-GC-NEVER-COMPLETES-20260822).
+
+        Deliberately does NOT swallow, unlike :meth:`fork_list_all`. The sweep
+        uses this to decide what to prune, and an empty result from a FAILED
+        query is indistinguishable from "nothing to prune" — a false green
+        that would silently disable GC exactly the way it was already
+        disabled. Callers must handle the exception."""
+        qr = self._conn.execute(
+            "MATCH (f:HypothesisFork) RETURN f.fork_id")
+        out: set[str] = set()
+        while qr.has_next():
+            out.add(qr.get_next()[0])
+        return out
 
     def fork_count(self, status: str | None = None) -> int:
         """Count HypothesisFork rows, optionally by status. Cheap; used by

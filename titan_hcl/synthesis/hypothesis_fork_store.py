@@ -752,12 +752,21 @@ class HypothesisForkStore:
             "WHERE status IN ('graduated','abandoned') "
             "ORDER BY graduated_at NULLS LAST, abandoned_at NULLS LAST"
         ).fetchall()
-        # Filter to forks whose Kuzu node still exists (i.e. not yet swept).
-        out: list[str] = []
-        for (fid,) in rows:
-            if self._graph.fork_get_node(fid) is not None:
-                out.append(fid)
-        return out
+        # TWO bounded handle ops, never 1+N. This loop used to issue one Kuzu
+        # `fork_get_node` per ended fork — on the single writer thread, which
+        # `@on_writer` explicitly forbids ("PURE native-handle op with no heavy
+        # compute"). With nothing ever pruned the row count only grew, so the
+        # sweep sat permanently over the 30s submit_sync timeout and had never
+        # once completed (BUG-FORK-GC-NEVER-COMPLETES-20260822).
+        #
+        # fork_ids_all() RAISES rather than returning an empty set on failure:
+        # "no nodes exist" and "the query failed" must not look alike here, or
+        # the sweep silently prunes nothing and reports success.
+        live = self._graph.fork_ids_all()
+        # Existence check only, deliberately status-agnostic — the Kuzu status
+        # may lag DuckDB's, and DuckDB is the lifecycle source of truth.
+        # DuckDB's ORDER BY is preserved.
+        return [fid for (fid,) in rows if fid in live]
 
     @on_writer
     def update_activation(self, fork_id: str, base_level: float) -> None:

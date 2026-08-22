@@ -633,3 +633,116 @@ def test_durable_log_rehydrates_on_store_recreation(
     e_bytes = bytes.fromhex("e" * 64)
     expected = hashlib.sha256(f_bytes + e_bytes).hexdigest()
     assert writer.tombstones[-1].exploration_root == expected
+
+
+# ── pending_gc_targets: the N+1 that killed the nightly sweep ─────────
+# BUG-FORK-GC-NEVER-COMPLETES-20260822. The method used to issue one Kuzu
+# `fork_get_node` per ended fork, on the single writer thread, so the sweep
+# sat permanently over the 30s submit_sync timeout and had NEVER completed.
+# These tests pin the shape (a bounded query count), not the symptom.
+
+
+def _seed_ended_forks(store, graph, n, *, prefix="a", with_graph_node=True):
+    """n forks marked 'abandoned' in DuckDB, optionally present in Kuzu."""
+    ids = []
+    for i in range(n):
+        fid = f"fork-ended-{prefix}-{i:03d}"
+        ids.append(fid)
+        store._db.execute(
+            "INSERT INTO hypothesis_forks "
+            "(fork_id, intent, status, created_at, last_touched, abandoned_at)"
+            " VALUES (?, ?, ?, ?, ?, ?)",
+            (fid, f"intent {i}", "abandoned", 1000.0 + i, 1000.0 + i,
+             1000.0 + i),
+        )
+        if with_graph_node:
+            graph.fork_create_node(fid, "", 0.1, "abandoned")
+    return ids
+
+
+class _QueryCountingGraph:
+    """Counts real Kuzu round-trips by wrapping the connection."""
+
+    def __init__(self, graph):
+        self._graph = graph
+        self.executes = 0
+        real = graph._conn.execute
+
+        def counting(*a, **kw):
+            self.executes += 1
+            return real(*a, **kw)
+
+        graph._conn.execute = counting  # type: ignore[method-assign]
+
+    def __getattr__(self, name):
+        return getattr(self._graph, name)
+
+
+def test_pending_gc_targets_query_count_does_not_scale_with_fork_count(
+        store, graph):
+    """The class-level guard: whatever the fix, the number of graph
+    round-trips must not grow with the number of ended forks."""
+    counter = _QueryCountingGraph(graph)
+    store._graph = counter
+
+    _seed_ended_forks(store, graph, 3, prefix="small")
+    counter.executes = 0
+    store.pending_gc_targets()
+    small = counter.executes
+
+    _seed_ended_forks(store, graph, 30, prefix="large")
+    counter.executes = 0
+    store.pending_gc_targets()
+    large = counter.executes
+
+    assert large == small, (
+        f"graph round-trips scale with fork count ({small} for 3 forks, "
+        f"{large} for 33) — that is the N+1 that made the sweep time out "
+        f"permanently")
+    assert large <= 2, f"expected a bounded query count, got {large}"
+
+
+def test_pending_gc_targets_returns_only_forks_present_in_the_graph(
+        store, graph):
+    present = _seed_ended_forks(store, graph, 3, prefix="p", with_graph_node=True)
+    absent = _seed_ended_forks(store, graph, 2, prefix="q", with_graph_node=False)
+    got = store.pending_gc_targets()
+    for fid in present:
+        assert fid in got, f"{fid} exists in Kuzu and must be a GC target"
+    for fid in absent:
+        assert fid not in got, (
+            f"{fid} has no Kuzu node — already swept, must not be re-targeted")
+
+
+def test_pending_gc_targets_raises_when_the_graph_query_fails(store, graph):
+    """No false green: a FAILED graph query must not read as 'nothing to
+    prune'. That silence is exactly how a dead GC looks healthy."""
+    _seed_ended_forks(store, graph, 3)
+
+    class _BrokenGraph:
+        def fork_ids_all(self):
+            raise RuntimeError("kuzu unavailable")
+
+        def __getattr__(self, name):
+            return getattr(graph, name)
+
+    store._graph = _BrokenGraph()
+    with pytest.raises(RuntimeError):
+        store.pending_gc_targets()
+
+
+def test_fork_ids_all_does_not_swallow_a_failed_query(graph):
+    """Drives the REAL fork_ids_all, not a fake that raises by construction.
+
+    The first version of the test above used a stub graph, so re-adding the
+    `except: return set()` swallow to the real method left it green — a
+    falsifier that survives its own sabotage proves nothing. `fork_list_all`
+    swallows by design; this one must not, because an empty set here means
+    "prune nothing" and would silently disable GC.
+    """
+    def boom(*a, **kw):
+        raise RuntimeError("kuzu unavailable")
+
+    graph._conn.execute = boom  # type: ignore[method-assign]
+    with pytest.raises(RuntimeError):
+        graph.fork_ids_all()
