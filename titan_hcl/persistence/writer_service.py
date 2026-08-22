@@ -164,7 +164,28 @@ class IMWDaemon:
         self._stop_event.set()
         if self._server is not None:
             self._server.close()
-            await self._server.wait_closed()
+            # BOUNDED — `wait_closed()` waits for every active client connection
+            # to finish, and the clients are other Titan workers that the
+            # phase-split drain (SPEC §11.B.6) SIGTERMs at the same moment. So
+            # this waited on peers that were themselves shutting down, and it is
+            # the FIRST await in stop(): a hang here makes the commit-task wait,
+            # the DB closes and — critically — `self._wal.close()` below
+            # unreachable, so the WAL stays open until the drain deadline
+            # SIGKILLs the process. That is the torn write Phase D.1 / G16
+            # exists to prevent. Live 2026-08-22: imw, observatory_writer and
+            # events_teacher_writer all missed the 45s window this way.
+            # 5.0s matches the commit-task bound immediately below — this file's
+            # own convention; the unbounded call was the outlier.
+            try:
+                await asyncio.wait_for(self._server.wait_closed(), timeout=5.0)
+            except asyncio.TimeoutError as _swallow_exc:
+                swallow_warn(
+                    "[persistence.writer_service] IMWDaemon.stop: clients did "
+                    "not disconnect within 5s — proceeding with teardown so the "
+                    "WAL and DB connections still close before SIGKILL",
+                    _swallow_exc,
+                    key="persistence.writer_service.wait_closed_timeout",
+                    throttle=20)
         if self._commit_task is not None:
             try:
                 await asyncio.wait_for(self._commit_task, timeout=5.0)
