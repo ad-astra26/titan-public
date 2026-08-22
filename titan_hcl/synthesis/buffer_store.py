@@ -40,6 +40,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from titan_hcl.synthesis.writer import on_writer, resolve_writer
+from titan_hcl.utils.silent_swallow import swallow_warn
 
 logger = logging.getLogger(__name__)
 
@@ -252,7 +253,8 @@ class ActrBufferStore:
         try:
             self._on_degraded(avg_ms=avg, max_ms=mx, samples=n)
         except Exception as e:  # pragma: no cover — defensive
-            logger.debug("[ActrBufferStore] on_degraded callback raised: %s", e)
+            swallow_warn('[ActrBufferStore] on_degraded callback raised', e,
+                         key="synthesis.buffer_store.on_degraded_callback_raised", throttle=100)
 
     @on_writer
     def clear(self, *, chat_id: str, buffer_name: str) -> None:

@@ -43,6 +43,7 @@ from typing import Any, Callable, Iterable, Optional, Protocol
 
 from titan_hcl.synthesis.writer import on_writer, resolve_writer
 from titan_hcl.synthesis.grounding_combiner import GroundingCombiner
+from titan_hcl.utils.silent_swallow import swallow_warn
 
 logger = logging.getLogger(__name__)
 
@@ -741,8 +742,8 @@ class EngramStore:
             updated = self._graph.spine_update_groundedness(
                 concept_id, int(version), new_value, axes={"used": new_value})
         except Exception as e:  # noqa: BLE001
-            logger.debug("[EngramStore] decay_groundedness(%s v%s) soft-fail: %s",
-                         concept_id, version, e)
+            swallow_warn(f'[EngramStore] decay_groundedness({concept_id} v{version}) soft-fail', e,
+                         key="synthesis.engram_store.decay_groundedness_v_soft_fail", throttle=100)
             return 0.0
         return new_value if updated else 0.0
 
@@ -828,7 +829,8 @@ class EngramStore:
                      "fluent": float(r.get("fluent") or 0.0)}
                     for r in rows])
             except Exception as e:
-                logger.debug("[EngramStore] axes_sink soft-fail: %s", e)
+                swallow_warn('[EngramStore] axes_sink soft-fail', e,
+                             key="synthesis.engram_store.axes_sink_soft_fail", throttle=100)
         logger.info(
             "[EngramStore] population groundedness recomputed: %d/%d Engrams "
             "(percentile-blend, §7.D%s)", n, len(rows),
@@ -1045,7 +1047,8 @@ class EngramStore:
                  for c in concepts if c.get("memory_type") == "declarative"],
                 n=_RESEARCH_GAPS_TOP_N)
         except Exception as e:  # noqa: BLE001 — gaps are advisory; never break export
-            logger.debug("[EngramStore] export_snapshot: gap rank failed: %s", e)
+            swallow_warn('[EngramStore] export_snapshot: gap rank failed', e,
+                         key="synthesis.engram_store.export_snapshot_gap_rank_failed", throttle=100)
             research_gaps = []
 
         payload = {
@@ -1101,7 +1104,8 @@ class EngramStore:
             return self._graph.spine_list_concepts(
                 limit=int(limit), memory_type="declarative")
         except Exception as e:  # noqa: BLE001
-            logger.debug("[EngramStore] list_declarative_concepts failed: %s", e)
+            swallow_warn('[EngramStore] list_declarative_concepts failed', e,
+                         key="synthesis.engram_store.list_declarative_concepts_failed", throttle=100)
             return []
 
     @on_writer
@@ -1115,7 +1119,8 @@ class EngramStore:
         try:
             candidates = self._graph.spine_research_gap_candidates()
         except Exception as e:  # noqa: BLE001
-            logger.debug("[EngramStore] lowest_grounded_concepts read failed: %s", e)
+            swallow_warn('[EngramStore] lowest_grounded_concepts read failed', e,
+                         key="synthesis.engram_store.lowest_grounded_concepts_read_failed", throttle=100)
             return []
         return rank_research_gaps(candidates, n=int(n), min_used=float(min_used))
 
@@ -1127,8 +1132,8 @@ class EngramStore:
         try:
             return bool(self._graph.spine_concept_has_consumers(str(concept_id)))
         except Exception as e:  # noqa: BLE001
-            logger.debug("[EngramStore] concept_has_consumers(%s) failed: %s",
-                         concept_id, e)
+            swallow_warn(f'[EngramStore] concept_has_consumers({concept_id}) failed', e,
+                         key="synthesis.engram_store.concept_has_consumers_failed", throttle=100)
             return True  # conservative — never orphan on a read error
 
     def read_spine_strands(self, concept_id: str, version: int) -> Optional[dict]:

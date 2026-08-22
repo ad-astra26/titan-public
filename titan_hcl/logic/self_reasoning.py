@@ -439,7 +439,8 @@ class SelfReasoningEngine:
             finally:
                 conn.close()
         except Exception as e:
-            logger.debug("[SelfReasoning] persist_counters failed: %s", e)
+            swallow_warn('[SelfReasoning] persist_counters failed', e,
+                         key="logic.self_reasoning.persist_counters_failed", throttle=100)
 
     def _load_active_predictions(self):
         """Load unverified predictions from DB."""

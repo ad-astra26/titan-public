@@ -20,6 +20,7 @@ import os
 import random
 import time
 from typing import Any, Optional
+from titan_hcl.utils.silent_swallow import swallow_warn
 
 logger = logging.getLogger(__name__)
 
@@ -363,4 +364,5 @@ class AdaptiveRouter:
                            "quality_n": self._quality_n}, f)
             os.replace(tmp, self.state_path)
         except Exception as e:  # noqa: BLE001
-            logger.debug("[AdaptiveRouter] state save failed: %s", e)
+            swallow_warn('[AdaptiveRouter] state save failed', e,
+                         key="inference.adaptive_router.state_save_failed", throttle=100)

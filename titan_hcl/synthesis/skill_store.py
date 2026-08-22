@@ -48,6 +48,7 @@ import time
 from typing import Any, Optional
 
 from titan_hcl.synthesis.writer import on_writer, resolve_writer
+from titan_hcl.utils.silent_swallow import swallow_warn
 
 logger = logging.getLogger(__name__)
 
@@ -349,7 +350,8 @@ class ProceduralSkillStore:
             try:
                 self._db.execute(f"DROP INDEX IF EXISTS {idx}")
             except Exception as e:  # pragma: no cover — defensive
-                logger.debug("[ProceduralSkillStore] drop pre-B1 index %s: %s", idx, e)
+                swallow_warn(f'[ProceduralSkillStore] drop pre-B1 index {idx}', e,
+                             key="synthesis.skill_store.drop_pre_b1_index", throttle=100)
 
     # ── FAISS lifecycle (lazy load / save) — preserved verbatim ──────────
 

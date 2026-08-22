@@ -1810,7 +1810,8 @@ class MetaReasoningEngine(PrimitiveHandlersMixin):
                 db_path=os.path.join(_rb_dir, "reasoning_bindings.db"),
                 read_only=True)
         except Exception as _rb_err:
-            logger.debug("[META] reasoning binding store unavailable: %s", _rb_err)
+            swallow_warn('[META] reasoning binding store unavailable', _rb_err,
+                         key="logic.meta_reasoning.reasoning_binding_store_unavailable", throttle=100)
             self._binding_store = None
         # ── TUNING-012 v2: DNA (per-primitive compound reward coefficients) ──
         # Sourced from [meta_reasoning_dna] in titan_params.toml, merged with

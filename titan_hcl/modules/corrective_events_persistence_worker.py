@@ -28,6 +28,7 @@ from typing import Any, Dict, Optional
 from titan_hcl import bus
 from titan_hcl.core.module_error_handler import with_error_envelope
 from titan_hcl.errors import Severity as _phase11_sev
+from titan_hcl.utils.silent_swallow import swallow_warn
 
 logger = logging.getLogger(__name__)
 
@@ -160,7 +161,8 @@ def corrective_events_persistence_worker_main(recv_queue, send_queue, name: str,
         from titan_hcl.core.worker_lifecycle import install_parent_death_signal
         install_parent_death_signal()
     except Exception as _err:
-        logger.debug("[CorrectiveEventsPersistence] pdeathsig skipped: %s", _err)
+        swallow_warn('[CorrectiveEventsPersistence] pdeathsig skipped', _err,
+                     key="modules.corrective_events_persistence_worker.pdeathsig_skipped", throttle=100)
 
     # Phase 11 §11.I.5 (Chunk 11N) — reset module-level readiness sentinel.
     global _WORKER_READY, _BOOT_DEADLINE

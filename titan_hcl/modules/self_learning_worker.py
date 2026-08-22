@@ -510,7 +510,8 @@ class _SelfLearningStore:
                 [json.dumps(flat_list), int(total_updates), float(reward_baseline),
                  time.time()])
         except Exception as e:  # noqa: BLE001
-            logger.debug("[self_learning] save_policy_flat soft-fail: %s", e)
+            swallow_warn('[self_learning] save_policy_flat soft-fail', e,
+                         key="modules.self_learning_worker.save_policy_flat_soft_fail", throttle=100)
 
     # -- IQL nets persistence (P2 — worker-only, separate from the π SHM flat) --
     def save_iql_flat(self, iql_flat_list, total_iql_updates) -> None:
@@ -522,7 +523,8 @@ class _SelfLearningStore:
                 "total_iql_updates=excluded.total_iql_updates, ts=excluded.ts",
                 [json.dumps(iql_flat_list), int(total_iql_updates), time.time()])
         except Exception as e:  # noqa: BLE001
-            logger.debug("[self_learning] save_iql_flat soft-fail: %s", e)
+            swallow_warn('[self_learning] save_iql_flat soft-fail', e,
+                         key="modules.self_learning_worker.save_iql_flat_soft_fail", throttle=100)
 
     def load_iql_flat(self):
         try:
@@ -661,7 +663,8 @@ class _SelfLearningStore:
                 f"ON CONFLICT (id) DO UPDATE SET {col}=excluded.{col}, ts=excluded.ts",
                 [json.dumps(obj), time.time()])
         except Exception as e:  # noqa: BLE001
-            logger.debug("[self_learning] save %s soft-fail: %s", table, e)
+            swallow_warn(f'[self_learning] save {table} soft-fail', e,
+                         key="modules.self_learning_worker.save_soft_fail", throttle=100)
 
     def _load_inner_blob(self, table: str, col: str):
         try:
@@ -748,7 +751,8 @@ class _SelfLearningStore:
                 "SET state_json=excluded.state_json, ts=excluded.ts",
                 [json.dumps(state_dict), time.time()])
         except Exception as e:  # noqa: BLE001
-            logger.debug("[self_learning] save_mastery_state soft-fail: %s", e)
+            swallow_warn('[self_learning] save_mastery_state soft-fail', e,
+                         key="modules.self_learning_worker.save_mastery_state_soft_fail", throttle=100)
 
     def load_mastery_state(self):
         try:
@@ -2322,7 +2326,8 @@ class _IntrospectionRoutine:
             self.store.save_inner_mastery(self.mastery.to_dict())
             self.store.save_inner_drive(self.drive.to_dict())
         except Exception as e:  # noqa: BLE001
-            logger.debug("[inner_turn] persist soft-fail: %s", e)
+            swallow_warn('[inner_turn] persist soft-fail', e,
+                         key="modules.self_learning_worker.persist_soft_fail", throttle=100)
 
 
 def _build_inner_transitions(rows):

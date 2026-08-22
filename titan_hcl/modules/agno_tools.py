@@ -18,6 +18,7 @@ returns a non-`unknown` verdict for the call.
 """
 import asyncio
 import logging
+from titan_hcl.utils.silent_swallow import swallow_warn
 
 logger = logging.getLogger(__name__)
 
@@ -462,7 +463,8 @@ def create_tools(plugin):
                 content=content or "", concept_ids=concept_ids,
             )
         except Exception as e:
-            logger.debug("write_buffer error: %s", e)
+            swallow_warn('write_buffer error', e,
+                         key="modules.agno_tools.write_buffer_error", throttle=100)
             return f"write failed: {e}"
         return "ok"
 
@@ -548,7 +550,8 @@ def create_tools(plugin):
                 content=summary, concept_ids=cids,
             )
         except Exception as e:
-            logger.debug("query_retrieval buffer write failed: %s", e)
+            swallow_warn('query_retrieval buffer write failed', e,
+                         key="modules.agno_tools.query_retrieval_buffer_write_failed", throttle=100)
         # Phase 9 INV-Syn-23: record the surfaced item so the post-LLM
         # CitedUseDetector (agno_worker._handle_chat_request) can decide whether
         # the response actually cited it → emit MEMORY_RETRIEVAL_USED with the
@@ -642,7 +645,8 @@ def create_tools(plugin):
                     skill_meta["success_count"] = int(full.get("success_count") or 0)
                     skill_meta["failure_count"] = int(full.get("failure_count") or 0)
             except Exception as e:
-                logger.debug("match_procedural_skill store lookup failed: %s", e)
+                swallow_warn('match_procedural_skill store lookup failed', e,
+                             key="modules.agno_tools.match_procedural_skill_store_lookup_fail", throttle=100)
         # §9.3 / INV-Syn-20 — stash the delegated skill_id so the NEXT tool call
         # this turn (the skill's execution) is attributed to it via parent_skill_id
         # → SkillFailureTracker.record_outcome. Reset per-turn in the agno PreHook.

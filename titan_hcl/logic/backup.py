@@ -2079,8 +2079,8 @@ class RebirthBackup:
             try:
                 statuses.append(await chain.head(tx))
             except Exception as e:  # noqa: BLE001
-                logger.debug("[Backup] §24 Phase B head probe raised for %s: %s",
-                             str(tx)[:16], e)
+                swallow_warn(f'[Backup] §24 Phase B head probe raised for {str(tx)[:16]}', e,
+                             key="logic.backup.24_phase_b_head_probe_raised_for", throttle=100)
                 statuses.append("unverified")
         if any(s == "present" for s in statuses):
             return "present"

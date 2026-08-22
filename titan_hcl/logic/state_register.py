@@ -124,7 +124,8 @@ def _decode_msg(msg):
             decoded = msgpack.unpackb(msg, raw=False)
             return decoded if isinstance(decoded, dict) else {}
         except Exception as _err:
-            logger.debug("[StateRegister] msg msgpack decode failed: %s", _err)
+            swallow_warn('[StateRegister] msg msgpack decode failed', _err,
+                         key="logic.state_register.msg_msgpack_decode_failed", throttle=100)
             return {}
     return {}
 
@@ -141,7 +142,8 @@ def _decode_payload(payload):
             decoded = msgpack.unpackb(payload, raw=False)
             return decoded if isinstance(decoded, dict) else {"_raw": decoded}
         except Exception as _err:
-            logger.debug("[StateRegister] payload msgpack decode failed: %s", _err)
+            swallow_warn('[StateRegister] payload msgpack decode failed', _err,
+                         key="logic.state_register.payload_msgpack_decode_failed", throttle=100)
             return {}
     return {}
 

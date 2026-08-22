@@ -21,6 +21,7 @@ import json
 import logging
 import time
 from typing import Any, Callable, Optional
+from titan_hcl.utils.silent_swallow import swallow_warn
 
 logger = logging.getLogger(__name__)
 
@@ -258,7 +259,8 @@ class LLMJudge:
                         scored_by=pair["scored_by"],
                     )
                 except Exception as e:
-                    logger.debug("[LLMJudge] write_tool_call_score failed: %s", e)
+                    swallow_warn('[LLMJudge] write_tool_call_score failed', e,
+                                 key="synthesis.llm_judge.write_tool_call_score_failed", throttle=100)
 
         summary = {
             "ts": now,

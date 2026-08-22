@@ -29,6 +29,7 @@ from titan_hcl.api.auth import verify_privy_token
 # to `await sqlite_async.query(...)` / `sqlite_async.with_connection(...)`.
 from titan_hcl.core import sqlite_async
 from titan_hcl import bus
+from titan_hcl.utils.silent_swallow import swallow_warn
 
 logger = logging.getLogger(__name__)
 
@@ -3519,7 +3520,8 @@ async def get_v3_trinity(request: Request):
                         isinstance(x, (int, float)) for x in vals):
                     return [float(x) for x in vals]
             except Exception as _err:
-                logger.debug("[Dashboard] /v3/trinity SHM read failed: %s", _err)
+                swallow_warn('[Dashboard] /v3/trinity SHM read failed', _err,
+                             key="api.dashboard.v3_trinity_shm_read_failed", throttle=100)
             return [0.5] * expected_len
 
         body_tensor = _read_layer_5_or_15(titan_state.shm.read_inner_body_5d, 5)
@@ -3638,7 +3640,8 @@ async def get_v3_trinity(request: Request):
                         if isinstance(v, dict):
                             observables[layer_key] = v
             except Exception as _obs_err:
-                logger.debug("[Dashboard] /v3/trinity observables read failed: %s", _obs_err)
+                swallow_warn('[Dashboard] /v3/trinity observables read failed', _obs_err,
+                             key="api.dashboard.v3_trinity_observables_read_failed", throttle=100)
         except Exception:
             pass
 

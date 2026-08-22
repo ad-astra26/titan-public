@@ -30,6 +30,7 @@ from titan_hcl.core.module_error_handler import with_error_envelope
 from titan_hcl.errors import Severity as _phase11_sev
 from titan_hcl.params import get_params
 from titan_hcl.params import load_titan_params
+from titan_hcl.utils.silent_swallow import swallow_warn
 
 logger = logging.getLogger("TimeChainWorker")
 
@@ -516,7 +517,8 @@ def timechain_worker_main(recv_queue, send_queue, name: str, config: dict) -> No
                 _mind5 = [float(x) for x in (_mind_pl.get("values") or [0.5] * 15)][:5]
                 maybe_anchor_trinity(_consciousness, config, _body5, _mind5, _spirit5)
             except Exception as _anc_err:
-                logger.debug("[TimeChain] trinity anchor check failed: %s", _anc_err)
+                swallow_warn('[TimeChain] trinity anchor check failed', _anc_err,
+                             key="modules.timechain_worker.trinity_anchor_check_failed", throttle=100)
 
         # ── TIMECHAIN_COMMIT — main write path ──
         if msg_type == bus.TIMECHAIN_COMMIT:

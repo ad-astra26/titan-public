@@ -37,6 +37,7 @@ from titan_hcl.synthesis.pattern_particle_store import PatternParticleStore
 from titan_hcl.synthesis.consolidation import _default_cosine
 from titan_hcl.modules._heartbeat_grace import (
     boot_deadline_from_now, shm_heartbeat_allowed)
+from titan_hcl.utils.silent_swallow import swallow_warn
 
 logger = logging.getLogger(__name__)
 
@@ -358,7 +359,8 @@ def pattern_logic_worker_main(recv_queue, send_queue, name: str, config: dict) -
                                           boot_priority=BootPriority.OPTIONAL_POST_BOOT)
         _state_writer.write_state("starting")
     except Exception as exc:  # noqa: BLE001
-        logger.debug("[pattern_logic] state writer unavailable: %s", exc)
+        swallow_warn('[pattern_logic] state writer unavailable', exc,
+                     key="modules.pattern_logic_worker.state_writer_unavailable", throttle=100)
 
     store = PatternParticleStore(
         db_path, c0=float(cfg["c0"]), promote_floor=float(cfg["promote_floor"]),
@@ -452,7 +454,8 @@ def pattern_logic_worker_main(recv_queue, send_queue, name: str, config: dict) -
         from titan_hcl.core.worker_shutdown import register_shutdown_save
         register_shutdown_save(name, lambda: store.close())
     except Exception as _rs:  # noqa: BLE001
-        logger.debug("[pattern_logic] register_shutdown_save skipped: %s", _rs)
+        swallow_warn('[pattern_logic] register_shutdown_save skipped', _rs,
+                     key="modules.pattern_logic_worker.register_shutdown_save_skipped", throttle=100)
 
     logger.info("[pattern_logic] booted — db=%s embedder=lazy cadence=%.0fs",
                 db_path, float(cfg["min_interval_s"]))

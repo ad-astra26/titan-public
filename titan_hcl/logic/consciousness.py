@@ -256,7 +256,8 @@ class ConsciousnessDB:
                                     self._db_path_norm, cfg.db_path)
                                 return
                         except OSError as _e:
-                            logger.debug("[ConsciousnessDB] realpath check failed: %s", _e)
+                            swallow_warn('[ConsciousnessDB] realpath check failed', _e,
+                                         key="logic.consciousness.realpath_check_failed", throttle=100)
                     self._writer = get_client("consciousness_db", cfg=cfg)
                     logger.info(
                         "[ConsciousnessDB] Routed via consciousness_writer "

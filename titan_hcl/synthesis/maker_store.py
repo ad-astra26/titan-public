@@ -35,6 +35,7 @@ import time
 from typing import Any, Callable, Optional
 
 from titan_hcl.synthesis.writer import resolve_writer
+from titan_hcl.utils.silent_swallow import swallow_warn
 
 logger = logging.getLogger(__name__)
 
@@ -142,7 +143,8 @@ class MakerStore:
                     try:
                         self._graph.spine_supersede_maker_fact(cur_fid)
                     except Exception as e:  # noqa: BLE001
-                        logger.debug("[MakerStore] supersede kuzu soft-fail: %s", e)
+                        swallow_warn('[MakerStore] supersede kuzu soft-fail', e,
+                                     key="synthesis.maker_store.supersede_kuzu_soft_fail", throttle=100)
                 new_ver = cur_ver + 1
             else:
                 new_ver = 1
@@ -164,7 +166,8 @@ class MakerStore:
                         version=new_ver, created_at=now, updated_at=now)
                     self._graph.spine_link_maker_fact(fid)
                 except Exception as e:  # noqa: BLE001
-                    logger.debug("[MakerStore] record_fact kuzu soft-fail: %s", e)
+                    swallow_warn('[MakerStore] record_fact kuzu soft-fail', e,
+                                 key="synthesis.maker_store.record_fact_kuzu_soft_fail", throttle=100)
             self.facts_written += 1
             return fid
 

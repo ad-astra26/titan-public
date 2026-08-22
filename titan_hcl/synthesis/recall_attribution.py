@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import logging
 from typing import Any, Callable, Iterable, Optional
+from titan_hcl.utils.silent_swallow import swallow_warn
 
 logger = logging.getLogger(__name__)
 
@@ -156,7 +157,8 @@ class RecallAttribution:
                     "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                     [ts, eid, ver, axes[0], axes[1], axes[2], axes[3], was_cited])
             except Exception as e:  # noqa: BLE001
-                logger.debug("[RecallAttribution] event insert soft-fail: %s", e)
+                swallow_warn('[RecallAttribution] event insert soft-fail', e,
+                             key="synthesis.recall_attribution.event_insert_soft_fail", throttle=100)
 
     def _resolve_set(self, tx_hashes: list[str]) -> set[tuple[str, int]]:
         """tx_hashes → set of (engram_id, latest_version) — the latest version of

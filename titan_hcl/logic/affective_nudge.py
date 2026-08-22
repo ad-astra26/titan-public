@@ -71,6 +71,7 @@ from dataclasses import dataclass
 from typing import Any, List, Optional
 
 import numpy as np
+from titan_hcl.utils.silent_swallow import swallow_warn
 
 logger = logging.getLogger("titan.affective_nudge")
 
@@ -192,7 +193,8 @@ def _save_state(state_path: str, state: dict) -> None:
             if os.path.exists(tmp):
                 os.unlink(tmp)
     except Exception as e:
-        logger.debug("[affective_nudge] state save failed: %s", e)
+        swallow_warn('[affective_nudge] state save failed', e,
+                     key="logic.affective_nudge.state_save_failed", throttle=100)
 
 
 # ── Result ───────────────────────────────────────────────────────────────────
@@ -604,7 +606,8 @@ class AffectiveNudgeNet:
                 if os.path.exists(tmp):
                     os.unlink(tmp)
         except Exception as e:
-            logger.debug("[affective_nudge] net save failed: %s", e)
+            swallow_warn('[affective_nudge] net save failed', e,
+                         key="logic.affective_nudge.net_save_failed", throttle=100)
 
     @classmethod
     def load_npz(cls, path: str, hidden: int = 16) -> "AffectiveNudgeNet":

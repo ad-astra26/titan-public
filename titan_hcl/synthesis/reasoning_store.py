@@ -26,6 +26,7 @@ import time
 from typing import Any, Callable, Optional
 
 from titan_hcl.synthesis.writer import resolve_writer
+from titan_hcl.utils.silent_swallow import swallow_warn
 
 logger = logging.getLogger(__name__)
 
@@ -139,8 +140,8 @@ class ReasoningStore:
                         f"ALTER TABLE {_table} ADD COLUMN IF NOT EXISTS "
                         f"{_col} {_decl}")
                 except Exception as _alter_e:  # noqa: BLE001
-                    logger.debug("[ReasoningStore] ALTER %s.%s soft-fail: %s",
-                                 _table, _col, _alter_e)
+                    swallow_warn(f'[ReasoningStore] ALTER {_table}.{_col} soft-fail', _alter_e,
+                                 key="synthesis.reasoning_store.alter_soft_fail", throttle=100)
         try:
             self._writer.submit_sync(_create)
         except Exception as e:  # noqa: BLE001
@@ -188,7 +189,8 @@ class ReasoningStore:
                 return None
             return vec
         except Exception as e:  # noqa: BLE001
-            logger.debug("[ReasoningStore] embed failed: %s", e)
+            swallow_warn('[ReasoningStore] embed failed', e,
+                         key="synthesis.reasoning_store.embed_failed", throttle=100)
             return None
 
     # ── WRITE: one per-use leaf (C1) — all three substrates, writer-thread ──
@@ -254,7 +256,8 @@ class ReasoningStore:
                         created_at=float(self._clock()))
                     self._graph.spine_link_self_maker_assessment(str(reasoning_id))
                 except Exception as e:  # noqa: BLE001
-                    logger.debug("[ReasoningStore] maker_assessment kuzu soft-fail: %s", e)
+                    swallow_warn('[ReasoningStore] maker_assessment kuzu soft-fail', e,
+                                 key="synthesis.reasoning_store.maker_assessment_kuzu_soft_fail", throttle=100)
             return True
 
         try:
@@ -341,7 +344,8 @@ class ReasoningStore:
         try:
             return self._writer.submit_sync(_do)
         except Exception as e:  # noqa: BLE001
-            logger.debug("[ReasoningStore] record_research_recipe soft-fail: %s", e)
+            swallow_warn('[ReasoningStore] record_research_recipe soft-fail', e,
+                         key="synthesis.reasoning_store.record_research_recipe_soft_fail", throttle=100)
             return (0, "")
 
     def research_macro_lineage(self, goal_class: str) -> tuple[str, int]:
@@ -382,7 +386,8 @@ class ReasoningStore:
         try:
             return self._writer.submit_sync(_do)
         except Exception as e:  # noqa: BLE001
-            logger.debug("[ReasoningStore] research_macro_lineage soft-fail: %s", e)
+            swallow_warn('[ReasoningStore] research_macro_lineage soft-fail', e,
+                         key="synthesis.reasoning_store.research_macro_lineage_soft_fail", throttle=100)
             return ("", 1)
 
     def _write_record(
@@ -405,7 +410,8 @@ class ReasoningStore:
                     self._faiss.add(vec)
                     self._save_faiss()
                 except Exception as e:  # noqa: BLE001
-                    logger.debug("[ReasoningStore] faiss add failed: %s", e)
+                    swallow_warn('[ReasoningStore] faiss add failed', e,
+                                 key="synthesis.reasoning_store.faiss_add_failed", throttle=100)
                     emb_id = -1
             # 2) DuckDB scalars (the real recallable data) — idempotent on PK
             try:
@@ -440,7 +446,8 @@ class ReasoningStore:
                         self._graph.spine_link_reasoning_composed_from(
                             str(reasoning_id), str(leaf))
                 except Exception as e:  # noqa: BLE001
-                    logger.debug("[ReasoningStore] kuzu write soft-fail: %s", e)
+                    swallow_warn('[ReasoningStore] kuzu write soft-fail', e,
+                                 key="synthesis.reasoning_store.kuzu_write_soft_fail", throttle=100)
             return True
 
         try:
@@ -476,7 +483,8 @@ class ReasoningStore:
             rows = self._db.execute(sql, params).fetchall()
             return [str(r[0]) for r in rows if r and r[0]]
         except Exception as e:  # noqa: BLE001
-            logger.debug("[ReasoningStore] leaf_reasoning_ids failed: %s", e)
+            swallow_warn('[ReasoningStore] leaf_reasoning_ids failed', e,
+                         key="synthesis.reasoning_store.leaf_reasoning_ids_failed", throttle=100)
             return []
 
     def modal_leaf_recipe(self, reasoning_ids: list) -> str:
@@ -497,7 +505,8 @@ class ReasoningStore:
                 "GROUP BY recipe_json ORDER BY c DESC LIMIT 1", ids).fetchone()
             return str(row[0]) if row and row[0] else ""
         except Exception as e:  # noqa: BLE001
-            logger.debug("[ReasoningStore] modal_leaf_recipe failed: %s", e)
+            swallow_warn('[ReasoningStore] modal_leaf_recipe failed', e,
+                         key="synthesis.reasoning_store.modal_leaf_recipe_failed", throttle=100)
             return ""
 
     # ── READ / SC-search (DEREF) ─────────────────────────────────────────
@@ -545,7 +554,8 @@ class ReasoningStore:
                 "recipe_json": row[15] or "",       # §7.E E1.1 (E.1 replay reads)
             }
         except Exception as e:  # noqa: BLE001
-            logger.debug("[ReasoningStore] get_record failed: %s", e)
+            swallow_warn('[ReasoningStore] get_record failed', e,
+                         key="synthesis.reasoning_store.get_record_failed", throttle=100)
             return None
 
     def search(self, query_text: str, k: int = 5) -> list[dict]:
@@ -576,7 +586,8 @@ class ReasoningStore:
                     break
             return out
         except Exception as e:  # noqa: BLE001
-            logger.debug("[ReasoningStore] search deref failed: %s", e)
+            swallow_warn('[ReasoningStore] search deref failed', e,
+                         key="synthesis.reasoning_store.search_deref_failed", throttle=100)
             return []
 
     def count(self) -> int:
@@ -656,7 +667,8 @@ class ReasoningStore:
                     for v in verified],
             }
         except Exception as e:  # noqa: BLE001
-            logger.debug("[ReasoningStore] snapshot payload failed: %s", e)
+            swallow_warn('[ReasoningStore] snapshot payload failed', e,
+                         key="synthesis.reasoning_store.snapshot_payload_failed", throttle=100)
             return {"version": 1, "ts": float(self._clock()), "count": 0,
                     "by_kind": {}, "by_goal_class": [], "recent": []}
 
@@ -673,7 +685,8 @@ class ReasoningStore:
                     json.dump(payload, f, ensure_ascii=False, separators=(",", ":"))
                 os.replace(tmp, self._snapshot_path)
             except Exception as e:  # noqa: BLE001
-                logger.debug("[ReasoningStore] snapshot write failed: %s", e)
+                swallow_warn('[ReasoningStore] snapshot write failed', e,
+                             key="synthesis.reasoning_store.snapshot_write_failed", throttle=100)
             return self._snapshot_path
         try:
             return str(self._writer.submit_sync(_export))

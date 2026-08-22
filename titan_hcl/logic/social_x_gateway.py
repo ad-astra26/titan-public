@@ -24,6 +24,7 @@ from typing import Optional
 from titan_hcl import bus
 from titan_hcl.params import get_params
 from titan_hcl.params import load_titan_params
+from titan_hcl.utils.silent_swallow import swallow_warn
 
 logger = logging.getLogger(__name__)
 
@@ -5297,7 +5298,8 @@ class SocialXGateway:
             finally:
                 db.close()
         except Exception as e:
-            logger.debug("[SocialXGateway] dim_resonance aggregates: %s", e)
+            swallow_warn('[SocialXGateway] dim_resonance aggregates', e,
+                         key="logic.social_x_gateway.dim_resonance_aggregates", throttle=100)
 
         # ANANDA[38] — events_teacher.db engagement_snapshots last 7d,
         # filtered by which Titan authored the post.

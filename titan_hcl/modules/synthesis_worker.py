@@ -125,6 +125,7 @@ from titan_hcl.errors import Severity as _phase11_sev
 from titan_hcl.errors import ModuleError, ModuleErrorCode
 from titan_hcl.bus import publish_module_error
 from titan_hcl.params import get_params
+from titan_hcl.utils.silent_swallow import swallow_warn
 
 # Process-local EngineRecall singleton (PLAN §2D). Constructed during
 # synthesis_worker_main boot; exposed via get_engine_recall() so future
@@ -4910,8 +4911,8 @@ def synthesis_worker_main(recv_queue, send_queue, name: str,
                                 reward=float(payload.get("reward", 0.0) or 0.0),
                                 turn_summary=str(payload.get("turn_summary", "") or ""))
                 except Exception as _ma_err:
-                    logger.debug("[synthesis_worker] maker_assessment write failed: %s",
-                                 _ma_err)
+                    swallow_warn('[synthesis_worker] maker_assessment write failed', _ma_err,
+                                 key="modules.synthesis_worker.maker_assessment_write_failed", throttle=100)
                 continue
 
             if msg_type == MAKER_FACT_RECORD:
@@ -4931,8 +4932,8 @@ def synthesis_worker_main(recv_queue, send_queue, name: str,
                                 confidence=float(payload.get("confidence", 0.7) or 0.7),
                                 source_turn=str(payload.get("source_turn", "") or ""))
                 except Exception as _mf_err:
-                    logger.debug("[synthesis_worker] maker_fact write failed: %s",
-                                 _mf_err)
+                    swallow_warn('[synthesis_worker] maker_fact write failed', _mf_err,
+                                 key="modules.synthesis_worker.maker_fact_write_failed", throttle=100)
                 continue
 
             if msg_type == bus.FAILED_ATTEMPT_ENQUEUE:
@@ -5138,7 +5139,8 @@ def synthesis_worker_main(recv_queue, send_queue, name: str,
                                 _rid, bool(_anchor_tx), len(composed_from),
                                 bool(_macro_recipe))
                 except Exception as _macro_err:  # noqa: BLE001
-                    logger.debug("[synthesis_worker] macro store failed: %s", _macro_err)
+                    swallow_warn('[synthesis_worker] macro store failed', _macro_err,
+                                 key="modules.synthesis_worker.macro_store_failed", throttle=100)
                 continue
 
             if msg_type == bus.PATTERN_MODEL_READY:
@@ -5174,8 +5176,8 @@ def synthesis_worker_main(recv_queue, send_queue, name: str,
                                 "composite: %s (gc=%s action=%s anchored=%s)",
                                 _pl_rid, _pl_gc, _pl_action, bool(_pl_anchor))
                 except Exception as _pl_err:  # noqa: BLE001
-                    logger.debug("[synthesis_worker] pattern_logic model persist "
-                                 "failed: %s", _pl_err)
+                    swallow_warn('[synthesis_worker] pattern_logic model persist failed', _pl_err,
+                                 key="modules.synthesis_worker.pattern_logic_model_persist_failed", throttle=100)
                 continue
 
             if msg_type == RESEARCH_CONCEPT_SEED:

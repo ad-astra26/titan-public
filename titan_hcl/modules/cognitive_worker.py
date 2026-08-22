@@ -107,6 +107,7 @@ from titan_hcl.core.module_error_handler import with_error_envelope
 from titan_hcl.errors import Severity as _phase11_sev
 from titan_hcl.params import get_params
 from titan_hcl.params import load_titan_params
+from titan_hcl.utils.silent_swallow import swallow_warn
 
 logger = logging.getLogger(__name__)
 
@@ -3282,7 +3283,8 @@ def _drive_one_epoch(state_refs: dict, config: dict, *,
         try:
             self_162d_snap = shm_bank.read_trinity()
         except Exception as _err:
-            logger.debug("[CognitiveWorker] read_trinity failed: %s", _err)
+            swallow_warn('[CognitiveWorker] read_trinity failed', _err,
+                         key="modules.cognitive_worker.read_trinity_failed", throttle=100)
         try:
             titanvm_snap = shm_bank.read_titanvm_registers()
         except Exception as _err:

@@ -25,6 +25,7 @@ from __future__ import annotations
 import json
 import logging
 from typing import Any, Optional
+from titan_hcl.utils.silent_swallow import swallow_warn
 
 logger = logging.getLogger(__name__)
 
@@ -63,7 +64,8 @@ async def gather_felt_state_and_vocab(
     try:
         from titan_hcl.core import sqlite_async
     except Exception as e:
-        logger.debug("[llm_pipeline.state_gather] sqlite_async import failed: %s", e)
+        swallow_warn('[llm_pipeline.state_gather] sqlite_async import failed', e,
+                     key="llm_pipeline.state_gather.sqlite_async_import_failed", throttle=100)
         return felt_state, vocabulary
 
     # 1. felt-state from consciousness DB

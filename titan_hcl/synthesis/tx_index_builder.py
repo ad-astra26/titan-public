@@ -39,6 +39,7 @@ from typing import Any, Optional
 from titan_hcl.synthesis.chain_reader import read_block_content_at
 from titan_hcl.synthesis.synthesis_vector_index import INDEXED_FORKS
 from titan_hcl.synthesis.thought_sidecar import ThoughtSidecarReader
+from titan_hcl.utils.silent_swallow import swallow_warn
 
 logger = logging.getLogger(__name__)
 
@@ -191,7 +192,8 @@ class TxIndexBuilder:
                 json.dump({str(k): v for k, v in self._watermark.items()}, f)
             os.replace(tmp, self._wm_path)
         except Exception as e:
-            logger.debug("[TxIndexBuilder] watermark save failed: %s", e)
+            swallow_warn('[TxIndexBuilder] watermark save failed', e,
+                         key="synthesis.tx_index_builder.watermark_save_failed", throttle=100)
 
     # ── main pass ─────────────────────────────────────────────────────
     def run(

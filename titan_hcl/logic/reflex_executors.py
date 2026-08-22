@@ -19,6 +19,7 @@ import logging
 import time
 
 from titan_hcl.logic.reflexes import ReflexType
+from titan_hcl.utils.silent_swallow import swallow_warn
 
 logger = logging.getLogger(__name__)
 
@@ -287,7 +288,8 @@ def register_reflex_executors(collector, plugin) -> int:
                     spirit_vals = trinity_data.get("spirit_tensor") or [0.5] * 5
                     result["state_magnitude"] = sum(v ** 2 for v in spirit_vals) ** 0.5
             except Exception as e:
-                logger.debug("[ReflexExec] Trinity SHM read failed: %s", e)
+                swallow_warn('[ReflexExec] Trinity SHM read failed', e,
+                             key="logic.reflex_executors.trinity_shm_read_failed", throttle=100)
 
             return result
         except Exception as e:

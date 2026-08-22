@@ -36,6 +36,7 @@ from typing import Any, Callable, Optional
 import numpy as np
 
 from titan_hcl.synthesis.recipe_template import extract_numeric_params
+from titan_hcl.utils.silent_swallow import swallow_warn
 
 logger = logging.getLogger(__name__)
 
@@ -146,7 +147,8 @@ class PromptSignatureStore:
             faiss.write_index(self._faiss, tmp)
             os.replace(tmp, self._faiss_path)
         except Exception as e:  # noqa: BLE001
-            logger.debug("[PromptSignatureStore] faiss save failed: %s", e)
+            swallow_warn('[PromptSignatureStore] faiss save failed', e,
+                         key="synthesis.prompt_signature.faiss_save_failed", throttle=100)
 
     def _embed_vec(self, text: str):
         if self._embedder is None or not text:
@@ -223,7 +225,8 @@ class PromptSignatureStore:
                         durability=str(durability or "durable"),
                         created_at=float(self._clock()))
                 except Exception as e:  # noqa: BLE001
-                    logger.debug("[PromptSignatureStore] kuzu soft-fail: %s", e)
+                    swallow_warn('[PromptSignatureStore] kuzu soft-fail', e,
+                                 key="synthesis.prompt_signature.kuzu_soft_fail", throttle=100)
             self.written += 1
             return True
 
@@ -251,7 +254,8 @@ class PromptSignatureStore:
                          "durability": r[5], "created_epoch": float(r[6] or 0.0)}
                         for r in rows]}
         except Exception as e:  # noqa: BLE001
-            logger.debug("[PromptSignatureStore] snapshot payload failed: %s", e)
+            swallow_warn('[PromptSignatureStore] snapshot payload failed', e,
+                         key="synthesis.prompt_signature.snapshot_payload_failed", throttle=100)
             return {"version": 1, "signatures": []}
 
     def snapshot_export(self) -> str:
@@ -264,7 +268,8 @@ class PromptSignatureStore:
                     json.dump(payload, f, ensure_ascii=False, separators=(",", ":"))
                 os.replace(tmp, self._snapshot_path)
             except Exception as e:  # noqa: BLE001
-                logger.debug("[PromptSignatureStore] snapshot write failed: %s", e)
+                swallow_warn('[PromptSignatureStore] snapshot write failed', e,
+                             key="synthesis.prompt_signature.snapshot_write_failed", throttle=100)
             return self._snapshot_path
         try:
             return str(self._writer.submit_sync(_export))

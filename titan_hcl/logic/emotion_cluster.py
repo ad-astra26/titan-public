@@ -63,6 +63,7 @@ from dataclasses import dataclass, field, asdict
 from typing import Optional
 
 import numpy as np
+from titan_hcl.utils.silent_swallow import swallow_warn
 
 logger = logging.getLogger("titan.emot_cluster")
 
@@ -565,7 +566,8 @@ class EmotionClusterer:
                 np.savez_compressed(f, labels=labels, vecs=vecs)
             os.replace(tmp, self._buffer_path)
         except Exception as e:
-            logger.debug("[EmotCluster] _save_buffer failed: %s", e)
+            swallow_warn('[EmotCluster] _save_buffer failed', e,
+                         key="logic.emotion_cluster.save_buffer_failed", throttle=100)
 
     def _load_buffer(self) -> None:
         """Restore the persisted observation buffer on boot (the reachability fix)."""

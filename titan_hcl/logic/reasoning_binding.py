@@ -34,6 +34,7 @@ from dataclasses import dataclass, field
 from typing import List, Optional, Tuple
 
 import numpy as np
+from titan_hcl.utils.silent_swallow import swallow_warn
 
 logger = logging.getLogger(__name__)
 
@@ -227,7 +228,8 @@ class ReasoningBindingStore:
                 self._writer = get_client("reasoning_bindings", cfg=cfg)
                 logger.info("[ReasoningBindingStore] routed via meta_teacher writer (mode=%s)", cfg.mode)
         except Exception as e:  # noqa: BLE001
-            logger.debug("[ReasoningBindingStore] writer client unavailable, direct writes: %s", e)
+            swallow_warn('[ReasoningBindingStore] writer client unavailable, direct writes', e,
+                         key="logic.reasoning_binding.writer_client_unavailable_direct_writes", throttle=100)
             self._writer = None
 
     def _connect(self) -> sqlite3.Connection:
@@ -295,7 +297,8 @@ class ReasoningBindingStore:
             finally:
                 conn.close()
         except Exception as e:  # noqa: BLE001
-            logger.debug("[ReasoningBindingStore] refresh failed: %s", e)
+            swallow_warn('[ReasoningBindingStore] refresh failed', e,
+                         key="logic.reasoning_binding.refresh_failed", throttle=100)
             return
         cache: List[ReasoningBinding] = []
         for r in rows:

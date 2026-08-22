@@ -106,6 +106,7 @@ from titan_hcl import bus
 from titan_hcl.logic.emot_bundle_protocol import NS_PROGRAMS
 from titan_hcl.core.module_error_handler import with_error_envelope
 from titan_hcl.errors import Severity as _phase11_sev
+from titan_hcl.utils.silent_swallow import swallow_warn
 
 logger = logging.getLogger("ns")
 
@@ -432,7 +433,8 @@ def _publish_impulse_engine_state(
         # "extra data" — verified live on T3 2026-05-12).
         writer.write_variable(encoded)
     except Exception as e:
-        logger.debug("[NSWorker] impulse_engine_state write failed: %s", e)
+        swallow_warn('[NSWorker] impulse_engine_state write failed', e,
+                     key="modules.ns_worker.impulse_engine_state_write_failed", throttle=100)
 
 
 # ── State persistence (rFP §2.G + B.10-B.11) ─────────────────────────
@@ -550,7 +552,8 @@ def _run_impulse_tick(
         mind_snap = shm_bank.read_inner_mind_15d()
         spirit_snap = shm_bank.read_inner_spirit_45d()
     except Exception as e:
-        logger.debug("[NSWorker] inner trinity SHM read failed: %s", e)
+        swallow_warn('[NSWorker] inner trinity SHM read failed', e,
+                     key="modules.ns_worker.inner_trinity_shm_read_failed", throttle=100)
         return
 
     body_values = body_snap["values"] if body_snap else [0.5] * 5

@@ -45,6 +45,7 @@ import os
 from typing import Any, Callable, Iterable, Optional
 
 from titan_hcl.synthesis.writer import on_writer, resolve_writer
+from titan_hcl.utils.silent_swallow import swallow_warn
 
 logger = logging.getLogger(__name__)
 
@@ -324,8 +325,8 @@ class SynthesisVectorStore:
         try:
             vec = self._embedder(text)
         except Exception as e:
-            logger.debug("[SynthesisVectorStore] embed failed for %s: %s",
-                         tx_hash[:12], e)
+            swallow_warn(f'[SynthesisVectorStore] embed failed for {tx_hash[:12]}', e,
+                         key="synthesis.synthesis_vector_index.embed_failed_for", throttle=100)
             return False
         if vec is None:
             return False

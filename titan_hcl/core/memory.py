@@ -382,7 +382,8 @@ class TieredMemoryGraph:
         try:
             self._persist_node(node)
         except Exception as e:  # noqa: BLE001
-            logger.debug("[TieredMemoryGraph] mark_node_volatile persist soft-fail: %s", e)
+            swallow_warn('[TieredMemoryGraph] mark_node_volatile persist soft-fail', e,
+                         key="core.memory.mark_node_volatile_persist_soft_fail", throttle=100)
         return True
 
     def _compute_mempool_weight(self, node: Dict) -> float:
