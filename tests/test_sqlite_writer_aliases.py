@@ -34,12 +34,12 @@ def test_sqlite_writer_daemon_alias_resolves():
 
 def test_imwconfig_loads_arbitrary_section_name():
     """`IMWConfig.from_titan_config_section()` must accept any
-    [persistence_*] section name — this is the foundation of the
+    [persistence.*] sub-section name — this is the foundation of the
     generic-pattern adoption recipe."""
     from titan_hcl.persistence.config import IMWConfig
 
     cfg_inner = IMWConfig.from_titan_config_section("persistence")
-    cfg_obs = IMWConfig.from_titan_config_section("persistence_observatory")
+    cfg_obs = IMWConfig.from_titan_config_section("persistence.observatory")
     # Both should load without error and produce different db_paths.
     assert cfg_inner.db_path != cfg_obs.db_path, (
         "Per-DB sections must load distinct configs"
@@ -55,7 +55,7 @@ def test_observatory_section_canonical_mode():
     of the bug fix."""
     from titan_hcl.persistence.config import IMWConfig
 
-    cfg = IMWConfig.from_titan_config_section("persistence_observatory")
+    cfg = IMWConfig.from_titan_config_section("persistence.observatory")
     assert cfg.enabled is True
     assert cfg.mode == "canonical", (
         f"observatory mode should be 'canonical' post 2026-04-27; got {cfg.mode!r}"

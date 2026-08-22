@@ -220,7 +220,15 @@ class ReasoningBindingStore:
         try:
             from titan_hcl.persistence.config import IMWConfig
             from titan_hcl.persistence.writer_client import get_client
-            cfg = IMWConfig.from_titan_config_section("persistence_meta_teacher")
+            # Dotted sub-section, matching the config format
+            # (`[persistence.observatory]` etc). This read spelled it
+            # `persistence_meta_teacher` — the pre-rename underscore form — which
+            # matches NO section, so `from_titan_config_section` returned a DISABLED
+            # default and the writer opt-in below could never be taken. Not even by
+            # adding the section later, because the lookup spelled it the old way.
+            # Behaviour is unchanged today (no such section exists, so direct writes
+            # remain the fallback) — but the opt-in is now REACHABLE.
+            cfg = IMWConfig.from_titan_config_section("persistence.meta_teacher")
             if cfg.enabled and cfg.mode != "disabled":
                 if cfg.db_path:
                     if os.path.realpath(cfg.db_path) != os.path.realpath(self._db_path):
