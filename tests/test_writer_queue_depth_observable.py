@@ -1,0 +1,136 @@
+"""The synthesis writer queue must be OBSERVABLE.
+
+BUG-SYNTHESIS-WRITER-QUEUE-STARVATION-20260822: the queue is unbounded and
+had no depth metric, so a backlog was invisible until it surfaced as ~1.8 GB
+of RSS. Worse, `Future.result(timeout=)` raises a bare `TimeoutError` whose
+`str()` is EMPTY — so every one of these logged as `TimeoutError (no message)`
+and carried none of the state that would have explained it.
+
+These tests pin the observable, not one call site.
+"""
+import functools
+import threading
+
+import pytest
+
+from titan_hcl.synthesis.writer import (
+    InlineWriter, SynthesisWriter, WriterQueueTimeout, on_writer,
+)
+
+
+@pytest.fixture
+def writer():
+    w = SynthesisWriter(name="test").start()
+    yield w
+    w.close(timeout=5.0)
+
+
+def _block(writer, release: threading.Event, entered: threading.Event):
+    """Occupy the single writer thread until `release` is set."""
+    writer.submit(lambda: (entered.set(), release.wait(timeout=10.0)))
+    assert entered.wait(timeout=5.0), "writer never picked up the blocking op"
+
+
+def test_depth_is_observable_while_ops_are_queued(writer):
+    release, entered = threading.Event(), threading.Event()
+    _block(writer, release, entered)
+    for _ in range(5):
+        writer.submit(lambda: None)
+    depth = writer.stats()["depth"]
+    assert depth >= 5, f"backlog of 5+ ops must be visible, got depth={depth}"
+    release.set()
+
+
+def test_timeout_message_carries_queue_state(writer):
+    """The anti-'(no message)' guard: this exact blankness is what hid the
+    root cause for weeks."""
+    release, entered = threading.Event(), threading.Event()
+    _block(writer, release, entered)
+    with pytest.raises(WriterQueueTimeout) as ei:
+        writer.submit_sync(lambda: None, timeout=0.2)
+    msg = str(ei.value)
+    assert msg.strip(), "a queue timeout must NEVER have an empty str()"
+    assert "depth" in msg and "peak" in msg, msg
+    assert isinstance(ei.value, TimeoutError), "must stay catchable as TimeoutError"
+    release.set()
+
+
+def test_abandoned_op_still_runs_and_is_counted(writer):
+    """Defect #2, made empirical: a timed-out submit_sync does NOT cancel its
+    op. The caller believes it failed; the work still lands."""
+    release, entered = threading.Event(), threading.Event()
+    _block(writer, release, entered)
+    ran = threading.Event()
+    with pytest.raises(WriterQueueTimeout):
+        writer.submit_sync(lambda: ran.set(), timeout=0.2)
+    assert not ran.is_set(), "precondition: op must not have run yet"
+    release.set()
+    assert ran.wait(timeout=5.0), (
+        "the abandoned op should still execute — that is the defect this "
+        "counter exists to measure")
+    writer.flush(timeout=5.0)
+    assert writer.stats()["abandoned_ran"] >= 1
+
+
+def test_op_raising_timeouterror_is_not_reported_as_queue_starvation(writer):
+    """An op whose OWN body raises TimeoutError must propagate unchanged —
+    reporting it as a backlog would invent a queue depth that never existed."""
+    def boom():
+        raise TimeoutError("upstream call timed out")
+    with pytest.raises(TimeoutError) as ei:
+        writer.submit_sync(boom, timeout=5.0)
+    assert not isinstance(ei.value, WriterQueueTimeout), (
+        "the op's own TimeoutError was misreported as writer starvation")
+    assert "upstream call" in str(ei.value)
+    assert writer.stats()["timeouts"] == 0
+
+
+def test_peak_depth_survives_the_drain(writer):
+    release, entered = threading.Event(), threading.Event()
+    _block(writer, release, entered)
+    for _ in range(4):
+        writer.submit(lambda: None)
+    release.set()
+    writer.flush(timeout=5.0)
+    st = writer.stats()
+    assert st["depth"] <= 1, st
+    assert st["peak_depth"] >= 4, (
+        f"peak must outlive the drain or a spike leaves no trace: {st}")
+
+
+def test_on_writer_decorator_surfaces_the_queue_state(writer, monkeypatch):
+    """The production path from the 2026-08-22 traceback is the @on_writer
+    wrapper (writer.py:256) -> submit_sync -> Future.result, NOT a direct
+    submit_sync call. Exercise the decorator itself.
+
+    The decorator takes no timeout argument (it uses DEFAULT_SYNC_TIMEOUT_S =
+    30s), so the default is shortened here rather than waiting 30s.
+    """
+    monkeypatch.setattr(
+        SynthesisWriter, "submit_sync",
+        functools.partialmethod(SynthesisWriter.submit_sync, timeout=0.2))
+
+    class Store:
+        def __init__(self, w):
+            self._writer = w
+
+        @on_writer
+        def pending_gc_targets(self):      # the real method that died this way
+            return ["fork-1"]
+
+    release, entered = threading.Event(), threading.Event()
+    _block(writer, release, entered)
+    store = Store(writer)
+    with pytest.raises(WriterQueueTimeout) as ei:
+        store.pending_gc_targets()
+    msg = str(ei.value)
+    assert msg.strip(), "this is the exact blankness that hid the root cause"
+    assert "depth" in msg, msg
+    release.set()
+
+
+def test_inline_writer_has_stats_parity():
+    st = InlineWriter().stats()
+    assert set(st) == {"depth", "peak_depth", "submitted", "completed",
+                       "timeouts", "abandoned_ran"}
+    assert all(v == 0 for v in st.values())

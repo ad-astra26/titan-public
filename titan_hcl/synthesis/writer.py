@@ -57,6 +57,20 @@ BOOT_SYNC_TIMEOUT_S = 90.0
 _STOP = object()
 
 
+class WriterQueueTimeout(TimeoutError):
+    """A ``submit_sync`` gave up waiting for the single writer thread.
+
+    Subclasses :class:`TimeoutError` so existing ``except TimeoutError``
+    callers are unaffected — but unlike the bare ``TimeoutError`` that
+    ``Future.result`` raises, this one CARRIES THE QUEUE STATE in its message.
+
+    That is the whole point. The bare version has an empty ``str()``, so every
+    one of these logged as ``TimeoutError (no message)`` and the backlog behind
+    it was invisible: 2026-08-22 found a single export pass with four ops at
+    exactly 30000ms and no way to see how deep the queue was
+    (BUG-SYNTHESIS-WRITER-QUEUE-STARVATION-20260822)."""
+
+
 class WriterThreadViolation(RuntimeError):
     """Raised when a guarded native handle is touched off the writer thread.
 
@@ -90,6 +104,16 @@ class SynthesisWriter:
     def __init__(self, name: str = "", maxsize: int = 0) -> None:
         self._name = name
         self._q: "queue.Queue[Any]" = queue.Queue(maxsize=maxsize)
+        # ── depth/starvation observables ───────────────────────────────
+        # Depth is derived (submitted - completed) rather than read from
+        # Queue.qsize(), which is documented as approximate. `_lock` guards
+        # only these ints; it is never held across an op.
+        self._lock = threading.Lock()
+        self._submitted = 0
+        self._completed = 0
+        self._peak_depth = 0
+        self._timeouts = 0
+        self._abandoned_ran = 0
         self._thread = threading.Thread(
             target=self._run, name=f"synthesis-writer-{name}", daemon=True)
         self._thread_ident: Optional[int] = None
@@ -110,6 +134,35 @@ class SynthesisWriter:
         self._ready.wait(timeout=5.0)
         return self
 
+    # ── observables ────────────────────────────────────────────────────
+    def _on_submit(self) -> int:
+        """Count a submission and return the resulting queue depth."""
+        with self._lock:
+            self._submitted += 1
+            depth = self._submitted - self._completed
+            if depth > self._peak_depth:
+                self._peak_depth = depth
+            return depth
+
+    def _on_complete(self) -> None:
+        with self._lock:
+            self._completed += 1
+
+    def stats(self) -> dict:
+        """Current queue observables. Cheap, lock-guarded, side-effect free.
+
+        `depth` is what was missing on 2026-08-22: an unbounded queue with no
+        depth metric means a backlog is invisible until it shows up as RSS."""
+        with self._lock:
+            return {
+                "depth": self._submitted - self._completed,
+                "peak_depth": self._peak_depth,
+                "submitted": self._submitted,
+                "completed": self._completed,
+                "timeouts": self._timeouts,
+                "abandoned_ran": self._abandoned_ran,
+            }
+
     def _run(self) -> None:
         self._thread_ident = threading.get_ident()
         self._ready.set()
@@ -119,6 +172,14 @@ class SynthesisWriter:
                 if item is _STOP:
                     return
                 fn, fut = item
+                if fut is not None and getattr(fut, "_titan_abandoned", False):
+                    # The caller already gave up on this op (submit_sync timed
+                    # out) — but the op was never dequeued, so it still runs,
+                    # now, out of the caller's control. Counted, not skipped:
+                    # skipping is a BEHAVIOUR change and belongs to the
+                    # structural fix, not to this observable.
+                    with self._lock:
+                        self._abandoned_ran += 1
                 try:
                     result = fn()
                     if fut is not None:
@@ -134,6 +195,8 @@ class SynthesisWriter:
                             "[synthesis_writer:%s] queued op failed: %s",
                             self._name, exc, exc_info=True)
             finally:
+                if item is not _STOP:
+                    self._on_complete()
                 self._q.task_done()
 
     def close(self, timeout: float = 10.0) -> None:
@@ -161,6 +224,10 @@ class SynthesisWriter:
         immediately. Op failures are logged at WARN (never swallowed)."""
         if self._closed.is_set():
             raise RuntimeError("SynthesisWriter is closed — submit rejected")
+        # Count BEFORE enqueueing: the writer thread may complete the op
+        # before this returns, and completed > submitted would read as a
+        # negative depth.
+        self._on_submit()
         self._q.put((fn, None))
 
     def submit_sync(self, fn: Callable[[], Any],
@@ -174,8 +241,37 @@ class SynthesisWriter:
         if self._closed.is_set():
             raise RuntimeError("SynthesisWriter is closed — submit_sync rejected")
         fut: "Future[Any]" = Future()
+        depth = self._on_submit()
         self._q.put((fn, fut))
-        return fut.result(timeout=timeout)
+        try:
+            return fut.result(timeout=timeout)
+        except TimeoutError:
+            if fut.done():
+                # The OP ITSELF raised TimeoutError and Future.result
+                # re-raised it — that is the op's failure, not queue
+                # starvation. Misreporting it would invent a backlog that
+                # does not exist.
+                raise
+            # Mark the op so the writer thread can count it when it eventually
+            # runs — it is NOT dequeued by this timeout.
+            fut._titan_abandoned = True          # type: ignore[attr-defined]
+            with self._lock:
+                self._timeouts += 1
+            st = self.stats()
+            logger.warning(
+                "[synthesis_writer:%s] submit_sync TIMED OUT after %.1fs — "
+                "depth_at_submit=%d depth_now=%d peak=%d timeouts=%d "
+                "abandoned_ran=%d. The op was NOT cancelled: it stays queued "
+                "and will still run. A blocked submit_sync is a real bug, not "
+                "slowness (BUG-SYNTHESIS-WRITER-QUEUE-STARVATION-20260822).",
+                self._name, timeout, depth, st["depth"], st["peak_depth"],
+                st["timeouts"], st["abandoned_ran"])
+            raise WriterQueueTimeout(
+                f"synthesis writer {self._name!r} did not run the op within "
+                f"{timeout:.1f}s (depth_at_submit={depth} "
+                f"depth_now={st['depth']} peak={st['peak_depth']} "
+                f"timeouts={st['timeouts']} abandoned_ran="
+                f"{st['abandoned_ran']}); op remains queued") from None
 
     def flush(self, timeout: float = DEFAULT_SYNC_TIMEOUT_S) -> None:
         """Barrier: block until every op enqueued before this call has run.
@@ -222,6 +318,13 @@ class InlineWriter:
 
     def close(self, timeout: float = 10.0) -> None:
         return None
+
+    def stats(self) -> dict:
+        """Interface parity with SynthesisWriter. An inline writer runs every
+        op on the calling thread, so it can never build a backlog — the depths
+        are structurally zero, not merely untracked."""
+        return {"depth": 0, "peak_depth": 0, "submitted": 0,
+                "completed": 0, "timeouts": 0, "abandoned_ran": 0}
 
 
 def resolve_writer(writer: Any) -> Any:
