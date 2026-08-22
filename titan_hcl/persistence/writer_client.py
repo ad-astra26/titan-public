@@ -126,6 +126,8 @@ class InnerMemoryWriterClient:
             except Exception:
                 # Never let deprecation telemetry break the construction
                 # path itself — IMW writes are mission-critical.
+                # REVIEWED 2026-08-22 (silent-swallow sweep): intentionally bare, and
+                # the reason was already recorded here.
                 pass
         self._cfg = cfg
         self._caller = f"{caller_name or 'main'}:{os.getpid()}"

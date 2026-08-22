@@ -13,6 +13,7 @@ Inner Mind DRIVES (hormonal will). Outer Mind EXECUTES (practical action).
 Density gradient: Outer Mind is denser than Inner Mind but lighter than
 Outer Body (the densest layer in the entire architecture).
 """
+from titan_hcl.utils.silent_swallow import swallow_warn
 import logging
 import time
 from typing import Optional
@@ -285,8 +286,10 @@ def collect_outer_mind_15d(
                 "jailbreak_stats": guardian_stats,
             },
         )
-    except Exception:
-        pass
+    except Exception as _swallowed:
+        swallow_warn(
+            "[OuterMindTensor] telemetry payload build failed — a dim is missing from this tick",
+            _swallowed, key="outer_mind_tensor.payload", throttle=100)
     return tensor_15d
 
 

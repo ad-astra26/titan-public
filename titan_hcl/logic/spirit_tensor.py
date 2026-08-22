@@ -14,6 +14,7 @@ Every dimension = Spirit's observation of how the WHOLE Trinity
   Mind:   THINKS, FEELS, WILLS about what Body senses
   Spirit: OBSERVES the WHOLE (itself observing Mind observing Body)
 """
+from titan_hcl.utils.silent_swallow import swallow_warn
 import logging
 import math
 import time
@@ -123,8 +124,10 @@ def collect_spirit_45d(
                 "history": history,
             },
         )
-    except Exception:
-        pass
+    except Exception as _swallowed:
+        swallow_warn(
+            "[SpiritTensor] telemetry payload build failed — a dim is missing from this tick",
+            _swallowed, key="spirit_tensor.payload", throttle=100)
     return tensor_45d
 
 
@@ -386,6 +389,9 @@ def _expression_intensity(expr: dict) -> float:
         try:
             return max(0.0, min(1.0, float(expr["sovereignty_ratio"])))
         except (TypeError, ValueError):
+            # REVIEWED 2026-08-22 (silent-swallow sweep): intentionally bare.
+            # NARROW, typed except on a value coercion with a defined fallback
+            # below — a malformed value is expected input, not a fault.
             pass
     composites = expr.get("composites") or {}
     if not isinstance(composites, dict) or not composites:

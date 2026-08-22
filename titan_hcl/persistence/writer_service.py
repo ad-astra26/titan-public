@@ -561,6 +561,10 @@ class IMWDaemon:
                         "(queue_depth=%d) — commits are not draining the wal",
                         backlog_mb, self._cfg.service_wal_max_mb, self._queue.qsize())
         except Exception:  # noqa: BLE001
+            # REVIEWED 2026-08-22 (silent-swallow sweep): intentionally bare.
+            # This guards a LOGGING call about WAL backlog — failing to log is not
+            # data loss, and raising would break the very commit loop the warning
+            # exists to describe.
             pass
 
     def _maybe_truncate_sqlite_wal(self) -> None:
@@ -642,6 +646,9 @@ class IMWDaemon:
                 try:
                     self._metrics.incr_errors(f"commit_loop: {e}")
                 except Exception:  # noqa: BLE001
+                    # REVIEWED 2026-08-22 (silent-swallow sweep): intentionally bare.
+                    # A metrics counter failing inside an error path must not mask or
+                    # replace the real error `e` that is being handled.
                     pass
                 logger.error("[imw] commit-loop iteration error (#%d, loop survives): "
                              "%s", _consecutive_errors, e,

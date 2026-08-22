@@ -61,8 +61,10 @@ def _send_msg(send_queue, msg_type: str, src: str, dst: str,
             "type": msg_type, "src": src, "dst": dst,
             "payload": payload, "ts": time.time(),
         })
-    except Exception:
-        pass
+    except Exception as _swallowed:
+        swallow_warn(
+            "[corrective_events] bus send dropped — the message never left this worker",
+            _swallowed, key="corrective_events.send_msg", throttle=100)
 
 
 def _send_heartbeat(send_queue, name: str, extra: Optional[dict] = None,
@@ -81,7 +83,9 @@ def _send_heartbeat(send_queue, name: str, extra: Optional[dict] = None,
         try:
             state_writer.heartbeat()
         except Exception:  # noqa: BLE001 — never crash heartbeat
-            pass
+            swallow_warn(
+                "[corrective_events] SHM heartbeat write FAILED — the slot goes stale and the supervisor reads it as shm_pid_dead",
+                _swallowed, key="corrective_events.shm_heartbeat", throttle=100)
 
 
 def _decode_extreme(msg: dict) -> Optional[Dict[str, Any]]:
@@ -247,8 +251,10 @@ def corrective_events_persistence_worker_main(recv_queue, send_queue, name: str,
             from titan_hcl.core import worker_swap_handler as _swap
             if _swap.maybe_dispatch_swap_msg(msg):
                 continue
-        except Exception:
-            pass
+        except Exception as _swallowed:
+            swallow_warn(
+                "[corrective_events] swap-msg dispatch failed — a kernel swap handoff was dropped",
+                _swallowed, key="corrective_events.swap_dispatch", throttle=100)
 
         msg_type = msg.get("type") if isinstance(msg, dict) else None
 

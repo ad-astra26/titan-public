@@ -1567,8 +1567,10 @@ class RebirthBackup:
         try:
             send_maker_alert(msg, alert_key="backup.self_heal",
                              rate_limit_seconds=3600.0)
-        except Exception:
-            pass
+        except Exception as _swallowed:
+            swallow_warn(
+                "[Backup] §24 self-heal alert to the Maker FAILED — the self-heal happened unannounced",
+                _swallowed, key="backup.self_heal_alert", throttle=100)
 
     def _make_diff_base_resolver(self, base_dir: str, known_arcs):
         """Build the baseline_resolver passed to the pipeline. Returns the mirror
@@ -1976,8 +1978,10 @@ class RebirthBackup:
                 finally:
                     try:
                         os.unlink(ct_tmp)
-                    except OSError:
-                        pass
+                    except OSError as _swallowed:
+                        swallow_warn(
+                            "[Backup] §24 ciphertext temp unlink failed — a staging file is leaking into /tmp",
+                            _swallowed, key="backup.ct_tmp_unlink", throttle=100)
             # Mode-A: stream the plaintext tarball straight to dest (chunked).
             return await chain.get_to_file(tx_id, dest_path)
         return _fetch_to_file
@@ -2319,8 +2323,10 @@ class RebirthBackup:
                     f"until investigated; restore-from-Arweave may be at risk.",
                     alert_key="backup.restore_test_failed",
                     rate_limit_seconds=3600.0)
-            except Exception:
-                pass
+            except Exception as _swallowed:
+                swallow_warn(
+                    "[Backup] §24.12 HALT alert to the Maker FAILED — nobody is told that scheduled Arweave backups are halted",
+                    _swallowed, key="backup.restore_test_failed_alert", throttle=100)
             if bus_emit:
                 bus_emit(EVENT_BACKUP_RESTORE_TEST_FAIL, {
                     "event": EVENT_BACKUP_RESTORE_TEST_FAIL,
@@ -2657,8 +2663,10 @@ class RebirthBackup:
                 bus = getattr(self, "bus", None) or getattr(self, "_bus", None)
                 if bus is not None and hasattr(bus, "emit"):
                     bus.emit(name, payload)
-            except Exception:
-                pass
+            except Exception as _swallowed:
+                swallow_warn(
+                    "[Backup] §24 bus emit dropped — a ship-stage event never reached its subscriber",
+                    _swallowed, key="backup.ship_stage_bus_emit", throttle=100)
 
         # cleanup_scratch=False: keep the staged tarballs for the #3 baseline-dir
         # refresh (CRITICAL on the staged path — the pack ran off-loop, possibly
@@ -2755,6 +2763,9 @@ class RebirthBackup:
                 if total > 0:
                     size_mb = total / 1048576.0
         except Exception:
+            # REVIEWED 2026-08-22 (silent-swallow sweep): intentionally bare.
+            # Computes a DISPLAY size for the success notification only; the ship
+            # already succeeded and `size_mb` has a defined default.
             pass
         avg_cost = max(size_mb, 1.0) * 0.0002 * 2.0  # 2× safety margin (match S4)
         daily_burn = avg_cost * float(fcfg.get("avg_uploads_per_day", 3.0))

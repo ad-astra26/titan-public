@@ -19,6 +19,7 @@ CHIT-25 (dream_recall) — REWIRED 2026-03-20:
   (0.4 weight). Dream recall = fraction of e_mem insights recalled during
   waking material actions. See rFP_dreaming_architecture_complete.md.
 """
+from titan_hcl.utils.silent_swallow import swallow_warn
 import logging
 import math
 import time
@@ -171,8 +172,10 @@ def collect_outer_spirit_45d(
                 "llm_calls_this_hour": llm_calls_this_hour,
             },
         )
-    except Exception:
-        pass
+    except Exception as _swallowed:
+        swallow_warn(
+            "[OuterSpiritTensor] telemetry payload build failed — a dim is missing from this tick",
+            _swallowed, key="outer_spirit_tensor.payload", throttle=100)
     return tensor_45d
 
 

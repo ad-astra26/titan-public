@@ -516,8 +516,10 @@ class ObservatoryDB:
         if hook is not None:
             try:
                 hook(type_, ts)
-            except Exception:
-                pass
+            except Exception as _swallowed:
+                swallow_warn(
+                    "[observatory_db] event hook raised — the hook's side effect did not happen",
+                    _swallowed, key="observatory_db.event_hook", throttle=100)
 
     def get_expressive_archive(
         self, type_: str = None, limit: int = 20, offset: int = 0,
