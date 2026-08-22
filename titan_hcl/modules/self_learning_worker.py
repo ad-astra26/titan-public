@@ -82,6 +82,8 @@ from titan_hcl.synthesis.outer_meta_reasoning import OuterMetaReasoningEngine
 from titan_hcl.synthesis.outer_reasoning import OuterReasoningEngine
 from titan_hcl.params import get_params
 
+from titan_hcl.utils.silent_swallow import swallow_warn
+
 logger = logging.getLogger("self_learning")
 
 _HEARTBEAT_INTERVAL_S = 30.0
@@ -1446,7 +1448,17 @@ def self_learning_worker_main(recv_queue, send_queue, name: str,
                 processed += 1
             except Exception as e:  # noqa: BLE001
                 errors += 1
-                logger.debug("[self_learning] decision stash failed: %s", e)
+                # Was logger.debug — invisible in production. This is the CONSUMER
+                # half of the SELF_LEARN_DECISION path; the PRODUCER half
+                # (agno_hooks._emit_nonverifiable_decision) swallowed to debug too.
+                # Two invisible swallows in series made a broken decision path
+                # undiagnosable: no pending_decisions row, no TURN_REASONING_RECORD,
+                # no Maker-fact gate, and nothing anywhere saying why
+                # (BUG-MAKER-FACT-EXTRACTOR-GATE-DEAD, two months).
+                swallow_warn("[self_learning] SELF_LEARN_DECISION stash FAILED — "
+                             "no pending_decisions row, so this turn can never be "
+                             "rewarded and TURN_REASONING_RECORD stays dead", e,
+                             key="self_learning.decision_stash", throttle=50)
             continue
 
         if msg_type == SELF_LEARN_REWARD:
