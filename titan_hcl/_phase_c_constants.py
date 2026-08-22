@@ -4,8 +4,8 @@ _phase_c_constants.py — AUTO-GENERATED from titan-docs/specs/SPEC_titan_archit
 DO NOT EDIT BY HAND. Edit the TOML, then run:
     python scripts/generate_phase_c_constants.py
 
-SPEC version: 1.11.6
-Source SHA-256: c78677e446e59d35b4eacecb3d7084d99a7333bf6b91f169e14d5baf70f0f624
+SPEC version: 1.12.0
+Source SHA-256: dfc18f700dddea8d91d277410c2aa08c23615c9d790db36a1c77e4ee66e97ab3
 
 Per SPEC §19 + §2.6: hand-editing this file is a SPEC violation flagged by
 `arch_map phase-c verify`.
@@ -14,8 +14,8 @@ from __future__ import annotations
 from typing import Final
 
 # ── SPEC version metadata ──────────────────────────────────────────────
-SPEC_VERSION: Final[str] = "1.11.6"
-SPEC_SOURCE_SHA256: Final[str] = "c78677e446e59d35b4eacecb3d7084d99a7333bf6b91f169e14d5baf70f0f624"
+SPEC_VERSION: Final[str] = "1.12.0"
+SPEC_SOURCE_SHA256: Final[str] = "dfc18f700dddea8d91d277410c2aa08c23615c9d790db36a1c77e4ee66e97ab3"
 
 
 # ── KERNEL ────────────────────────────────────────────────────────────────
@@ -165,6 +165,21 @@ SUPERVISION_LOG_MAX_BYTES: Final[int] = 104857600
 SUPERVISION_LOG_ARCHIVE_COUNT: Final[int] = 10
 # Grace period before EMPTY classification fires (module alive but unpopulated)
 SUPERVISION_EMPTY_GRACE_S: Final[float] = 60.0
+
+
+# ── SYNTHESIS ─────────────────────────────────────────────────────────────
+# Synthesis engine writer-queue discipline: op classes (READ/WRITE/BULK), queue bound, admission watermark, per-class deadlines, anti-starvation promotion (INV-Syn-32)
+
+# Hard bound on the SynthesisWriter work queue. The pre-2026-08-22 queue was unbounded (queue.Queue(maxsize=0)) with no depth metric, so a backlog was invisible until it surfaced as RSS: measured depth 5 to 55 within one dream cycle while synthesis RSS tracked it 702MB to 1639MB and back to 802MB on drain. Overflow raises WriterQueueFull - loud and counted, never silent growth.
+SYNTHESIS_WRITER_QUEUE_MAX: Final[int] = 256
+# Depth above which BULK-class ops (periodic, deferrable: export snapshot, batch recompute) are refused admission. Bulk work is periodic by nature, so dropping one cycle is safe and self-correcting; letting it queue behind itself is what starves interactive work. Must stay well below SYNTHESIS_WRITER_QUEUE_MAX so bulk never consumes the headroom that READ/WRITE ops need.
+SYNTHESIS_WRITER_BULK_WATERMARK: Final[int] = 32
+# Deadline for a READ-class submit_sync. On expiry the op is ABANDONED: the writer skips it when dequeued, so the caller's retry performs the work exactly once. Safe only because a READ mutates no handle - see SYNTHESIS_WRITER_WRITE_DEADLINE_S for why WRITE may never be treated this way.
+SYNTHESIS_WRITER_READ_DEADLINE_S: Final[float] = 30.0
+# Deadline after which a WRITE-class submit_sync REPORTS failure to its caller. The op is NEVER cancelled, skipped or shed - it still runs. Dropping an enqueued write is silent data loss, which is strictly worse than the memory bug this discipline exists to fix. Longer than the READ deadline because a write that is merely slow must not be reported as failed while the queue is draining normally.
+SYNTHESIS_WRITER_WRITE_DEADLINE_S: Final[float] = 90.0
+# Anti-starvation promotion window. BULK ops drain only when no interactive (READ/WRITE) op is pending; if that condition has not been met for this long, the next BULK op is promoted so strict priority cannot starve periodic maintenance indefinitely. Without it, a permanently busy interactive lane would silently disable export and batch recompute - the same class of invisible-stall defect as the fork GC that never once ran.
+SYNTHESIS_WRITER_BULK_STARVATION_S: Final[float] = 60.0
 
 
 # ── BUS ───────────────────────────────────────────────────────────────────
