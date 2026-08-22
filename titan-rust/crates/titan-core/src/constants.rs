@@ -3,17 +3,17 @@
 //! DO NOT EDIT BY HAND. Edit the TOML, then run:
 //!     python scripts/generate_phase_c_constants.py
 //!
-//! SPEC version: 1.12.0
-//! Source SHA-256: dfc18f700dddea8d91d277410c2aa08c23615c9d790db36a1c77e4ee66e97ab3
+//! SPEC version: 1.12.1
+//! Source SHA-256: 457cc8f25b340a42b52b2d3860b0f8e58b5916163cf0b511794126e758e638d6
 //!
 //! Per SPEC §19 + §2.6: hand-editing this file is a SPEC violation flagged by
 //! `arch_map phase-c verify`.
 #![allow(dead_code)]
 
 // ── SPEC version metadata ──────────────────────────────────────────────
-pub const SPEC_VERSION: &str = "1.12.0";
+pub const SPEC_VERSION: &str = "1.12.1";
 pub const SPEC_SOURCE_SHA256: &str =
-    "dfc18f700dddea8d91d277410c2aa08c23615c9d790db36a1c77e4ee66e97ab3";
+    "457cc8f25b340a42b52b2d3860b0f8e58b5916163cf0b511794126e758e638d6";
 
 // ── KERNEL ────────────────────────────────────────────────────────────────
 // titan-kernel-rs internals (boot, snapshot, signal handling, persistence)
@@ -168,8 +168,8 @@ pub const SYNTHESIS_WRITER_QUEUE_MAX: i64 = 256;
 pub const SYNTHESIS_WRITER_BULK_WATERMARK: i64 = 32;
 /// Deadline for a READ-class submit_sync. On expiry the op is ABANDONED: the writer skips it when dequeued, so the caller's retry performs the work exactly once. Safe only because a READ mutates no handle - see SYNTHESIS_WRITER_WRITE_DEADLINE_S for why WRITE may never be treated this way.
 pub const SYNTHESIS_WRITER_READ_DEADLINE_S: f64 = 30.0;
-/// Deadline after which a WRITE-class submit_sync REPORTS failure to its caller. The op is NEVER cancelled, skipped or shed - it still runs. Dropping an enqueued write is silent data loss, which is strictly worse than the memory bug this discipline exists to fix. Longer than the READ deadline because a write that is merely slow must not be reported as failed while the queue is draining normally.
-pub const SYNTHESIS_WRITER_WRITE_DEADLINE_S: f64 = 90.0;
+/// Deadline after which a WRITE-class submit_sync REPORTS failure to its caller. The op is NEVER cancelled, skipped or shed - it still runs. Dropping an enqueued write is silent data loss, which is strictly worse than the memory bug this discipline exists to fix. MEASURED CORRECTION 2026-08-22 (v1.12.1): first shipped at 90.0 on the reasoning that a merely-slow write should not be reported as failed. Live on T1 that was a REGRESSION - a starved boot-wiring op then blocked 3x longer before retrying, and synthesis took >19 min to wire the HypothesisForkStore against a 9m30s baseline under the same load. Retry cadence matters more than report precision for latency-sensitive interactive work. Callers with a genuinely long op pass an explicit timeout (BOOT_SYNC_TIMEOUT_S = 90.0 already exists for the boot connect).
+pub const SYNTHESIS_WRITER_WRITE_DEADLINE_S: f64 = 30.0;
 /// Anti-starvation promotion window. BULK ops drain only when no interactive (READ/WRITE) op is pending; if that condition has not been met for this long, the next BULK op is promoted so strict priority cannot starve periodic maintenance indefinitely. Without it, a permanently busy interactive lane would silently disable export and batch recompute - the same class of invisible-stall defect as the fork GC that never once ran.
 pub const SYNTHESIS_WRITER_BULK_STARVATION_S: f64 = 60.0;
 
