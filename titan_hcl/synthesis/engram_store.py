@@ -41,7 +41,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterable, Optional, Protocol
 
-from titan_hcl.synthesis.writer import on_writer, resolve_writer
+from titan_hcl.synthesis.writer import READ, on_writer, resolve_writer
 from titan_hcl.synthesis.grounding_combiner import GroundingCombiner
 from titan_hcl.utils.silent_swallow import swallow_warn
 
@@ -940,7 +940,65 @@ class EngramStore:
 
     # ── Snapshot export (cross-process read surface — FU-1) ──────────
 
-    @on_writer
+    @on_writer(READ)
+    def _fetch_spine_export_rows(self) -> tuple:
+        """The ONLY part of the spine export that needs the writer thread.
+
+        Runs the three Kuzu queries and drains their result sets into plain
+        Python lists, then returns. Result-set iteration IS a handle operation
+        (`_GuardedConn`: "result objects are consumed inside the same submitted
+        closure, on the writer thread"), so it cannot move — but everything
+        after it can, and that is where the time was going.
+
+        INV-Syn-32 / BUG-SPINE-EXPORT-IS-A-90S-OP-ON-THE-WRITER-THREAD-20260822:
+        `export_snapshot` used to hold the single writer thread for the WHOLE
+        export — dict building, sort, gap ranking and a full-history
+        `json.dump` — measured at 90–180 s on a loaded box against a ~9 s
+        healthy baseline. Nothing else could be scheduled meanwhile, which is
+        why the nightly fork GC's 30 s read never once got a slot. That is a
+        direct violation of `@on_writer`'s own contract: *pure native-handle op,
+        no heavy compute*."""
+        concepts_raw: list = []
+        try:
+            qr = self._graph._conn.execute(
+                "MATCH (c:Engram) "
+                "RETURN c.concept_id, c.version, c.name, c.memory_type, "
+                "c.groundedness, c.anchor_tx, c.created_at, c.axis_used, "
+                "c.axis_verified, c.axis_felt, c.axis_fluent, c.domain_hint"
+            )
+            _yi = 0
+            while qr.has_next():
+                concepts_raw.append(qr.get_next())
+                _yi += 1
+                if _yi % _EXPORT_YIELD_EVERY == 0:
+                    time.sleep(_EXPORT_YIELD_S)   # release GIL → heartbeat ticks
+        except Exception as e:
+            logger.warning(
+                "[EngramStore] export_snapshot: concept fetch failed: %s", e,
+            )
+
+        edges: dict = {}
+        for rel in ("COMPOSED_FROM", "COMPOSED_INTO"):
+            bucket: list = []
+            try:
+                qr = self._graph._conn.execute(
+                    f"MATCH (a:Engram)-[:{rel}]->(b:Engram) "
+                    f"RETURN a.concept_id, a.version, b.concept_id, b.version"
+                )
+                _yi = 0
+                while qr.has_next():
+                    bucket.append(qr.get_next())
+                    _yi += 1
+                    if _yi % _EXPORT_YIELD_EVERY == 0:
+                        time.sleep(_EXPORT_YIELD_S)
+            except Exception as e:
+                logger.debug(
+                    "[EngramStore] export_snapshot: %s edge fetch failed: %s",
+                    rel, e,
+                )
+            edges[rel] = bucket
+        return concepts_raw, edges["COMPOSED_FROM"], edges["COMPOSED_INTO"]
+
     def export_snapshot(self, snapshot_path: str) -> int:
         """Atomic JSON export of the full spine state for cross-process
         readers. Mirrors the standing_store + activation_snapshot pattern:
@@ -972,17 +1030,18 @@ class EngramStore:
         so the api endpoint can distinguish "spine empty" from "snapshot
         missing".
         """
+        # ── the handle op, and ONLY the handle op, on the writer thread ──
+        concepts_raw, from_raw, into_raw = self._fetch_spine_export_rows()
+
+        # ── everything below runs on the CALLER thread ────────────────────
+        # (the export daemon thread). None of it touches a native handle, so
+        # none of it belongs on the single writer. This is the split the
+        # @on_writer contract prescribes and it is what unblocks every other
+        # op during an export.
         concepts: list[dict] = []
-        try:
-            qr = self._graph._conn.execute(
-                "MATCH (c:Engram) "
-                "RETURN c.concept_id, c.version, c.name, c.memory_type, "
-                "c.groundedness, c.anchor_tx, c.created_at, c.axis_used, "
-                "c.axis_verified, c.axis_felt, c.axis_fluent, c.domain_hint"
-            )
+        if True:
             _yi = 0
-            while qr.has_next():
-                row = qr.get_next()
+            for row in concepts_raw:
                 concepts.append({
                     "concept_id": row[0],
                     "version": int(row[1]),
@@ -1002,37 +1061,21 @@ class EngramStore:
                 _yi += 1
                 if _yi % _EXPORT_YIELD_EVERY == 0:
                     time.sleep(_EXPORT_YIELD_S)   # release GIL → heartbeat ticks
-        except Exception as e:
-            logger.warning(
-                "[EngramStore] export_snapshot: concept fetch failed: %s", e,
-            )
 
         concepts.sort(key=lambda r: (r["concept_id"], r["version"]))
 
         edges_from: list[list[list]] = []
         edges_into: list[list[list]] = []
-        for rel, bucket in (("COMPOSED_FROM", edges_from),
-                            ("COMPOSED_INTO", edges_into)):
-            try:
-                qr = self._graph._conn.execute(
-                    f"MATCH (a:Engram)-[:{rel}]->(b:Engram) "
-                    f"RETURN a.concept_id, a.version, b.concept_id, b.version"
-                )
-                _yi = 0
-                while qr.has_next():
-                    row = qr.get_next()
-                    bucket.append([
-                        [row[0], int(row[1])],
-                        [row[2], int(row[3])],
-                    ])
-                    _yi += 1
-                    if _yi % _EXPORT_YIELD_EVERY == 0:
-                        time.sleep(_EXPORT_YIELD_S)   # release GIL → heartbeat ticks
-            except Exception as e:
-                logger.debug(
-                    "[EngramStore] export_snapshot: %s edge fetch failed: %s",
-                    rel, e,
-                )
+        for raw, bucket in ((from_raw, edges_from), (into_raw, edges_into)):
+            _yi = 0
+            for row in raw:
+                bucket.append([
+                    [row[0], int(row[1])],
+                    [row[2], int(row[3])],
+                ])
+                _yi += 1
+                if _yi % _EXPORT_YIELD_EVERY == 0:
+                    time.sleep(_EXPORT_YIELD_S)   # release GIL → heartbeat ticks
 
         # RFP_titan_research_agent §1.4 step 2 — the autonomous research-curiosity
         # GAPS ride in this same snapshot (no extra Kuzu read; computed from the

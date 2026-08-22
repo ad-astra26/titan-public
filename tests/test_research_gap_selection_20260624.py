@@ -104,9 +104,17 @@ class _FakeGraph:
 
 
 class _InlineWriter:
-    """@on_writer routes through `_db_writer.submit_sync` — run it inline for tests."""
-    def submit_sync(self, fn):
+    """@on_writer routes through `_db_writer.submit_sync` — run it inline for tests.
+
+    Signature MUST track the real SynthesisWriter/InlineWriter: since INV-Syn-32
+    the decorator passes `op_class`, and a hand-rolled double that omits it fails
+    with a TypeError that looks like a product bug rather than a stale fake.
+    """
+    def submit_sync(self, fn, timeout=None, op_class=None):
         return fn()
+
+    def submit(self, fn, op_class=None):
+        fn()
 
 
 def _store_with(rows):
