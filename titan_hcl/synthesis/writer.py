@@ -27,13 +27,80 @@ writer" — at the thread level.
 
 from __future__ import annotations
 
+import collections
+import contextlib
 import logging
 import queue
 import threading
+import time
 from concurrent.futures import Future
 from typing import Any, Callable, Optional
 
+from titan_hcl._phase_c_constants import (
+    SYNTHESIS_WRITER_BULK_STARVATION_S,
+    SYNTHESIS_WRITER_BULK_WATERMARK,
+    SYNTHESIS_WRITER_QUEUE_MAX,
+    SYNTHESIS_WRITER_READ_DEADLINE_S,
+    SYNTHESIS_WRITER_WRITE_DEADLINE_S,
+)
+
 logger = logging.getLogger(__name__)
+
+# ── INV-Syn-32 · op classes ──────────────────────────────────────────
+# The class is not an optimisation — it is the PRECONDITION for every safe
+# decision the queue makes. Without it the queue cannot cancel (cancelling a
+# WRITE is silent data loss), cannot prioritise, and cannot shed. See
+# D-SPEC-172; the 2026-08-22 congestion collapse is the evidence.
+READ = "READ"      # mutates no handle → cancellable on deadline, sheddable
+WRITE = "WRITE"    # mutates a handle  → NEVER cancelled, skipped or shed
+BULK = "BULK"      # periodic, deferrable → admission-controlled, yields to interactive
+OP_CLASSES = (READ, WRITE, BULK)
+
+#: Per-class deadline. WRITE is longer than READ because a write that is
+#: merely slow must not be reported as failed while the queue drains normally.
+_DEADLINE = {
+    READ: SYNTHESIS_WRITER_READ_DEADLINE_S,
+    WRITE: SYNTHESIS_WRITER_WRITE_DEADLINE_S,
+    BULK: SYNTHESIS_WRITER_WRITE_DEADLINE_S,
+}
+
+
+#: Caller-side lane selection. READ/WRITE is a property of the METHOD (does it
+#: mutate a handle?), but BULK is a property of the CALLER: the same store
+#: method is interactive when chat calls it and deferrable when the periodic
+#: export thread does. A decorator cannot know that, so the caller declares it
+#: for the duration of a block. Thread-local because the export pass runs on its
+#: own daemon thread — see synthesis_worker._export_loop.
+_lane_ctx = threading.local()
+
+
+@contextlib.contextmanager
+def bulk_lane():
+    """Mark every WRITE submitted from THIS thread as BULK for the block.
+
+    READ is deliberately left alone: a read is still cancellable and cheap, and
+    demoting it would only cost us the cancellation we want."""
+    prev = getattr(_lane_ctx, "op_class", None)
+    _lane_ctx.op_class = BULK
+    try:
+        yield
+    finally:
+        _lane_ctx.op_class = prev
+
+
+def _effective_class(op_class: str) -> str:
+    if op_class == WRITE and getattr(_lane_ctx, "op_class", None) == BULK:
+        return BULK
+    return op_class
+
+
+class WriterQueueFull(RuntimeError):
+    """Admission refused: the queue is at its INV-Syn-32 bound.
+
+    Loud and countable by design. The pre-2026-08-22 queue was unbounded, so
+    overload was absorbed silently as memory (RSS tracked queue depth
+    702→1639→802 MB) instead of being reported. A refusal that is visible is
+    strictly better than a backlog that is not."""
 
 # Default timeout for submit_sync / flush. Generous: the writer only does fast
 # native ops (SQL execute, faiss.add) — never LLM/compute (that stays on the
@@ -103,17 +170,33 @@ class SynthesisWriter:
 
     def __init__(self, name: str = "", maxsize: int = 0) -> None:
         self._name = name
-        self._q: "queue.Queue[Any]" = queue.Queue(maxsize=maxsize)
+        # ── INV-Syn-32 · two lanes, one thread ───────────────────────────
+        # INV-Syn-28 is untouched: exactly ONE thread still owns the DuckDB /
+        # Kuzu / FAISS handles. The lanes decide only the ORDER in which that
+        # one thread takes work, so no handle is ever touched concurrently.
+        # A plain queue.Queue cannot express "prefer interactive", so the
+        # lanes are deques under one condition variable.
+        self._q_interactive: "collections.deque[Any]" = collections.deque()
+        self._q_bulk: "collections.deque[Any]" = collections.deque()
+        #: Bound. `maxsize=0` (the old unbounded default) now means "use the
+        #: SPEC bound", never "unbounded" — an unbounded queue is the defect.
+        self._maxsize = int(maxsize) if maxsize and maxsize > 0 else int(SYNTHESIS_WRITER_QUEUE_MAX)
+        self._stopping = False
+        self._last_bulk_run = time.monotonic()
         # ── depth/starvation observables ───────────────────────────────
         # Depth is derived (submitted - completed) rather than read from
         # Queue.qsize(), which is documented as approximate. `_lock` guards
         # only these ints; it is never held across an op.
         self._lock = threading.Lock()
+        self._cv = threading.Condition(self._lock)
         self._submitted = 0
         self._completed = 0
         self._peak_depth = 0
         self._timeouts = 0
         self._abandoned_ran = 0
+        self._abandoned_skipped = 0   # READs the caller gave up on, not executed
+        self._rejected = 0            # admission refusals (WriterQueueFull)
+        self._bulk_promoted = 0       # anti-starvation promotions
         self._thread = threading.Thread(
             target=self._run, name=f"synthesis-writer-{name}", daemon=True)
         self._thread_ident: Optional[int] = None
@@ -135,49 +218,96 @@ class SynthesisWriter:
         return self
 
     # ── observables ────────────────────────────────────────────────────
-    def _on_submit(self) -> int:
-        """Count a submission and return the resulting queue depth."""
-        with self._lock:
-            self._submitted += 1
-            depth = self._submitted - self._completed
-            if depth > self._peak_depth:
-                self._peak_depth = depth
-            return depth
-
-    def _on_complete(self) -> None:
-        with self._lock:
-            self._completed += 1
+    def _depth_locked(self) -> int:
+        return len(self._q_interactive) + len(self._q_bulk)
 
     def stats(self) -> dict:
-        """Current queue observables. Cheap, lock-guarded, side-effect free.
-
-        `depth` is what was missing on 2026-08-22: an unbounded queue with no
-        depth metric means a backlog is invisible until it shows up as RSS."""
+        """Current queue observables. Cheap, lock-guarded, side-effect free."""
         with self._lock:
             return {
-                "depth": self._submitted - self._completed,
+                "depth": self._depth_locked(),
+                "depth_interactive": len(self._q_interactive),
+                "depth_bulk": len(self._q_bulk),
                 "peak_depth": self._peak_depth,
                 "submitted": self._submitted,
                 "completed": self._completed,
                 "timeouts": self._timeouts,
                 "abandoned_ran": self._abandoned_ran,
+                "abandoned_skipped": self._abandoned_skipped,
+                "rejected": self._rejected,
+                "bulk_promoted": self._bulk_promoted,
+                "maxsize": self._maxsize,
             }
+
+    # ── admission (INV-Syn-32) ─────────────────────────────────────────
+    def _admit(self, item: tuple, op_class: str) -> int:
+        """Enqueue `item` or raise WriterQueueFull. Returns the new depth.
+
+        Admission is where overload becomes VISIBLE. The unbounded predecessor
+        absorbed it as memory instead, which is why a 1.8 GB backlog could form
+        with nothing in the system able to report it."""
+        with self._cv:
+            depth = self._depth_locked()
+            if depth >= self._maxsize:
+                self._rejected += 1
+                raise WriterQueueFull(
+                    f"synthesis writer {self._name!r} queue is FULL "
+                    f"({depth}/{self._maxsize}); refusing a {op_class} op. "
+                    f"rejected={self._rejected} peak={self._peak_depth}")
+            if op_class == BULK and depth >= SYNTHESIS_WRITER_BULK_WATERMARK:
+                # BULK is periodic and self-correcting: dropping one cycle is
+                # safe, letting it queue behind itself starves interactive work.
+                self._rejected += 1
+                raise WriterQueueFull(
+                    f"synthesis writer {self._name!r} above the BULK watermark "
+                    f"({depth}/{SYNTHESIS_WRITER_BULK_WATERMARK}); deferring "
+                    f"this periodic op to the next cycle. rejected={self._rejected}")
+            (self._q_bulk if op_class == BULK else self._q_interactive).append(item)
+            self._submitted += 1
+            depth = self._depth_locked()
+            if depth > self._peak_depth:
+                self._peak_depth = depth
+            self._cv.notify()
+            return depth
+
+    def _next_item(self) -> Optional[tuple]:
+        """Block until work exists, then pick a lane. None ⇒ stop."""
+        with self._cv:
+            while not self._q_interactive and not self._q_bulk and not self._stopping:
+                self._cv.wait()
+            if self._stopping and not self._q_interactive and not self._q_bulk:
+                return None
+            starved = (time.monotonic() - self._last_bulk_run) >= SYNTHESIS_WRITER_BULK_STARVATION_S
+            if self._q_bulk and (not self._q_interactive or starved):
+                if starved and self._q_interactive:
+                    # Strict priority alone would let a permanently busy
+                    # interactive lane silently disable export/recompute — the
+                    # same invisible-stall class as the fork GC that never ran.
+                    self._bulk_promoted += 1
+                self._last_bulk_run = time.monotonic()
+                return self._q_bulk.popleft()
+            return self._q_interactive.popleft()
 
     def _run(self) -> None:
         self._thread_ident = threading.get_ident()
         self._ready.set()
         while True:
-            item = self._q.get()
+            item = self._next_item()
+            if item is None:
+                return
             try:
-                if item is _STOP:
-                    return
-                fn, fut = item
+                fn, fut, op_class = item
                 if fut is not None and getattr(fut, "_titan_abandoned", False):
-                    # The caller already gave up on this op (submit_sync timed
-                    # out) — but the op was never dequeued, so it still runs,
-                    # now, out of the caller's control. Counted, not skipped:
-                    # skipping is a BEHAVIOUR change and belongs to the
-                    # structural fix, not to this observable.
+                    if op_class == READ:
+                        # The caller gave up and a READ mutates nothing, so
+                        # running it now would be pure waste AND would let a
+                        # timed-out+retried read cost two units of work — the
+                        # retry amplification that drove depth 5→55.
+                        with self._lock:
+                            self._abandoned_skipped += 1
+                        continue
+                    # WRITE / BULK: the caller gave up, the WORK MUST NOT.
+                    # Dropping an enqueued write is silent data loss.
                     with self._lock:
                         self._abandoned_ran += 1
                 try:
@@ -195,18 +325,30 @@ class SynthesisWriter:
                             "[synthesis_writer:%s] queued op failed: %s",
                             self._name, exc, exc_info=True)
             finally:
-                if item is not _STOP:
-                    self._on_complete()
-                self._q.task_done()
+                with self._lock:
+                    self._completed += 1
 
     def close(self, timeout: float = 10.0) -> None:
         """Stop accepting ops, drain everything already queued, join the
-        thread. Submit any final CHECKPOINT/close ops BEFORE calling this."""
+        thread. Submit any final CHECKPOINT/close ops BEFORE calling this.
+
+        Drains rather than dropping: an enqueued WRITE that is discarded at
+        shutdown is the same silent data loss the op classes exist to prevent."""
         if not self._started or self._closed.is_set():
             return
         self._closed.set()
-        self._q.put(_STOP)
+        with self._cv:
+            self._stopping = True
+            self._cv.notify_all()
         self._thread.join(timeout=timeout)
+        if self._thread.is_alive():
+            st = self.stats()
+            logger.warning(
+                "[synthesis_writer:%s] close(%.1fs) TIMED OUT with %d op(s) "
+                "still queued (interactive=%d bulk=%d) — they will NOT run. "
+                "Report this rather than raising the timeout.",
+                self._name, timeout, st["depth"],
+                st["depth_interactive"], st["depth_bulk"])
 
     # ── submission API ─────────────────────────────────────────────────
     def on_writer_thread(self) -> bool:
@@ -219,65 +361,82 @@ class SynthesisWriter:
                 f"(current={threading.current_thread().name!r}). "
                 f"Route it through SynthesisWriter.submit()/submit_sync().")
 
-    def submit(self, fn: Callable[[], Any]) -> None:
+    def submit(self, fn: Callable[[], Any], op_class: str = WRITE) -> None:
         """Fire-and-forget: enqueue fn() to run on the writer thread. Returns
-        immediately. Op failures are logged at WARN (never swallowed)."""
+        immediately. Op failures are logged at WARN (never swallowed).
+
+        Raises :class:`WriterQueueFull` if admission is refused — callers that
+        can defer (BULK) should treat that as "next cycle", not as an error."""
         if self._closed.is_set():
             raise RuntimeError("SynthesisWriter is closed — submit rejected")
-        # Count BEFORE enqueueing: the writer thread may complete the op
-        # before this returns, and completed > submitted would read as a
-        # negative depth.
-        self._on_submit()
-        self._q.put((fn, None))
+        op_class = _effective_class(op_class)
+        self._admit((fn, None, op_class), op_class)
 
     def submit_sync(self, fn: Callable[[], Any],
-                    timeout: float = DEFAULT_SYNC_TIMEOUT_S) -> Any:
+                    timeout: Optional[float] = None,
+                    op_class: str = WRITE) -> Any:
         """Enqueue fn() and BLOCK until the writer runs it; returns its result
-        or re-raises its exception. For the bounded set of callers that need
-        the value now (create_fork→id, graduate→tx, consistency-sensitive
-        reads). If already on the writer thread, run inline to avoid deadlock."""
+        or re-raises its exception. If already on the writer thread, run inline
+        to avoid deadlock.
+
+        The deadline comes from `op_class` unless `timeout` overrides it. What
+        happens ON expiry is the load-bearing part (INV-Syn-32):
+          * READ  — the op is ABANDONED; the writer skips it when dequeued, so
+                    the caller's retry does the work exactly once.
+          * WRITE — failure is REPORTED, but the op still runs. Cancelling a
+                    queued write is silent data loss.
+        """
+        if op_class not in OP_CLASSES:
+            raise ValueError(f"unknown op_class {op_class!r}; expected one of {OP_CLASSES}")
+        op_class = _effective_class(op_class)
         if self.on_writer_thread():
             return fn()
         if self._closed.is_set():
             raise RuntimeError("SynthesisWriter is closed — submit_sync rejected")
+        deadline = _DEADLINE[op_class] if timeout is None else float(timeout)
         fut: "Future[Any]" = Future()
-        depth = self._on_submit()
-        self._q.put((fn, fut))
+        depth = self._admit((fn, fut, op_class), op_class)
         try:
-            return fut.result(timeout=timeout)
+            return fut.result(timeout=deadline)
         except TimeoutError:
             if fut.done():
-                # The OP ITSELF raised TimeoutError and Future.result
-                # re-raised it — that is the op's failure, not queue
-                # starvation. Misreporting it would invent a backlog that
-                # does not exist.
+                # The OP ITSELF raised TimeoutError and Future.result re-raised
+                # it — that is the op's failure, not queue starvation.
+                # Misreporting it would invent a backlog that does not exist.
                 raise
-            # Mark the op so the writer thread can count it when it eventually
-            # runs — it is NOT dequeued by this timeout.
             fut._titan_abandoned = True          # type: ignore[attr-defined]
             with self._lock:
                 self._timeouts += 1
             st = self.stats()
             logger.warning(
-                "[synthesis_writer:%s] submit_sync TIMED OUT after %.1fs — "
-                "depth_at_submit=%d depth_now=%d peak=%d timeouts=%d "
-                "abandoned_ran=%d. The op was NOT cancelled: it stays queued "
-                "and will still run. A blocked submit_sync is a real bug, not "
-                "slowness (BUG-SYNTHESIS-WRITER-QUEUE-STARVATION-20260822).",
-                self._name, timeout, depth, st["depth"], st["peak_depth"],
-                st["timeouts"], st["abandoned_ran"])
+                "[synthesis_writer:%s] submit_sync(%s) MISSED ITS DEADLINE after "
+                "%.1fs — depth_at_submit=%d depth_now=%d (interactive=%d bulk=%d) "
+                "peak=%d timeouts=%d abandoned_ran=%d abandoned_skipped=%d "
+                "rejected=%d. %s",
+                self._name, op_class, deadline, depth, st["depth"],
+                st["depth_interactive"], st["depth_bulk"], st["peak_depth"],
+                st["timeouts"], st["abandoned_ran"], st["abandoned_skipped"],
+                st["rejected"],
+                "The op is ABANDONED and will be skipped (READ mutates nothing)."
+                if op_class == READ else
+                "The op is NOT cancelled and WILL still run — dropping a queued "
+                "write is silent data loss (INV-Syn-32).")
             raise WriterQueueTimeout(
-                f"synthesis writer {self._name!r} did not run the op within "
-                f"{timeout:.1f}s (depth_at_submit={depth} "
+                f"synthesis writer {self._name!r} did not run a {op_class} op "
+                f"within {deadline:.1f}s (depth_at_submit={depth} "
                 f"depth_now={st['depth']} peak={st['peak_depth']} "
-                f"timeouts={st['timeouts']} abandoned_ran="
-                f"{st['abandoned_ran']}); op remains queued") from None
+                f"timeouts={st['timeouts']}); "
+                + ("op abandoned" if op_class == READ else "op remains queued")
+            ) from None
 
-    def flush(self, timeout: float = DEFAULT_SYNC_TIMEOUT_S) -> None:
+    def flush(self, timeout: Optional[float] = None) -> None:
         """Barrier: block until every op enqueued before this call has run.
         Used between the judge and miner dream passes so the judge's scored_by
-        writes are durably visible before the miner reads (INV-Syn-21)."""
-        self.submit_sync(lambda: None, timeout=timeout)
+        writes are durably visible before the miner reads (INV-Syn-21).
+
+        WRITE-class deliberately: a barrier that could be abandoned is not a
+        barrier, and INV-Syn-21's ordering guarantee depends on it."""
+        self.submit_sync(lambda: None, timeout=timeout, op_class=WRITE)
 
 
 class InlineWriter:
@@ -306,14 +465,15 @@ class InlineWriter:
         # tests without a real writer thread.
         return None
 
-    def submit(self, fn: Callable[[], Any]) -> None:
+    def submit(self, fn: Callable[[], Any], op_class: str = WRITE) -> None:
         fn()
 
     def submit_sync(self, fn: Callable[[], Any],
-                    timeout: float = DEFAULT_SYNC_TIMEOUT_S) -> Any:
+                    timeout: Optional[float] = None,
+                    op_class: str = WRITE) -> Any:
         return fn()
 
-    def flush(self, timeout: float = DEFAULT_SYNC_TIMEOUT_S) -> None:
+    def flush(self, timeout: Optional[float] = None) -> None:
         return None
 
     def close(self, timeout: float = 10.0) -> None:
@@ -323,8 +483,10 @@ class InlineWriter:
         """Interface parity with SynthesisWriter. An inline writer runs every
         op on the calling thread, so it can never build a backlog — the depths
         are structurally zero, not merely untracked."""
-        return {"depth": 0, "peak_depth": 0, "submitted": 0,
-                "completed": 0, "timeouts": 0, "abandoned_ran": 0}
+        return {"depth": 0, "depth_interactive": 0, "depth_bulk": 0,
+                "peak_depth": 0, "submitted": 0, "completed": 0,
+                "timeouts": 0, "abandoned_ran": 0, "abandoned_skipped": 0,
+                "rejected": 0, "bulk_promoted": 0, "maxsize": 0}
 
 
 def resolve_writer(writer: Any) -> Any:
@@ -334,31 +496,55 @@ def resolve_writer(writer: Any) -> Any:
     return writer if writer is not None else InlineWriter()
 
 
-def on_writer(method: Callable) -> Callable:
+def on_writer(method_or_class: Any = None, **_kw: Any) -> Callable:
     """Decorator: run a store method on its ``self._writer`` thread.
 
-    Apply to any method whose body is a PURE native-handle op (DuckDB/Kuzu/
-    FAISS) with no heavy compute — it then executes serially on the single
-    writer thread, so it can never race another handle user. The store must
-    expose ``self._writer`` (a SynthesisWriter or InlineWriter).
+    Two forms, and the difference is load-bearing (INV-Syn-32)::
+
+        @on_writer            # ⇒ WRITE — the SAFE default
+        @on_writer(READ)      # ⇒ cancellable on deadline, sheddable
+        @on_writer(BULK)      # ⇒ admission-controlled, yields to interactive
+
+    **An undeclared method is WRITE, never READ.** A misclassification must
+    fail toward durability: calling a real write a READ would let the queue
+    silently discard it, which is strictly worse than the backlog the classes
+    exist to prevent. So the migration of existing call sites is safe by
+    construction — declaring nothing changes nothing.
+
+    Apply to methods whose body is a PURE native-handle op (DuckDB/Kuzu/FAISS)
+    with no heavy compute — it then executes serially on the single writer
+    thread, so it can never race another handle user. The store must expose
+    ``self._writer`` (a SynthesisWriter or InlineWriter).
 
     Re-entrancy is safe: ``submit_sync`` runs inline when already on the writer
     thread, so a decorated method calling another decorated method does not
     deadlock. Do NOT use this on methods that embed/compute heavily (split the
-    compute off and submit only the handle op — e.g. ActivationStore
-    .recompute_and_persist, SynthesisVectorStore.add_text)."""
+    compute off and submit only the handle op) — the fork GC's N+1 was exactly
+    that mistake and it stalled the nightly sweep permanently.
+    """
     import functools
 
-    @functools.wraps(method)
-    def wrapper(self: Any, *args: Any, **kwargs: Any) -> Any:
-        # Prefer `self._db_writer` when the store already uses `self._writer`
-        # for something else (HypothesisForkStore / EngramStore hold the
-        # bus-only OuterMemoryWriter on `self._writer`); else `self._writer`
-        # IS the SynthesisWriter (ActivationStore, buffer/skill/vector stores).
-        w = getattr(self, "_db_writer", None) or self._writer
-        return w.submit_sync(lambda: method(self, *args, **kwargs))
+    def _wrap(method: Callable, op_class: str) -> Callable:
+        @functools.wraps(method)
+        def wrapper(self: Any, *args: Any, **kwargs: Any) -> Any:
+            # Prefer `self._db_writer` when the store already uses `self._writer`
+            # for something else (HypothesisForkStore / EngramStore hold the
+            # bus-only OuterMemoryWriter on `self._writer`); else `self._writer`
+            # IS the SynthesisWriter (ActivationStore, buffer/skill/vector stores).
+            w = getattr(self, "_db_writer", None) or self._writer
+            return w.submit_sync(lambda: method(self, *args, **kwargs),
+                                 op_class=op_class)
+        wrapper._titan_op_class = op_class      # type: ignore[attr-defined]
+        return wrapper
 
-    return wrapper
+    if callable(method_or_class):               # bare @on_writer
+        return _wrap(method_or_class, WRITE)
+
+    op_class = method_or_class or WRITE         # @on_writer(READ) / @on_writer()
+    if op_class not in OP_CLASSES:
+        raise ValueError(
+            f"@on_writer got {op_class!r}; expected one of {OP_CLASSES}")
+    return lambda m: _wrap(m, op_class)
 
 
 class _GuardedConn:

@@ -117,6 +117,8 @@ from titan_hcl.synthesis.recall import EngineRecall
 from titan_hcl.synthesis.writer import (
     SynthesisWriter,
     BOOT_SYNC_TIMEOUT_S,
+    WriterQueueFull,
+    bulk_lane,
     guard_conn,
     resolve_writer,
 )
@@ -1742,7 +1744,21 @@ def _export_loop(store: "ActivationStore",
         def _timed(label, fn):
             _s = time.monotonic()
             try:
-                return fn()
+                # INV-Syn-32 — every export step is BULK. Not a property of the
+                # store methods it calls (the same method is interactive when
+                # chat calls it), but of THIS caller: the export pass is
+                # periodic and self-correcting, so shedding one cycle is safe
+                # and is exactly what keeps it from starving boot wiring and
+                # the nightly fork GC (D-SPEC-172).
+                with bulk_lane():
+                    return fn()
+            except WriterQueueFull as _e:
+                # Deferred, not failed — and said out loud. A silently skipped
+                # maintenance pass is the invisible-stall class this whole arc
+                # exists to close; DEBUG would hide it exactly as before.
+                logger.info(
+                    "[synthesis_worker] export step %s DEFERRED to the next "
+                    "cycle — writer above the BULK watermark: %s", label, _e)
             except Exception as _e:   # per-step soft-fail (matches the old inline guards)
                 logger.debug("[synthesis_worker] export step %s failed: %s", label, _e)
             finally:

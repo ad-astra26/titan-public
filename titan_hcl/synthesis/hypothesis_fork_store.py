@@ -78,7 +78,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Optional, Protocol
 
-from titan_hcl.synthesis.writer import on_writer, resolve_writer
+from titan_hcl.synthesis.writer import READ, on_writer, resolve_writer
 
 logger = logging.getLogger(__name__)
 
@@ -742,7 +742,7 @@ class HypothesisForkStore:
         ).fetchall()
         return [r[0] for r in rows]
 
-    @on_writer
+    @on_writer(READ)
     def pending_gc_targets(self) -> list[str]:
         """Forks whose lifecycle has ended (graduated or abandoned) but the
         Kuzu HypothesisFork node + cascade subnodes still exist. The nightly

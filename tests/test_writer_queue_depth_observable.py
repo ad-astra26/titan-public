@@ -129,8 +129,12 @@ def test_on_writer_decorator_surfaces_the_queue_state(writer, monkeypatch):
     release.set()
 
 
-def test_inline_writer_has_stats_parity():
-    st = InlineWriter().stats()
-    assert set(st) == {"depth", "peak_depth", "submitted", "completed",
-                       "timeouts", "abandoned_ran"}
-    assert all(v == 0 for v in st.values())
+def test_inline_writer_has_stats_parity(writer):
+    """Parity is measured against the REAL writer, not a hardcoded key list —
+    otherwise adding an observable to SynthesisWriter silently breaks the
+    contract InlineWriter is supposed to honour."""
+    inline, real = InlineWriter().stats(), writer.stats()
+    assert set(inline) == set(real), (
+        f"InlineWriter.stats() drifted from SynthesisWriter.stats(): "
+        f"missing={set(real) - set(inline)} extra={set(inline) - set(real)}")
+    assert all(v == 0 for v in inline.values())
