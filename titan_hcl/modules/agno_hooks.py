@@ -20,6 +20,8 @@ import time as _time_for_cache  # legacy alias retained for the pre-hook cache T
 from titan_hcl import bus
 from titan_hcl.params import get_params
 
+from titan_hcl.utils.silent_swallow import swallow_warn
+
 logger = logging.getLogger(__name__)
 
 
@@ -526,7 +528,17 @@ def _emit_nonverifiable_decision(plugin, features, action, prompt_text, user_id)
             }))
         return reasoning_id
     except Exception as e:  # noqa: BLE001 — never break chat
-        logger.debug("[PreHook] B.1 decision emit skipped: %s", e)
+        # Was `logger.debug`, i.e. INVISIBLE at production log level. That is
+        # exactly why BUG-MAKER-FACT-EXTRACTOR-GATE-DEAD went unexplained for two
+        # months: this function is the sole producer of the reasoning_id that
+        # carries TURN_REASONING_RECORD, and TURN_REASONING_RECORD is what the
+        # Maker-fact gate rides on. A failure here silently disables that whole
+        # chain while every upstream check still logs success. Throttled so a
+        # persistent fault cannot flood the chat path.
+        swallow_warn("[PreHook] B.1 non-verifiable decision emit FAILED — no "
+                     "reasoning_id, so TURN_REASONING_RECORD and the Maker-fact "
+                     "gate stay dead for this turn", e,
+                     key="agno_hooks.b1_decision_emit", throttle=50)
         return None
 
 
