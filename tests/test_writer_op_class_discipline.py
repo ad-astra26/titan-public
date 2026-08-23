@@ -15,6 +15,7 @@ import time
 
 import pytest
 
+from titan_hcl._phase_c_constants import SYNTHESIS_WRITER_BATCH_SLICE
 from titan_hcl.synthesis.writer import (
     BULK, READ, WRITE, InlineWriter, SynthesisWriter, WriterQueueFull,
     WriterQueueTimeout, on_writer,
@@ -261,3 +262,105 @@ def test_direct_submits_name_their_caller_not_question_mark(writer):
     assert "Producer.enqueue" in top, f"method not named: {top}"
     assert not top.startswith("?("), (
         f"direct submits still collapse into the anonymous bucket: {top}")
+
+
+# ── submit_batch: bulk work is ONE unit, sliced by the WRITER ─────────
+# RFP_writer_batch_unit (LOCKED 2026-08-23).
+
+def test_batch_is_sliced_by_the_writer_and_resolves_once(writer):
+    from titan_hcl._phase_c_constants import SYNTHESIS_WRITER_BATCH_SLICE
+    n = int(SYNTHESIS_WRITER_BATCH_SLICE) * 3 + 7
+    seen = []
+    res = writer.submit_batch(
+        list(range(n)), apply=lambda rows: (seen.append(len(rows)), len(rows))[1],
+        op_class=WRITE).result(timeout=20)
+    assert len(seen) == 4, f"writer did not slice: {seen}"
+    assert res.ok_slices == 4 and res.ok_rows == n and res.failed_slices == 0
+    # slices != rows — confusing them re-creates the 18413/19413 mis-report
+    assert res.ok_slices != res.ok_rows
+
+
+def test_interactive_op_IS_scheduled_during_a_batch(writer):
+    """THE outcome test. A batch must yield to interactive work between
+    slices, or we have rebuilt the 366-second block."""
+    import time as _t
+    writer.submit_batch(list(range(4000)),
+                        apply=lambda rows: (_t.sleep(0.03), len(rows))[1],
+                        op_class=WRITE)
+    got = writer.submit_sync(lambda: "scheduled", timeout=5.0, op_class=READ)
+    assert got == "scheduled", (
+        "the writer was NOT available during a batch — a batch must yield to "
+        "interactive between slices")
+
+
+def test_a_failing_slice_does_not_abort_the_unit(writer):
+    calls = {"n": 0}
+
+    def flaky(rows):
+        calls["n"] += 1
+        if calls["n"] == 2:
+            raise RuntimeError("boom")
+        return len(rows)
+
+    res = writer.submit_batch(list(range(1000)), apply=flaky,
+                              op_class=WRITE).result(timeout=20)
+    assert calls["n"] == 4, "the unit aborted on a failing slice"
+    assert res.failed_slices == 1 and res.ok_slices == 3
+    assert res.errors and "boom" in res.errors[0]
+
+
+def test_second_batch_is_refused_not_queued(writer):
+    import time as _t
+    writer.submit_batch(list(range(4000)),
+                        apply=lambda rows: (_t.sleep(0.02), len(rows))[1],
+                        op_class=WRITE)
+    with pytest.raises(WriterQueueFull):
+        writer.submit_batch([1, 2, 3], apply=len, op_class=WRITE)
+
+
+def test_close_DRAINS_an_in_flight_batch():
+    """Shutdown is not a licence to lose writes — the whole point of the unit."""
+    w = SynthesisWriter(name="drain-batch").start()
+    done = []
+    fut = w.submit_batch(list(range(2000)),
+                         apply=lambda rows: (done.extend(rows), len(rows))[1],
+                         op_class=WRITE)
+    w.close(timeout=15.0)
+    assert len(done) == 2000, f"close() dropped {2000 - len(done)} rows"
+    assert fut.result(timeout=5).ok_rows == 2000
+
+
+def test_starved_bulk_is_promoted_ABOVE_a_running_batch(writer, monkeypatch):
+    """A batch outranks ordinary bulk, but NOT starved bulk. Without this a
+    long batch silently disables periodic maintenance — the exact failure the
+    promotion window exists to prevent.
+
+    The first version of this test used a batch that finished in ~0.2s, so
+    bulk ran *after* it either way and the test could not tell the two
+    orderings apart — it passed under sabotage. The batch must outlive the
+    observation, and the assertion must be about ORDER, not eventual arrival.
+    """
+    import time as _t
+    monkeypatch.setattr(
+        "titan_hcl.synthesis.writer.SYNTHESIS_WRITER_BULK_STARVATION_S", 0.0)
+    order = []
+    n_slices = 60                      # ~3s of batch at 0.05s/slice
+    writer.submit_batch(
+        list(range(int(SYNTHESIS_WRITER_BATCH_SLICE) * n_slices)),
+        apply=lambda rows: (_t.sleep(0.05), order.append("batch"), len(rows))[2],
+        op_class=WRITE)
+    _t.sleep(0.15)                     # let the batch get going
+    writer.submit(lambda: order.append("bulk"), BULK)
+
+    for _ in range(100):               # ≤2s — far less than the batch's ~3s
+        if "bulk" in order:
+            break
+        _t.sleep(0.02)
+
+    assert "bulk" in order, (
+        "starved bulk never ran while the batch was still going — a long "
+        "batch is starving periodic maintenance")
+    # and it must have been promoted MID-batch, not after it drained
+    assert order.count("batch") < n_slices, (
+        f"bulk only ran after the whole batch finished ({order.count('batch')} "
+        f"of {n_slices} slices done) — that is not promotion, that is waiting")

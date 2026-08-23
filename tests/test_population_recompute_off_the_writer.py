@@ -13,9 +13,8 @@ import threading
 
 import pytest
 
-from titan_hcl.synthesis.engram_store import (
-    _GROUNDEDNESS_WRITE_CHUNK, EngramStore,
-)
+from titan_hcl._phase_c_constants import SYNTHESIS_WRITER_BATCH_SLICE
+from titan_hcl.synthesis.engram_store import EngramStore
 from titan_hcl.synthesis.writer import READ, SynthesisWriter, WRITE
 
 
@@ -98,17 +97,63 @@ def test_writes_go_through_the_bulk_path_not_the_per_row_one(writer, scalars):
     assert g.rows_written == 40
 
 
-def test_writes_are_chunked_so_the_thread_stays_interruptible(writer, scalars):
-    """(fix 4) Chunking does not reduce total work — it stops one op from
-    monopolising the single writer for minutes."""
-    n_rows = _GROUNDEDNESS_WRITE_CHUNK * 3 + 7
+def test_the_caller_submits_ONE_unit_and_the_WRITER_slices_it(writer, scalars):
+    """The invariant: the writer slices, never the caller.
+
+    Caller-side chunking forced 39 round-trips, inflated the recompute
+    366s->457s and consolidation 83-192s->790s, and silently dropped 1,000 rows
+    when two chunks reported a missed deadline (T1 2026-08-23)."""
+    n_rows = int(SYNTHESIS_WRITER_BATCH_SLICE) * 3 + 7
     store = _store(writer, n_rows)
-    store.recompute_population_groundedness()
+
+    submits = {"batch": 0, "sync": 0}
+    real_batch, real_sync = writer.submit_batch, writer.submit_sync
+
+    def count_batch(*a, **kw):
+        submits["batch"] += 1
+        return real_batch(*a, **kw)
+
+    def count_sync(*a, **kw):
+        submits["sync"] += 1
+        return real_sync(*a, **kw)
+
+    writer.submit_batch, writer.submit_sync = count_batch, count_sync
+    try:
+        store.recompute_population_groundedness()
+    finally:
+        writer.submit_batch, writer.submit_sync = real_batch, real_sync
+
+    assert submits["batch"] == 1, (
+        f"expected exactly ONE batch submission, got {submits['batch']} — the "
+        f"caller is chunking again")
     g = store._graph
+    # ...but the WRITER still sliced it: one bulk apply per slice.
     assert g.bulk_calls == 4, (
-        f"expected 4 chunked writer ops for {n_rows} rows, got {g.bulk_calls} — "
-        f"one giant op is exactly the defect")
+        f"expected 4 writer-driven slices for {n_rows} rows at "
+        f"{SYNTHESIS_WRITER_BATCH_SLICE}/slice, got {g.bulk_calls}")
     assert g.rows_written == n_rows
+    assert g.single_update_calls == 0
+
+
+def test_a_failing_slice_does_not_abort_the_unit(writer, scalars):
+    """on_error='continue': rows are independent, so one bad slice must not
+    cost the other 19,000. The old path dropped 1,000 rows for 2 bad chunks."""
+    n_rows = int(SYNTHESIS_WRITER_BATCH_SLICE) * 3
+    store = _store(writer, n_rows)
+    g = store._graph
+    real = g.spine_update_groundedness_bulk
+    calls = {"n": 0}
+
+    def flaky(updates):
+        calls["n"] += 1
+        if calls["n"] == 2:
+            raise RuntimeError("kuzu hiccup")
+        return real(updates)
+
+    g.spine_update_groundedness_bulk = flaky
+    store.recompute_population_groundedness()
+    assert calls["n"] == 3, "the unit aborted instead of continuing"
+    assert g.rows_written == n_rows - int(SYNTHESIS_WRITER_BATCH_SLICE)
 
 
 def test_writer_stays_available_while_the_recompute_computes(writer, monkeypatch):

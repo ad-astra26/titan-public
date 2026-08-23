@@ -4,8 +4,8 @@ _phase_c_constants.py — AUTO-GENERATED from titan-docs/specs/SPEC_titan_archit
 DO NOT EDIT BY HAND. Edit the TOML, then run:
     python scripts/generate_phase_c_constants.py
 
-SPEC version: 1.12.1
-Source SHA-256: 457cc8f25b340a42b52b2d3860b0f8e58b5916163cf0b511794126e758e638d6
+SPEC version: 1.12.2
+Source SHA-256: 61bab58bd4cc4e09a2af6d6bd006d47eaadd6cd9be9e32f677990a5918f1a4aa
 
 Per SPEC §19 + §2.6: hand-editing this file is a SPEC violation flagged by
 `arch_map phase-c verify`.
@@ -14,8 +14,8 @@ from __future__ import annotations
 from typing import Final
 
 # ── SPEC version metadata ──────────────────────────────────────────────
-SPEC_VERSION: Final[str] = "1.12.1"
-SPEC_SOURCE_SHA256: Final[str] = "457cc8f25b340a42b52b2d3860b0f8e58b5916163cf0b511794126e758e638d6"
+SPEC_VERSION: Final[str] = "1.12.2"
+SPEC_SOURCE_SHA256: Final[str] = "61bab58bd4cc4e09a2af6d6bd006d47eaadd6cd9be9e32f677990a5918f1a4aa"
 
 
 # ── KERNEL ────────────────────────────────────────────────────────────────
@@ -178,6 +178,10 @@ SYNTHESIS_WRITER_BULK_WATERMARK: Final[int] = 32
 SYNTHESIS_WRITER_READ_DEADLINE_S: Final[float] = 30.0
 # Deadline after which a WRITE-class submit_sync REPORTS failure to its caller. The op is NEVER cancelled, skipped or shed - it still runs. Dropping an enqueued write is silent data loss, which is strictly worse than the memory bug this discipline exists to fix. MEASURED CORRECTION 2026-08-22 (v1.12.1): first shipped at 90.0 on the reasoning that a merely-slow write should not be reported as failed. Live on T1 that was a REGRESSION - a starved boot-wiring op then blocked 3x longer before retrying, and synthesis took >19 min to wire the HypothesisForkStore against a 9m30s baseline under the same load. Retry cadence matters more than report precision for latency-sensitive interactive work. Callers with a genuinely long op pass an explicit timeout (BOOT_SYNC_TIMEOUT_S = 90.0 already exists for the boot connect).
 SYNTHESIS_WRITER_WRITE_DEADLINE_S: Final[float] = 30.0
+# Rows per slice when the SynthesisWriter drains a submit_batch unit. The WRITER slices, never the caller (INV-Syn-32 batch clause): caller-side chunking forced 39 round-trips, inflated the recompute 366s->457s and consolidation 83-192s->790s, and silently dropped 1,000 rows when 2 chunks reported a missed deadline (T1 2026-08-23). 256 matches the codebase's established yield cadence _EXPORT_YIELD_EVERY (4 call sites) rather than a fresh invented number.
+SYNTHESIS_WRITER_BATCH_SLICE: Final[int] = 256
+# Deadline a caller waits on a submit_batch future. Deliberately far longer than the per-op WRITE deadline: a batch legitimately runs minutes, so a timeout here means the writer is genuinely WEDGED, not 'still working'. Awaiting this future is the happens-before edge that INV-Syn-21 requires (judge writes durably visible before the miner reads) - the same guarantee db_writer.flush() gives today.
+SYNTHESIS_WRITER_BATCH_DEADLINE_S: Final[float] = 600.0
 # Anti-starvation promotion window. BULK ops drain only when no interactive (READ/WRITE) op is pending; if that condition has not been met for this long, the next BULK op is promoted so strict priority cannot starve periodic maintenance indefinitely. Without it, a permanently busy interactive lane would silently disable export and batch recompute - the same class of invisible-stall defect as the fork GC that never once ran.
 SYNTHESIS_WRITER_BULK_STARVATION_S: Final[float] = 60.0
 

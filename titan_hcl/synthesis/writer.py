@@ -38,6 +38,8 @@ from concurrent.futures import Future
 from typing import Any, Callable, Optional
 
 from titan_hcl._phase_c_constants import (
+    SYNTHESIS_WRITER_BATCH_DEADLINE_S,
+    SYNTHESIS_WRITER_BATCH_SLICE,
     SYNTHESIS_WRITER_BULK_STARVATION_S,
     SYNTHESIS_WRITER_BULK_WATERMARK,
     SYNTHESIS_WRITER_QUEUE_MAX,
@@ -116,6 +118,58 @@ def _caller_label(depth: int = 2) -> str:
         return "?"
 
 
+class BatchResult:
+    """Outcome of ONE `submit_batch` unit.
+
+    ⚠️ `ok_slices` and `ok_rows` differ by up to `SYNTHESIS_WRITER_BATCH_SLICE`
+    (76 vs 19,413 on the groundedness recompute). Callers that log "N/M rows"
+    MUST use `ok_rows`; confusing them re-creates the `18413/19413` mis-report
+    this mechanism exists to kill (RFP_writer_batch_unit R2)."""
+
+    __slots__ = ("ok_slices", "failed_slices", "ok_rows", "errors")
+
+    def __init__(self, ok_slices: int, failed_slices: int, ok_rows: int,
+                 errors: list) -> None:
+        self.ok_slices = ok_slices
+        self.failed_slices = failed_slices
+        self.ok_rows = ok_rows
+        self.errors = errors
+
+    def __repr__(self) -> str:
+        return (f"BatchResult(ok_slices={self.ok_slices}, "
+                f"failed_slices={self.failed_slices}, ok_rows={self.ok_rows}, "
+                f"errors={len(self.errors)})")
+
+
+class _ActiveBatch:
+    """The single in-flight batch. `items` are RAW ROWS; `apply(slice) -> int`
+    is how the caller applies one slice and reports rows written.
+
+    The WRITER slices, never the caller — that IS the invariant. An earlier
+    draft had the caller pre-build per-slice callables, which would have let
+    the writer take all of them in ONE slice: a single 366-second op again,
+    the exact defect being removed (RFP_writer_batch_unit R1)."""
+
+    __slots__ = ("items", "apply", "pos", "op_class", "label", "fut",
+                 "ok_slices", "failed_slices", "ok_rows", "errors", "on_error")
+
+    def __init__(self, items, apply, op_class, label, fut, on_error):
+        self.items = items
+        self.apply = apply
+        self.pos = 0
+        self.op_class = op_class
+        self.label = label
+        self.fut = fut
+        self.on_error = on_error
+        self.ok_slices = 0
+        self.failed_slices = 0
+        self.ok_rows = 0
+        self.errors: list = []
+
+    def remaining(self) -> int:
+        return max(0, len(self.items) - self.pos)
+
+
 class WriterQueueFull(RuntimeError):
     """Admission refused: the queue is at its INV-Syn-32 bound.
 
@@ -144,6 +198,10 @@ BOOT_SYNC_TIMEOUT_S = 90.0
 
 # Sentinel enqueued by close() to stop the drain loop after all prior ops run.
 _STOP = object()
+
+#: Marker from `_next_item()` meaning "run the next slice of the active
+#: batch" — the batch lives in its own slot, not in either lane.
+_BATCH_SLICE = object()
 
 
 class WriterQueueTimeout(TimeoutError):
@@ -205,6 +263,10 @@ class SynthesisWriter:
         self._maxsize = int(maxsize) if maxsize and maxsize > 0 else int(SYNTHESIS_WRITER_QUEUE_MAX)
         self._stopping = False
         self._last_bulk_run = time.monotonic()
+        #: The ONE in-flight batch (RFP_writer_batch_unit Q3). A second
+        #: submit_batch is REFUSED rather than queued — more would make
+        #: completion order opaque on a single serialized writer.
+        self._batch: Optional["_ActiveBatch"] = None
         # ── depth/starvation observables ───────────────────────────────
         # Depth is derived (submitted - completed) rather than read from
         # Queue.qsize(), which is documented as approximate. `_lock` guards
@@ -334,20 +396,36 @@ class SynthesisWriter:
     def _next_item(self) -> Optional[tuple]:
         """Block until work exists, then pick a lane. None ⇒ stop."""
         with self._cv:
-            while not self._q_interactive and not self._q_bulk and not self._stopping:
+            # The batch MUST be part of the wake predicate: with only a batch
+            # active and both lanes empty, omitting it parks the writer thread
+            # forever and the caller's future never resolves.
+            while (not self._q_interactive and not self._q_bulk
+                   and self._batch is None and not self._stopping):
                 self._cv.wait()
-            if self._stopping and not self._q_interactive and not self._q_bulk:
+            if (self._stopping and not self._q_interactive
+                    and not self._q_bulk and self._batch is None):
                 return None
             starved = (time.monotonic() - self._last_bulk_run) >= SYNTHESIS_WRITER_BULK_STARVATION_S
-            if self._q_bulk and (not self._q_interactive or starved):
-                if starved and self._q_interactive:
-                    # Strict priority alone would let a permanently busy
-                    # interactive lane silently disable export/recompute — the
-                    # same invisible-stall class as the fork GC that never ran.
+            # ── RANK ORDER (RFP_writer_batch_unit Q1) ────────────────────
+            # 1. bulk-if-STARVED — outranks EVERYTHING, batch included. A long
+            #    batch would otherwise starve periodic maintenance, the exact
+            #    failure the promotion window exists to prevent.
+            # 2. interactive     — a batch yields to it between slices.
+            # 3. batch slice     — outranks ordinary bulk.
+            # 4. bulk
+            if self._q_bulk and starved:
+                if self._q_interactive or self._batch is not None:
                     self._bulk_promoted += 1
                 self._last_bulk_run = time.monotonic()
                 return self._q_bulk.popleft()
-            return self._q_interactive.popleft()
+            if self._q_interactive:
+                return self._q_interactive.popleft()
+            if self._batch is not None and self._batch.remaining():
+                return _BATCH_SLICE
+            if self._q_bulk:
+                self._last_bulk_run = time.monotonic()
+                return self._q_bulk.popleft()
+            return None
 
     def _run(self) -> None:
         self._thread_ident = threading.get_ident()
@@ -356,6 +434,9 @@ class SynthesisWriter:
             item = self._next_item()
             if item is None:
                 return
+            if item is _BATCH_SLICE:
+                self._run_batch_slice()
+                continue
             try:
                 fn, fut, op_class, label = item
                 if fut is not None and getattr(fut, "_titan_abandoned", False):
@@ -401,6 +482,51 @@ class SynthesisWriter:
                         _st[1] += _dur
                         if _dur > _st[2]:
                             _st[2] = _dur
+
+    def _run_batch_slice(self) -> None:
+        """Apply ONE slice of the active batch, on the writer thread.
+
+        Timed and attributed as a single op under the batch's label, so
+        `top_by_total` names the batch rather than hiding it."""
+        b = self._batch
+        if b is None:
+            return
+        chunk = b.items[b.pos: b.pos + int(SYNTHESIS_WRITER_BATCH_SLICE)]
+        b.pos += len(chunk)
+        _t_op = time.monotonic()
+        try:
+            wrote = b.apply(chunk)
+            b.ok_slices += 1
+            b.ok_rows += int(wrote) if isinstance(wrote, int) else len(chunk)
+        except BaseException as exc:  # noqa: BLE001 — surface ALL failures
+            b.failed_slices += 1
+            if len(b.errors) < 20:
+                b.errors.append(str(exc)[:200])
+            logger.warning(
+                "[synthesis_writer:%s] batch %s slice at %d failed: %s",
+                self._name, b.label, b.pos - len(chunk), exc, exc_info=True)
+            if b.on_error == "abort":
+                b.pos = len(b.items)
+        finally:
+            _dur = time.monotonic() - _t_op
+            with self._lock:
+                self._completed += 1
+                self._service_s += _dur
+                if _dur > self._service_max_s:
+                    self._service_max_s = _dur
+                _st = self._op_stats.get(b.label)
+                if _st is None:
+                    self._op_stats[b.label] = [1, _dur, _dur]
+                else:
+                    _st[0] += 1
+                    _st[1] += _dur
+                    if _dur > _st[2]:
+                        _st[2] = _dur
+        if b.remaining() == 0:
+            with self._cv:
+                self._batch = None
+            b.fut.set_result(BatchResult(b.ok_slices, b.failed_slices,
+                                         b.ok_rows, b.errors))
 
     def close(self, timeout: float = 10.0) -> None:
         """Stop accepting ops, drain everything already queued, join the
@@ -510,6 +636,50 @@ class SynthesisWriter:
                 + ("op abandoned" if op_class == READ else "op remains queued")
             ) from None
 
+    def submit_batch(self, items: list, apply: Callable[[list], int],
+                     op_class: str = WRITE,
+                     on_error: str = "continue",
+                     label: str = "?") -> "Future":
+        """Submit bulk work as ONE unit; the WRITER decides how to slice it.
+
+        `items` are RAW ROWS. `apply(slice) -> int` applies one slice and
+        returns the rows it wrote. The caller does NOT pre-chunk — that is the
+        whole invariant. Caller-side chunking forced 39 round-trips, inflated
+        the recompute 366s→457s and consolidation 83–192s→790s, and silently
+        dropped 1,000 rows when two chunks reported a missed deadline
+        (measured T1 2026-08-23).
+
+        Returns a Future resolving to :class:`BatchResult`. **Awaiting it is a
+        real happens-before edge** — every write in the unit has been applied
+        when it returns — which is what INV-Syn-21 requires and what `flush()`
+        provides today. Fire-and-forget would break that silently, and only
+        under load.
+
+        `on_error="continue"` (default): a failing SLICE is counted and the
+        unit proceeds, because rows are independent. `on_error="abort"`
+        resolves the future early with whatever completed.
+        """
+        if op_class not in OP_CLASSES:
+            raise ValueError(
+                f"unknown op_class {op_class!r}; expected one of {OP_CLASSES}")
+        if self._closed.is_set():
+            raise RuntimeError("SynthesisWriter is closed — submit_batch rejected")
+        if label == "?":
+            label = _caller_label(2)
+        fut: "Future" = Future()
+        with self._cv:
+            if self._batch is not None:
+                self._rejected += 1
+                raise WriterQueueFull(
+                    f"synthesis writer {self._name!r} already has an active "
+                    f"batch ({self._batch.label}, {self._batch.remaining()} "
+                    f"items left); refusing a second. rejected={self._rejected}")
+            self._batch = _ActiveBatch(list(items), apply, op_class, label,
+                                       fut, on_error)
+            self._submitted += 1
+            self._cv.notify()
+        return fut
+
     def flush(self, timeout: Optional[float] = None) -> None:
         """Barrier: block until every op enqueued before this call has run.
         Used between the judge and miner dream passes so the judge's scored_by
@@ -555,6 +725,42 @@ class InlineWriter:
                     op_class: str = WRITE,
                     label: str = "?") -> Any:
         return fn()
+
+    def submit_batch(self, items: list, apply: Callable[[list], int],
+                     op_class: str = WRITE,
+                     on_error: str = "continue",
+                     label: str = "?") -> "Future":
+        """Interface parity with SynthesisWriter — REQUIRED, not optional.
+
+        `resolve_writer()` hands back an InlineWriter whenever no threaded
+        writer is injected, so a missing `submit_batch` here does not fail
+        loudly: the caller's `except` swallows it and the batch writes
+        NOTHING. That is exactly how `test_recompute_uses_combiner_when_active`
+        started returning 0.5 instead of 0.982 — a silent no-write that looks
+        like a wrong value rather than a missing method.
+
+        Runs inline on the calling thread; there is no queue to interleave
+        with, so slicing would buy nothing. Failure semantics match the
+        threaded writer so callers cannot tell them apart.
+        """
+        fut: "Future" = Future()
+        ok_slices = failed_slices = ok_rows = 0
+        errors: list = []
+        step = int(SYNTHESIS_WRITER_BATCH_SLICE)
+        for i in range(0, len(items), step):
+            chunk = items[i:i + step]
+            try:
+                wrote = apply(chunk)
+                ok_slices += 1
+                ok_rows += int(wrote) if isinstance(wrote, int) else len(chunk)
+            except Exception as exc:  # noqa: BLE001
+                failed_slices += 1
+                if len(errors) < 20:
+                    errors.append(str(exc)[:200])
+                if on_error == "abort":
+                    break
+        fut.set_result(BatchResult(ok_slices, failed_slices, ok_rows, errors))
+        return fut
 
     def flush(self, timeout: Optional[float] = None) -> None:
         return None

@@ -145,3 +145,26 @@ def test_inline_writer_has_stats_parity(writer):
             assert v == "-", f"{k} should be the empty marker, got {v!r}"
         else:
             assert v == 0, f"{k} should be structurally zero, got {v!r}"
+
+
+def test_inline_writer_has_submit_batch_parity(writer):
+    """`resolve_writer()` hands back an InlineWriter whenever no threaded
+    writer is injected, so a missing method here does NOT fail loudly — the
+    caller's `except` swallows it and the batch writes nothing.
+
+    That is how test_recompute_uses_combiner_when_active started returning 0.5
+    instead of 0.982: a silent no-write presenting as a wrong value rather than
+    a missing method. Parity is a correctness property, not tidiness."""
+    from titan_hcl.synthesis.writer import WRITE
+    inline = InlineWriter()
+    seen = []
+    res = inline.submit_batch(list(range(1000)),
+                              apply=lambda rows: (seen.append(len(rows)),
+                                                  len(rows))[1],
+                              op_class=WRITE).result(timeout=5)
+    assert res.ok_rows == 1000, "InlineWriter silently wrote nothing"
+    assert sum(seen) == 1000
+    # and the surfaces match the threaded writer's
+    assert set(vars(res).keys() if hasattr(res, "__dict__")
+               else res.__slots__) == {"ok_slices", "failed_slices",
+                                       "ok_rows", "errors"}

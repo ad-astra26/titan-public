@@ -42,6 +42,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Iterable, Optional, Protocol
 
 from titan_hcl.synthesis.writer import WRITE, READ, on_writer, resolve_writer
+from titan_hcl._phase_c_constants import SYNTHESIS_WRITER_BATCH_DEADLINE_S
 from titan_hcl.synthesis.grounding_combiner import GroundingCombiner
 from titan_hcl.utils.silent_swallow import swallow_warn
 
@@ -95,7 +96,6 @@ def _atomic_write_json(path: str, payload: dict) -> bool:
         return False
 
 
-_GROUNDEDNESS_WRITE_CHUNK = 500
 #: A percentile blend nudges nearly every scalar, so an exact-equality skip
 #: would skip almost nothing. This epsilon is what makes "did it actually
 #: change?" a meaningful question — currently MEASURED, not acted on.
@@ -871,20 +871,32 @@ class EngramStore:
             pending.append((r["concept_id"], int(r["version"]), float(sc),
                             axes or None))
 
-        # ── handle ops #2..N: the writes, CHUNKED so the thread stays
-        #    interruptible. One 19k-row op blocked everything for 366 s.
+        # ── ONE unit of work; the WRITER slices it (INV-Syn-32 batch clause).
+        # The caller-side chunking this replaces forced 39 round-trips, inflated
+        # the recompute 366s→457s and consolidation 83–192s→790s, and silently
+        # dropped 1,000 rows when two chunks reported a missed deadline
+        # (T1 2026-08-23). Awaiting the future is the happens-before edge — every
+        # write has landed when it returns — which is what INV-Syn-21 needs.
         n = 0
-        _w = self._db_writer
-        for i in range(0, len(pending), _GROUNDEDNESS_WRITE_CHUNK):
-            chunk = pending[i:i + _GROUNDEDNESS_WRITE_CHUNK]
-            try:
-                n += _w.submit_sync(
-                    lambda c=chunk: self._graph.spine_update_groundedness_bulk(c),
-                    op_class=WRITE)
-            except Exception as e:
+        try:
+            _res = self._db_writer.submit_batch(
+                pending,
+                apply=lambda rows: self._graph.spine_update_groundedness_bulk(rows),
+                op_class=WRITE,
+                label="EngramStore.recompute_population_groundedness",
+            ).result(timeout=SYNTHESIS_WRITER_BATCH_DEADLINE_S)
+            # ROWS, never slices — they differ by up to the slice size, and
+            # confusing them re-creates the 18413/19413 mis-report from the
+            # other side (RFP_writer_batch_unit R2).
+            n = _res.ok_rows
+            if _res.failed_slices:
                 logger.warning(
-                    "[EngramStore] recompute_population: write chunk %d-%d "
-                    "failed: %s", i, i + len(chunk), e)
+                    "[EngramStore] recompute_population: %d slice(s) failed, "
+                    "%d rows written; first errors: %s",
+                    _res.failed_slices, _res.ok_rows, _res.errors[:3])
+        except Exception as e:
+            logger.warning(
+                "[EngramStore] recompute_population: batch write failed: %s", e)
         # §7.E.0 — denormalize the fresh axes for the recall-event snapshot cache.
         if axes_sink is not None:
             try:
@@ -901,11 +913,10 @@ class EngramStore:
         logger.info(
             "[EngramStore] population groundedness recomputed: %d/%d Engrams "
             "(percentile-blend, §7.D%s) — %d/%d scalars actually MOVED "
-            "(|Δ|>%.0e); writes chunked %d/op",
+            "(|Δ|>%.0e); writes batched, writer-sliced",
             n, len(rows),
             "; fluent live" if fluent_lookup is not None else "",
-            changed, len(pending), _GROUNDEDNESS_EPSILON,
-            _GROUNDEDNESS_WRITE_CHUNK)
+            changed, len(pending), _GROUNDEDNESS_EPSILON)
         return n
 
     def train_grounding_combiner(self, events: Iterable[tuple]) -> dict:
