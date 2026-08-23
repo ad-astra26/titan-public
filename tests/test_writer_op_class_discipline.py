@@ -198,3 +198,38 @@ def test_export_pass_enters_the_bulk_lane():
     assert "WriterQueueFull" in names, (
         "the export pass no longer handles admission refusal, so a deferred "
         "bulk step would surface as a generic failure instead of 'deferred'")
+
+
+# ── per-op attribution ────────────────────────────────────────────────
+def test_slow_ops_are_attributed_to_a_NAMED_method(writer):
+    """`max_op` alone told us an op took 366 s and could not say WHICH — the
+    culprit had to be found by hand-correlating log timestamps (2026-08-23).
+    A number that cannot name its source costs a session, so the decorator
+    labels every op with the real method qualname."""
+    import time as _t
+
+    class Store:
+        def __init__(self, w):
+            self._writer = w
+
+        @on_writer
+        def deliberately_slow(self):
+            _t.sleep(0.2)
+
+        @on_writer(READ)
+        def cheap(self):
+            return 1
+
+    st = Store(writer)
+    st.deliberately_slow()
+    for _ in range(3):
+        st.cheap()
+
+    s = writer.stats()
+    assert "Store.deliberately_slow" in s["top_by_total"], (
+        f"the slow op is not attributed to its method: {s['top_by_total']}")
+    assert "Store.deliberately_slow" in s["top_by_max"], s["top_by_max"]
+    # and it must rank ABOVE the cheap one, or the ranking is decorative
+    assert s["top_by_total"].index("Store.deliberately_slow") < \
+        (s["top_by_total"].index("Store.cheap")
+         if "Store.cheap" in s["top_by_total"] else 10**9), s["top_by_total"]

@@ -206,6 +206,12 @@ class SynthesisWriter:
         self._service_s = 0.0         # cumulative time the thread spent RUNNING ops
         self._service_max_s = 0.0     # slowest single op
         self._busy_since = time.monotonic()
+        #: label -> [count, total_s, max_s]. Bounded by the number of decorated
+        #: methods (~87), so it cannot grow without bound. Exists because
+        #: `max_op` alone told us an op took 366 s and could not say WHICH —
+        #: the culprit had to be found by correlating log timestamps by hand
+        #: (2026-08-23). A number that cannot name its source costs a session.
+        self._op_stats: "dict[str, list]" = {}
         self._thread = threading.Thread(
             target=self._run, name=f"synthesis-writer-{name}", daemon=True)
         self._thread_ident: Optional[int] = None
@@ -257,7 +263,20 @@ class SynthesisWriter:
                 "service_max_s": round(self._service_max_s, 2),
                 "service_mean_ms": round(
                     1000.0 * self._service_s / max(1, self._completed), 1),
+                # The instrument that names the culprit: which labelled op
+                # actually consumed the thread, by TOTAL time (what starves
+                # everyone) and by MAX (the single worst stall).
+                "top_by_total": self._top_locked(1),
+                "top_by_max": self._top_locked(2),
             }
+
+    def _top_locked(self, idx: int, n: int = 3) -> str:
+        """Render the n worst labels by `idx` (1=total_s, 2=max_s). Caller
+        holds the lock."""
+        items = sorted(self._op_stats.items(), key=lambda kv: kv[1][idx],
+                       reverse=True)[:n]
+        return " ".join(
+            f"{k}({v[0]}x,{v[idx]:.1f}s)" for k, v in items) or "-"
 
     # ── admission (INV-Syn-32) ─────────────────────────────────────────
     def _admit(self, item: tuple, op_class: str) -> int:
@@ -316,7 +335,7 @@ class SynthesisWriter:
             if item is None:
                 return
             try:
-                fn, fut, op_class = item
+                fn, fut, op_class, label = item
                 if fut is not None and getattr(fut, "_titan_abandoned", False):
                     if op_class == READ:
                         # The caller gave up and a READ mutates nothing, so
@@ -352,6 +371,14 @@ class SynthesisWriter:
                     self._service_s += _dur
                     if _dur > self._service_max_s:
                         self._service_max_s = _dur
+                    _st = self._op_stats.get(label)
+                    if _st is None:
+                        self._op_stats[label] = [1, _dur, _dur]
+                    else:
+                        _st[0] += 1
+                        _st[1] += _dur
+                        if _dur > _st[2]:
+                            _st[2] = _dur
 
     def close(self, timeout: float = 10.0) -> None:
         """Stop accepting ops, drain everything already queued, join the
@@ -386,7 +413,8 @@ class SynthesisWriter:
                 f"(current={threading.current_thread().name!r}). "
                 f"Route it through SynthesisWriter.submit()/submit_sync().")
 
-    def submit(self, fn: Callable[[], Any], op_class: str = WRITE) -> None:
+    def submit(self, fn: Callable[[], Any], op_class: str = WRITE,
+               label: str = "?") -> None:
         """Fire-and-forget: enqueue fn() to run on the writer thread. Returns
         immediately. Op failures are logged at WARN (never swallowed).
 
@@ -395,11 +423,12 @@ class SynthesisWriter:
         if self._closed.is_set():
             raise RuntimeError("SynthesisWriter is closed — submit rejected")
         op_class = _effective_class(op_class)
-        self._admit((fn, None, op_class), op_class)
+        self._admit((fn, None, op_class, label), op_class)
 
     def submit_sync(self, fn: Callable[[], Any],
                     timeout: Optional[float] = None,
-                    op_class: str = WRITE) -> Any:
+                    op_class: str = WRITE,
+                    label: str = "?") -> Any:
         """Enqueue fn() and BLOCK until the writer runs it; returns its result
         or re-raises its exception. If already on the writer thread, run inline
         to avoid deadlock.
@@ -420,7 +449,7 @@ class SynthesisWriter:
             raise RuntimeError("SynthesisWriter is closed — submit_sync rejected")
         deadline = _DEADLINE[op_class] if timeout is None else float(timeout)
         fut: "Future[Any]" = Future()
-        depth = self._admit((fn, fut, op_class), op_class)
+        depth = self._admit((fn, fut, op_class, label), op_class)
         try:
             return fut.result(timeout=deadline)
         except TimeoutError:
@@ -437,12 +466,12 @@ class SynthesisWriter:
                 "[synthesis_writer:%s] submit_sync(%s) MISSED ITS DEADLINE after "
                 "%.1fs — depth_at_submit=%d depth_now=%d (interactive=%d bulk=%d) "
                 "peak=%d timeouts=%d abandoned_ran=%d abandoned_skipped=%d "
-                "rejected=%d util=%.2f mean_op=%.0fms max_op=%.1fs. %s",
+                "rejected=%d util=%.2f mean_op=%.0fms max_op=%.1fs | top_total=[%s] top_max=[%s]. %s",
                 self._name, op_class, deadline, depth, st["depth"],
                 st["depth_interactive"], st["depth_bulk"], st["peak_depth"],
                 st["timeouts"], st["abandoned_ran"], st["abandoned_skipped"],
                 st["rejected"], st["utilisation"], st["service_mean_ms"],
-                st["service_max_s"],
+                st["service_max_s"], st["top_by_total"], st["top_by_max"],
                 "The op is ABANDONED and will be skipped (READ mutates nothing)."
                 if op_class == READ else
                 "The op is NOT cancelled and WILL still run — dropping a queued "
@@ -491,12 +520,14 @@ class InlineWriter:
         # tests without a real writer thread.
         return None
 
-    def submit(self, fn: Callable[[], Any], op_class: str = WRITE) -> None:
+    def submit(self, fn: Callable[[], Any], op_class: str = WRITE,
+               label: str = "?") -> None:
         fn()
 
     def submit_sync(self, fn: Callable[[], Any],
                     timeout: Optional[float] = None,
-                    op_class: str = WRITE) -> Any:
+                    op_class: str = WRITE,
+                    label: str = "?") -> Any:
         return fn()
 
     def flush(self, timeout: Optional[float] = None) -> None:
@@ -514,7 +545,8 @@ class InlineWriter:
                 "timeouts": 0, "abandoned_ran": 0, "abandoned_skipped": 0,
                 "rejected": 0, "bulk_promoted": 0, "maxsize": 0,
                 "utilisation": 0.0, "service_total_s": 0.0,
-                "service_max_s": 0.0, "service_mean_ms": 0.0}
+                "service_max_s": 0.0, "service_mean_ms": 0.0,
+                "top_by_total": "-", "top_by_max": "-"}
 
 
 def resolve_writer(writer: Any) -> Any:
@@ -561,7 +593,9 @@ def on_writer(method_or_class: Any = None, **_kw: Any) -> Callable:
             # IS the SynthesisWriter (ActivationStore, buffer/skill/vector stores).
             w = getattr(self, "_db_writer", None) or self._writer
             return w.submit_sync(lambda: method(self, *args, **kwargs),
-                                 op_class=op_class)
+                                 op_class=op_class,
+                                 label=getattr(method, "__qualname__",
+                                               method.__name__))
         wrapper._titan_op_class = op_class      # type: ignore[attr-defined]
         return wrapper
 

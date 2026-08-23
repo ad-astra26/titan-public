@@ -137,4 +137,11 @@ def test_inline_writer_has_stats_parity(writer):
     assert set(inline) == set(real), (
         f"InlineWriter.stats() drifted from SynthesisWriter.stats(): "
         f"missing={set(real) - set(inline)} extra={set(inline) - set(real)}")
-    assert all(v == 0 for v in inline.values())
+    # Numeric counters are structurally zero; the label summaries are the
+    # empty marker. An inline writer runs every op on the calling thread, so
+    # it can never build a backlog OR attribute one.
+    for k, v in inline.items():
+        if isinstance(v, str):
+            assert v == "-", f"{k} should be the empty marker, got {v!r}"
+        else:
+            assert v == 0, f"{k} should be structurally zero, got {v!r}"
