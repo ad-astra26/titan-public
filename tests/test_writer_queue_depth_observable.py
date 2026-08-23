@@ -168,3 +168,45 @@ def test_inline_writer_has_submit_batch_parity(writer):
     assert set(vars(res).keys() if hasattr(res, "__dict__")
                else res.__slots__) == {"ok_slices", "failed_slices",
                                        "ok_rows", "errors"}
+
+
+def test_InlineWriter_implements_the_WHOLE_SynthesisWriter_interface():
+    """Close the CLASS, not the instance.
+
+    InlineWriter drifted from SynthesisWriter TWICE on 2026-08-23:
+      1. `stats()` gained four keys and InlineWriter did not — caught, because
+         a parity test compared stats KEYS.
+      2. `submit_batch` was added and InlineWriter did not get it — NOT caught,
+         because nothing compared the METHOD SURFACE.
+
+    (2) is the dangerous shape: `resolve_writer()` hands back an InlineWriter
+    whenever no threaded writer is injected, so the missing method did not
+    raise loudly — the caller's `except` swallowed it and the batch wrote
+    NOTHING, surfacing as a wrong VALUE (0.5 instead of 0.982) rather than a
+    missing method.
+
+    This asserts the whole public surface and its parameter names, so the next
+    method added to SynthesisWriter cannot silently skip the fallback."""
+    import inspect
+
+    public = {n for n, _ in inspect.getmembers(
+        SynthesisWriter, predicate=inspect.isfunction)
+        if not n.startswith("_")}
+    missing = {n for n in public if not hasattr(InlineWriter, n)}
+    assert not missing, (
+        f"InlineWriter is missing {sorted(missing)} — `resolve_writer()` "
+        f"returns it as the production fallback, so a caller would hit "
+        f"AttributeError inside its own try/except and write NOTHING, "
+        f"silently")
+
+    for name in sorted(public):
+        real = inspect.signature(getattr(SynthesisWriter, name))
+        fake = inspect.signature(getattr(InlineWriter, name))
+        rp = [p for p in real.parameters if p != "self"]
+        fp = [p for p in fake.parameters if p != "self"]
+        assert rp == fp, (
+            f"InlineWriter.{name}{fake} does not match "
+            f"SynthesisWriter.{name}{real} — a caller passing a keyword the "
+            f"fallback lacks fails with a TypeError that reads like a product "
+            f"bug (that is exactly how the stale _InlineWriter test double "
+            f"presented on 2026-08-23)")
