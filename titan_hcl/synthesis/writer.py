@@ -197,6 +197,15 @@ class SynthesisWriter:
         self._abandoned_skipped = 0   # READs the caller gave up on, not executed
         self._rejected = 0            # admission refusals (WriterQueueFull)
         self._bulk_promoted = 0       # anti-starvation promotions
+        # ── service-time accounting ──────────────────────────────────────
+        # Depth tells you the queue is DEEP; it cannot tell you WHY. Busy
+        # (many fast ops arriving) and starved (few ops, each slow because the
+        # thread cannot get a core) produce the SAME depth curve. Only
+        # service time separates them — and on a 2.4x-oversubscribed box that
+        # is the whole question (D-SPEC-172 / BUG-SPINE-EXPORT-...-20260822).
+        self._service_s = 0.0         # cumulative time the thread spent RUNNING ops
+        self._service_max_s = 0.0     # slowest single op
+        self._busy_since = time.monotonic()
         self._thread = threading.Thread(
             target=self._run, name=f"synthesis-writer-{name}", daemon=True)
         self._thread_ident: Optional[int] = None
@@ -237,6 +246,17 @@ class SynthesisWriter:
                 "rejected": self._rejected,
                 "bulk_promoted": self._bulk_promoted,
                 "maxsize": self._maxsize,
+                # utilisation in [0,1]: fraction of wall-clock the single
+                # thread spent actually executing. Near 1.0 ⇒ genuinely
+                # saturated (a capacity problem). Well under 1.0 while the
+                # queue is deep ⇒ the thread is being STARVED of CPU, not
+                # overloaded with work — a very different fix.
+                "utilisation": round(
+                    self._service_s / max(1e-9, time.monotonic() - self._busy_since), 3),
+                "service_total_s": round(self._service_s, 1),
+                "service_max_s": round(self._service_max_s, 2),
+                "service_mean_ms": round(
+                    1000.0 * self._service_s / max(1, self._completed), 1),
             }
 
     # ── admission (INV-Syn-32) ─────────────────────────────────────────
@@ -310,6 +330,7 @@ class SynthesisWriter:
                     # Dropping an enqueued write is silent data loss.
                     with self._lock:
                         self._abandoned_ran += 1
+                _t_op = time.monotonic()
                 try:
                     result = fn()
                     if fut is not None:
@@ -325,8 +346,12 @@ class SynthesisWriter:
                             "[synthesis_writer:%s] queued op failed: %s",
                             self._name, exc, exc_info=True)
             finally:
+                _dur = time.monotonic() - _t_op
                 with self._lock:
                     self._completed += 1
+                    self._service_s += _dur
+                    if _dur > self._service_max_s:
+                        self._service_max_s = _dur
 
     def close(self, timeout: float = 10.0) -> None:
         """Stop accepting ops, drain everything already queued, join the
@@ -412,11 +437,12 @@ class SynthesisWriter:
                 "[synthesis_writer:%s] submit_sync(%s) MISSED ITS DEADLINE after "
                 "%.1fs — depth_at_submit=%d depth_now=%d (interactive=%d bulk=%d) "
                 "peak=%d timeouts=%d abandoned_ran=%d abandoned_skipped=%d "
-                "rejected=%d. %s",
+                "rejected=%d util=%.2f mean_op=%.0fms max_op=%.1fs. %s",
                 self._name, op_class, deadline, depth, st["depth"],
                 st["depth_interactive"], st["depth_bulk"], st["peak_depth"],
                 st["timeouts"], st["abandoned_ran"], st["abandoned_skipped"],
-                st["rejected"],
+                st["rejected"], st["utilisation"], st["service_mean_ms"],
+                st["service_max_s"],
                 "The op is ABANDONED and will be skipped (READ mutates nothing)."
                 if op_class == READ else
                 "The op is NOT cancelled and WILL still run — dropping a queued "
@@ -486,7 +512,9 @@ class InlineWriter:
         return {"depth": 0, "depth_interactive": 0, "depth_bulk": 0,
                 "peak_depth": 0, "submitted": 0, "completed": 0,
                 "timeouts": 0, "abandoned_ran": 0, "abandoned_skipped": 0,
-                "rejected": 0, "bulk_promoted": 0, "maxsize": 0}
+                "rejected": 0, "bulk_promoted": 0, "maxsize": 0,
+                "utilisation": 0.0, "service_total_s": 0.0,
+                "service_max_s": 0.0, "service_mean_ms": 0.0}
 
 
 def resolve_writer(writer: Any) -> Any:
