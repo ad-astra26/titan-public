@@ -30,6 +30,7 @@ from __future__ import annotations
 import collections
 import contextlib
 import logging
+import sys
 import queue
 import threading
 import time
@@ -92,6 +93,27 @@ def _effective_class(op_class: str) -> str:
     if op_class == WRITE and getattr(_lane_ctx, "op_class", None) == BULK:
         return BULK
     return op_class
+
+
+def _caller_label(depth: int = 2) -> str:
+    """Derive `module.qualname` of the code that submitted this op.
+
+    The @on_writer decorator supplies a label for the ~87 decorated methods,
+    but DIRECT `submit()` / `submit_sync()` calls had none and all collapsed
+    into a single `?` bucket. Measured on T1 2026-08-23 that bucket was the
+    single largest consumer of the writer thread — **280 calls, 980 seconds** —
+    i.e. the thing we most needed to name was the one thing we could not.
+
+    Walking one frame is ~a microsecond and only happens when no explicit
+    label was given, so decorated paths pay nothing.
+    """
+    try:
+        f = sys._getframe(depth)
+        code = f.f_code
+        mod = str(f.f_globals.get("__name__", "?")).rsplit(".", 1)[-1]
+        return f"{mod}.{getattr(code, 'co_qualname', code.co_name)}"
+    except Exception:  # noqa: BLE001 — a label is never worth an exception
+        return "?"
 
 
 class WriterQueueFull(RuntimeError):
@@ -423,6 +445,8 @@ class SynthesisWriter:
         if self._closed.is_set():
             raise RuntimeError("SynthesisWriter is closed — submit rejected")
         op_class = _effective_class(op_class)
+        if label == "?":
+            label = _caller_label(2)
         self._admit((fn, None, op_class, label), op_class)
 
     def submit_sync(self, fn: Callable[[], Any],
@@ -443,6 +467,8 @@ class SynthesisWriter:
         if op_class not in OP_CLASSES:
             raise ValueError(f"unknown op_class {op_class!r}; expected one of {OP_CLASSES}")
         op_class = _effective_class(op_class)
+        if label == "?":
+            label = _caller_label(2)
         if self.on_writer_thread():
             return fn()
         if self._closed.is_set():

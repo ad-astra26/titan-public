@@ -233,3 +233,31 @@ def test_slow_ops_are_attributed_to_a_NAMED_method(writer):
     assert s["top_by_total"].index("Store.deliberately_slow") < \
         (s["top_by_total"].index("Store.cheap")
          if "Store.cheap" in s["top_by_total"] else 10**9), s["top_by_total"]
+
+
+def test_direct_submits_name_their_caller_not_question_mark(writer):
+    """The decorator covers the ~87 decorated methods; DIRECT submit() calls
+    had no label and all collapsed into one `?` bucket.
+
+    Measured on T1 2026-08-23, that bucket was the single largest consumer of
+    the writer thread — 280 calls, 980 seconds. The thing most needing a name
+    was the one thing that had none, which makes the ranking useless exactly
+    where it matters."""
+    import time as _t
+
+    def a_named_producer():
+        writer.submit(lambda: _t.sleep(0.05), WRITE)
+
+    class Producer:
+        def enqueue(self):
+            writer.submit(lambda: _t.sleep(0.05), WRITE)
+
+    a_named_producer()
+    Producer().enqueue()
+    writer.flush(timeout=5.0)
+
+    top = writer.stats()["top_by_total"]
+    assert "a_named_producer" in top, f"free function not named: {top}"
+    assert "Producer.enqueue" in top, f"method not named: {top}"
+    assert not top.startswith("?("), (
+        f"direct submits still collapse into the anonymous bucket: {top}")
