@@ -63,6 +63,38 @@ logger = logging.getLogger(__name__)
 #: (measured T1 2026-08-23), so nothing else — the nightly fork GC included —
 #: could be scheduled for six minutes. Chunking does not make the total work
 #: smaller; it makes the thread INTERRUPTIBLE, which is the part that matters.
+#: Sibling file holding `composition_edges`. Split out 2026-08-23: the edges
+#: were 23.3 MB of a 28.9 MB snapshot (81 %) with exactly ONE consumer, while
+#: four other readers parsed them and never looked at them.
+_EDGES_SNAPSHOT_NAME = "spine_edges.json"
+
+
+def _edges_path_for(snapshot_path: str) -> str:
+    import os as _os
+    return _os.path.join(_os.path.dirname(snapshot_path) or ".",
+                         _EDGES_SNAPSHOT_NAME)
+
+
+def _atomic_write_json(path: str, payload: dict) -> bool:
+    """tmp + os.replace. Returns False on failure (never raises)."""
+    import json as _json
+    import os as _os
+    try:
+        _os.makedirs(_os.path.dirname(path) or ".", exist_ok=True)
+        tmp = path + ".tmp"
+        with open(tmp, "w") as fh:
+            _json.dump(payload, fh, separators=(",", ":"))
+        _os.replace(tmp, path)
+        return True
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("[EngramStore] atomic write failed for %s: %s", path, exc)
+        try:
+            _os.unlink(path + ".tmp")
+        except OSError:
+            pass
+        return False
+
+
 _GROUNDEDNESS_WRITE_CHUNK = 500
 #: A percentile blend nudges nearly every scalar, so an exact-equality skip
 #: would skip almost nothing. This epsilon is what makes "did it actually
@@ -1133,15 +1165,50 @@ class EngramStore:
                          key="synthesis.engram_store.export_snapshot_gap_rank_failed", throttle=100)
             research_gaps = []
 
+        # ── SPLIT BY ACCESS PATTERN (2026-08-23) ────────────────────────
+        # `composition_edges` was 23.3 MB of a 28.9 MB file — 81 % — with
+        # exactly ONE consumer (the api per-engram detail endpoint). Metrics,
+        # the chat-path SnapshotSpineReader, soul_diary and agency all parsed
+        # those 23.3 MB and never touched them. `json.load` holds the GIL, so
+        # that was a multi-second freeze of every Python thread in each
+        # reader's process, repeatedly, for bytes nobody wanted.
+        #
+        # The edges MOVE; they are not copied. No fact gains a second home, so
+        # there is no derived view to keep in step.
+        #
+        # `snapshot_id` stamps BOTH files identically so a reader can DETECT
+        # skew rather than silently joining fresh concepts to stale edges.
+        # Write order is EDGES FIRST, concepts last: the concepts file is the
+        # commit point, so a reader holding generation N of concepts is
+        # guaranteed the edge file is at least generation N.
+        snapshot_id = float(self._clock())
+        edges_path = _edges_path_for(snapshot_path)
+        if not _atomic_write_json(edges_path, {
+                "version": 1,
+                "exported_at": snapshot_id,
+                "snapshot_id": snapshot_id,
+                "composition_edges": {"from": edges_from, "into": edges_into},
+        }):
+            # Do NOT publish a concepts file claiming a generation the edge
+            # file cannot match — a reader would join fresh concepts to stale
+            # edges and never know.
+            logger.warning(
+                "[EngramStore] export_snapshot: edge write failed (%s) — "
+                "skipping this generation rather than publishing a torn pair",
+                edges_path)
+            return 0
+
         payload = {
             "version": 1,
-            "exported_at": self._clock(),
+            "exported_at": snapshot_id,
+            "snapshot_id": snapshot_id,
             "concepts": concepts,
             "research_gaps": research_gaps,
-            "composition_edges": {
-                "from": edges_from,
-                "into": edges_into,
-            },
+            #: An explicit POINTER, not a deletion. A reader that still expects
+            #: edges here finds a signpost instead of silently getting `{}` and
+            #: reporting "no edges" — the false green this split would
+            #: otherwise have manufactured.
+            "composition_edges_moved_to": _EDGES_SNAPSHOT_NAME,
         }
 
         import json

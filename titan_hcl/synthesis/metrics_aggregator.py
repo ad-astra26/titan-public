@@ -22,6 +22,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import threading
 import statistics
 import tempfile
 import time
@@ -98,6 +99,8 @@ class MetricsAggregator:
         #: (mtime_ns, size) of the spine snapshot the cached heatmap came from.
         self._g_cache_key = None
         self._g_cache_val: dict = {"available": False}
+        self._g_refresh_lock = threading.Lock()
+        self._g_refreshing = False
 
     # ── bundle ────────────────────────────────────────────────────────
 
@@ -177,8 +180,52 @@ class MetricsAggregator:
         # holding ~200 MB of Python objects to avoid a parse would trade a CPU
         # problem for a memory one on a box that has neither to spare.
         _ident = self._spine_identity()
-        if _ident is not None and _ident == self._g_cache_key:
+        if _ident is None:
+            return {"available": False}
+        if _ident == self._g_cache_key:
             return self._g_cache_val
+        if self._g_cache_key is not None:
+            # We already have a heatmap; the spine merely moved on. Serve the
+            # previous one NOW and re-parse behind it, so the export pass is
+            # never blocked by the parse. Same shape the api's engram handlers
+            # use to stay inside their 3.0 s budget — a proven in-repo pattern,
+            # not a new invention. The heatmap is a top-50 display: one pass
+            # stale is immaterial, a multi-second GIL freeze is not.
+            # Capture BEFORE spawning: `self._g_cache_val` is rebound by the
+            # refresh thread, so reading it after the spawn returns "whatever
+            # is there now" rather than "the value we had". Harmless in
+            # production, but it makes the contract imprecise and the test
+            # non-deterministic — a fast refresh would beat the read.
+            prev = self._g_cache_val
+            self._refresh_groundedness_async(_ident)
+            return prev
+        # First call of the process: nothing to serve, so parse inline once.
+        return self._compute_groundedness(_ident)
+
+    def _refresh_groundedness_async(self, ident) -> None:
+        """Recompute the heatmap off the caller's thread. At most one in
+        flight — a second would duplicate a multi-second parse for the same
+        bytes."""
+        with self._g_refresh_lock:
+            if self._g_refreshing:
+                return
+            self._g_refreshing = True
+
+        def _run() -> None:
+            try:
+                self._compute_groundedness(ident)
+            except Exception as exc:  # noqa: BLE001 — advisory metric, never fatal
+                logger.warning(
+                    "[MetricsAggregator] async groundedness refresh failed: %s",
+                    exc)
+            finally:
+                with self._g_refresh_lock:
+                    self._g_refreshing = False
+
+        threading.Thread(target=_run, name="metrics-groundedness-refresh",
+                         daemon=True).start()
+
+    def _compute_groundedness(self, ident) -> dict:
         spine = self._read_json(self._spine_path)
         if not spine:
             return {"available": False}
@@ -203,9 +250,10 @@ class MetricsAggregator:
                "heatmap": rows[: self._top_n]}
         # Cache the SMALL derived dict against the file identity we parsed.
         # `spine` and `rows` go out of scope here and are collected — only
-        # `out` (top-N) is retained.
-        if _ident is not None:
-            self._g_cache_key, self._g_cache_val = _ident, out
+        # `out` (top-N) is retained. Caching the PARSED spine instead would
+        # trade a CPU problem for a ~200 MB memory one.
+        if ident is not None:
+            self._g_cache_key, self._g_cache_val = ident, out
         return out
 
     def _skill_library(self) -> dict:

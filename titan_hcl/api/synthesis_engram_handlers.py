@@ -102,6 +102,48 @@ def _resolve_snapshot_path() -> str:
     return os.path.join(data_dir, "spine_snapshot.json")
 
 
+#: `composition_edges` moved to a sibling file 2026-08-23 — they were 23.3 MB
+#: of a 28.9 MB snapshot (81 %) and THIS endpoint is their only consumer, while
+#: four other readers parsed them and never looked. See EngramStore.export_snapshot.
+EDGES_SNAPSHOT_NAME = "spine_edges.json"
+
+
+def _edges_path_for(snapshot_path: str) -> str:
+    return os.path.join(os.path.dirname(snapshot_path) or ".",
+                        EDGES_SNAPSHOT_NAME)
+
+
+def _load_edges(payload: dict, snapshot_path: str) -> tuple:
+    """Return (edges_dict, skew) for a concepts `payload`.
+
+    Two files mean they can disagree, so the pair is STAMPED: the exporter
+    writes the same `snapshot_id` into both, edges first and concepts last.
+    `skew=True` means these edges came from a different generation than the
+    concepts we were handed — surfaced rather than silently joined, because a
+    quietly mismatched join is indistinguishable from a correct one.
+
+    Reuses `_load_snapshot`, so the edge file inherits the same mtime cache and
+    serve-stale-then-refresh behaviour that keeps this endpoint inside its
+    3.0 s budget.
+    """
+    inline = payload.get("composition_edges")
+    if isinstance(inline, dict):
+        return inline, False                    # pre-split snapshot, still valid
+    edges_payload = _load_snapshot(_edges_path_for(snapshot_path))
+    if not isinstance(edges_payload, dict):
+        return {}, False
+    edges = edges_payload.get("composition_edges") or {}
+    want = payload.get("snapshot_id")
+    got = edges_payload.get("snapshot_id")
+    skew = bool(want is not None and got is not None and want != got)
+    if skew:
+        logger.info(
+            "[synthesis_engram_handlers] edge/concept generation skew "
+            "(concepts=%s edges=%s) — serving edges anyway, flagged to the "
+            "caller; the next export closes it", want, got)
+    return edges, skew
+
+
 def _load_snapshot(path: Optional[str] = None) -> Optional[dict]:
     """Read the spine snapshot JSON with mtime-keyed cache. Returns the
     parsed payload dict or None on:
@@ -267,7 +309,7 @@ def get_synthesis_engram(engram_id: str) -> dict:
                     "versions": [], "exists": False,
                     "snapshot": status}
         latest_version = int(versions[-1].get("version", 1) or 1)
-        edges = payload.get("composition_edges") or {}
+        edges, _edge_skew = _load_edges(payload, _resolve_snapshot_path())
 
         def _edges_for(direction: str) -> list[dict]:
             raw = edges.get(direction) or []

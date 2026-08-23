@@ -12,6 +12,7 @@ three of every four parses re-read a BYTE-IDENTICAL file.
 """
 import json
 import os
+import time
 
 import pytest
 
@@ -69,20 +70,40 @@ def test_unchanged_spine_is_parsed_once_not_every_call(agg, monkeypatch):
     assert len(out["heatmap"]) == 3
 
 
-def test_a_changed_spine_IS_reparsed(agg, monkeypatch):
-    """The cache must not go stale — a genuinely new snapshot must be read."""
+def test_a_changed_spine_serves_STALE_then_refreshes_behind(agg, monkeypatch):
+    """The contract after the async refresh landed, pinned deterministically.
+
+    A changed spine must NOT block the caller on a multi-second parse: the
+    previous heatmap is served immediately and the re-parse happens on a
+    background thread. An earlier version of this test asserted the new value
+    came back synchronously; with the refresh in place that passed or failed
+    by timing (2 of 5 runs red). A test that passes by race is worse than one
+    that fails.
+    """
     a, sp = agg
     calls = _count_parses(a, monkeypatch)
     first = a._groundedness()
-    assert first["count"] == 5
+    assert first["count"] == 5 and calls["n"] == 1   # inline on the first call
 
     sp.write_text(json.dumps(_spine(9)))
-    os.utime(sp, (12345, 12345))          # force a distinct mtime
-    second = a._groundedness()
+    os.utime(sp, (12345, 12345))                     # force a distinct mtime
 
-    assert calls["n"] == 2, "a CHANGED spine must be re-parsed"
-    assert second["count"] == 9, (
-        "the cache went stale — it served the old heatmap for a new snapshot")
+    # 1. the caller is NOT blocked — it gets the previous heatmap right away
+    immediate = a._groundedness()
+    assert immediate["count"] == 5, (
+        "the caller was blocked on a re-parse instead of being served the "
+        "previous heatmap")
+
+    # 2. the refresh lands behind it
+    for _ in range(100):
+        if a._g_cache_val.get("count") == 9:
+            break
+        time.sleep(0.05)
+    assert a._g_cache_val["count"] == 9, (
+        "the background refresh never landed — the cache would serve a stale "
+        "heatmap forever")
+    assert calls["n"] == 2, f"expected exactly one re-parse, got {calls['n']}"
+    assert a._groundedness()["count"] == 9
 
 
 def test_missing_spine_does_not_poison_the_cache(agg, monkeypatch):
@@ -93,7 +114,15 @@ def test_missing_spine_does_not_poison_the_cache(agg, monkeypatch):
     assert out["available"] is False
     sp.write_text(json.dumps(_spine(4)))
     os.utime(sp, (23456, 23456))
-    assert a._groundedness()["count"] == 4
+    # Same serve-stale contract as above: the first call after the file
+    # reappears hands back what we had, and the refresh lands behind it.
+    a._groundedness()
+    for _ in range(100):
+        if a._g_cache_val.get("count") == 4:
+            break
+        time.sleep(0.05)
+    assert a._groundedness()["count"] == 4, (
+        "the cache never recovered after the spine went missing and came back")
 
 
 def test_the_big_parsed_structure_is_not_retained(agg):

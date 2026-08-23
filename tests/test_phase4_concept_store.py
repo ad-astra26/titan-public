@@ -372,8 +372,17 @@ def test_export_snapshot_writes_atomic_json(graph, store):
             if c["concept_id"] == "b"
         )
         assert b_versions == [1, 2]
-        edges_from = data["composition_edges"]["from"]
-        edges_into = data["composition_edges"]["into"]
+        # Edges MOVED to a sibling file 2026-08-23 (23.3 MB of a 28.9 MB
+        # snapshot, one consumer). They are relocated, not lost.
+        from titan_hcl.synthesis.engram_store import _EDGES_SNAPSHOT_NAME
+        assert "composition_edges" not in data
+        assert data["composition_edges_moved_to"] == _EDGES_SNAPSHOT_NAME
+        with open(os.path.join(os.path.dirname(snap_path),
+                               _EDGES_SNAPSHOT_NAME)) as f:
+            edata = json.load(f)
+        assert edata["snapshot_id"] == data["snapshot_id"]
+        edges_from = edata["composition_edges"]["from"]
+        edges_into = edata["composition_edges"]["into"]
         assert [["b", 1], ["a", 1]] in edges_from
         assert [["a", 1], ["b", 1]] in edges_into
 
@@ -393,7 +402,11 @@ def test_export_snapshot_empty_spine_returns_zero(graph, store):
         with open(snap_path) as f:
             data = json.load(f)
         assert data["concepts"] == []
-        assert data["composition_edges"] == {"from": [], "into": []}
+        from titan_hcl.synthesis.engram_store import _EDGES_SNAPSHOT_NAME
+        with open(os.path.join(os.path.dirname(snap_path),
+                               _EDGES_SNAPSHOT_NAME)) as f:
+            edata = json.load(f)
+        assert edata["composition_edges"] == {"from": [], "into": []}
 
 
 def test_writer_called_once_per_create_or_bump(graph):

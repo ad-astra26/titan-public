@@ -115,8 +115,8 @@ def test_writer_stays_available_while_the_export_computes(writer, tmp_path, monk
 
 
 def test_export_payload_is_unchanged_by_the_split(writer, tmp_path):
-    """Refactor, not redesign: the on-disk contract the api process reads must
-    be byte-identical in shape."""
+    """The api read surface must lose nothing. The CONCEPT fields stay exactly
+    as they were; the edges moved to a sibling and must still be reachable."""
     store = _store(writer, 3)
     snap = str(tmp_path / "spine.json")
     n = store.export_snapshot(snap)
@@ -129,5 +129,94 @@ def test_export_payload_is_unchanged_by_the_split(writer, tmp_path):
               "anchor_tx", "created_at", "axis_used", "axis_verified",
               "axis_felt", "axis_fluent", "domain_hint"):
         assert k in c0, f"{k} missing — the api read surface changed"
-    assert set(payload["composition_edges"]) == {"from", "into"}
     assert "research_gaps" in payload
+    # `composition_edges` deliberately MOVED to the sibling file (2026-08-23).
+    # Nothing is lost — assert it is still REACHABLE, which is what the api
+    # read surface actually depends on.
+    from titan_hcl.synthesis.engram_store import _EDGES_SNAPSHOT_NAME
+    sib = os.path.join(os.path.dirname(snap), _EDGES_SNAPSHOT_NAME)
+    assert os.path.exists(sib), "edges vanished rather than moved"
+    assert set(json.loads(open(sib).read())["composition_edges"]) == {"from", "into"}
+
+
+# ── the edges split (2026-08-23) ──────────────────────────────────────
+# `composition_edges` was 23.3 MB of a 28.9 MB snapshot — 81 % — with exactly
+# ONE consumer (the api per-engram detail endpoint), while metrics, the chat
+# reader, soul_diary and agency all parsed them and never looked. The edges
+# MOVE to a sibling file; they are not copied, so no fact gains a second home.
+
+
+def test_edges_move_to_a_sibling_file_and_both_are_stamped(writer, tmp_path):
+    from titan_hcl.synthesis.engram_store import _EDGES_SNAPSHOT_NAME
+
+    store = _store(writer, 4)
+    snap = str(tmp_path / "spine_snapshot.json")
+    store.export_snapshot(snap)
+
+    concepts = json.loads(open(snap).read())
+    edges_file = tmp_path / _EDGES_SNAPSHOT_NAME
+    assert edges_file.exists(), "the edge file was not written"
+    edges = json.loads(edges_file.read_text())
+
+    # the big key is GONE from the hot file...
+    assert "composition_edges" not in concepts
+    # ...but leaves a signpost, so a stale reader cannot silently get {} and
+    # conclude "no edges" — the false green this split could have created.
+    assert concepts["composition_edges_moved_to"] == _EDGES_SNAPSHOT_NAME
+    assert set(edges["composition_edges"]) == {"from", "into"}
+
+    # both stamped identically, so a reader can DETECT skew
+    assert concepts["snapshot_id"] == edges["snapshot_id"]
+
+
+def test_api_reads_the_sibling_and_flags_skew(writer, tmp_path):
+    from titan_hcl.api import synthesis_engram_handlers as h
+    from titan_hcl.synthesis.engram_store import _EDGES_SNAPSHOT_NAME
+
+    store = _store(writer, 3)
+    snap = str(tmp_path / "spine_snapshot.json")
+    store.export_snapshot(snap)
+    concepts = json.loads(open(snap).read())
+
+    edges, skew = h._load_edges(concepts, snap)
+    assert set(edges) == {"from", "into"}
+    assert skew is False
+
+    # a genuinely mismatched pair must be REPORTED, not silently joined
+    ef = tmp_path / _EDGES_SNAPSHOT_NAME
+    stale = json.loads(ef.read_text())
+    stale["snapshot_id"] = 1.0
+    ef.write_text(json.dumps(stale))
+    h._SNAPSHOT_CACHE.clear()
+    _edges, skew2 = h._load_edges(concepts, snap)
+    assert skew2 is True, (
+        "concepts and edges from different generations were joined without "
+        "anyone noticing")
+
+
+def test_pre_split_snapshot_still_works(writer, tmp_path):
+    """A snapshot written before the split carries edges inline. The reader
+    must keep honouring it — the file on disk outlives the deploy."""
+    from titan_hcl.api import synthesis_engram_handlers as h
+
+    legacy = {"version": 1, "concepts": [],
+              "composition_edges": {"from": [["a", 1], ["b", 1]], "into": []}}
+    edges, skew = h._load_edges(legacy, str(tmp_path / "spine_snapshot.json"))
+    assert edges == legacy["composition_edges"]
+    assert skew is False
+
+
+def test_a_failed_edge_write_does_not_publish_a_torn_pair(writer, tmp_path, monkeypatch):
+    """Edges are written FIRST and concepts last, so concepts is the commit
+    point. If the edge write fails, no concepts file may claim that
+    generation — a reader would join fresh concepts to stale edges forever."""
+    import titan_hcl.synthesis.engram_store as es
+
+    store = _store(writer, 3)
+    snap = str(tmp_path / "spine_snapshot.json")
+    monkeypatch.setattr(es, "_atomic_write_json", lambda p, d: False)
+    n = store.export_snapshot(snap)
+    assert n == 0
+    assert not os.path.exists(snap), (
+        "a concepts file was published even though its edge file failed to "
+        "write — that is the torn pair the write order exists to prevent")
