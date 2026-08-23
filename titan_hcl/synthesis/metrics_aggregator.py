@@ -95,6 +95,9 @@ class MetricsAggregator:
         self._latency_ring = latency_ring
         self._chi_provider = chi_stats_provider
         self._top_n = int(groundedness_top_n)
+        #: (mtime_ns, size) of the spine snapshot the cached heatmap came from.
+        self._g_cache_key = None
+        self._g_cache_val: dict = {"available": False}
 
     # ── bundle ────────────────────────────────────────────────────────
 
@@ -152,7 +155,30 @@ class MetricsAggregator:
         with open(path, "r") as f:
             return json.load(f)
 
+    def _spine_identity(self):
+        """(mtime_ns, size) of the spine snapshot, or None if absent."""
+        try:
+            st = os.stat(self._spine_path)
+        except OSError:
+            return None
+        return (st.st_mtime_ns, st.st_size)
+
     def _groundedness(self) -> dict:
+        # ── parse the 28.9 MB spine ONLY when it has actually changed ──────
+        # `json.load` holds the GIL for the WHOLE parse, so every call froze
+        # every Python thread in the synthesis process — the writer and the
+        # heartbeat included. Measured 2026-08-23 on T1: 19,382 concepts +
+        # 182,654 composition edges = 28.9 MB, 2.14 s to parse on a quiet box
+        # and 5.5–24.5 s under real load, run EVERY export pass (~60 s) to
+        # produce a top-50 heatmap. The spine export is throttled to ~4 min,
+        # so three of every four parses re-read a byte-identical file.
+        #
+        # The CACHED VALUE is the small derived dict, never the parsed spine:
+        # holding ~200 MB of Python objects to avoid a parse would trade a CPU
+        # problem for a memory one on a box that has neither to spare.
+        _ident = self._spine_identity()
+        if _ident is not None and _ident == self._g_cache_key:
+            return self._g_cache_val
         spine = self._read_json(self._spine_path)
         if not spine:
             return {"available": False}
@@ -173,8 +199,14 @@ class MetricsAggregator:
             })
         rows = [r for r in rows if r["groundedness"] is not None]
         rows.sort(key=lambda r: r["groundedness"], reverse=True)
-        return {"available": True, "count": len(rows),
-                "heatmap": rows[: self._top_n]}
+        out = {"available": True, "count": len(rows),
+               "heatmap": rows[: self._top_n]}
+        # Cache the SMALL derived dict against the file identity we parsed.
+        # `spine` and `rows` go out of scope here and are collected — only
+        # `out` (top-N) is retained.
+        if _ident is not None:
+            self._g_cache_key, self._g_cache_val = _ident, out
+        return out
 
     def _skill_library(self) -> dict:
         snap = self._read_json(self._skills_path)
