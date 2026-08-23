@@ -41,7 +41,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterable, Optional, Protocol
 
-from titan_hcl.synthesis.writer import READ, on_writer, resolve_writer
+from titan_hcl.synthesis.writer import WRITE, READ, on_writer, resolve_writer
 from titan_hcl.synthesis.grounding_combiner import GroundingCombiner
 from titan_hcl.utils.silent_swallow import swallow_warn
 
@@ -58,6 +58,17 @@ logger = logging.getLogger(__name__)
 # to tick, so the per-chunk GIL-hold is bounded to ~one chunk's work (ms) — well
 # under the ~1s shm_pid_dead threshold — at ANY spine size or load. These yield
 # points are the designated progress-counter sites for the GIL-free liveness RFP.
+#: Rows per writer op in the population-groundedness recompute. The whole
+#: 19k-row write used to be ONE op holding the single writer thread for 366 s
+#: (measured T1 2026-08-23), so nothing else — the nightly fork GC included —
+#: could be scheduled for six minutes. Chunking does not make the total work
+#: smaller; it makes the thread INTERRUPTIBLE, which is the part that matters.
+_GROUNDEDNESS_WRITE_CHUNK = 500
+#: A percentile blend nudges nearly every scalar, so an exact-equality skip
+#: would skip almost nothing. This epsilon is what makes "did it actually
+#: change?" a meaningful question — currently MEASURED, not acted on.
+_GROUNDEDNESS_EPSILON = 1e-4
+
 _EXPORT_YIELD_EVERY = 256    # rows between GIL yields
 _EXPORT_YIELD_S = 0.0005     # tiny sleep — guarantees a GIL-release window
 
@@ -747,7 +758,13 @@ class EngramStore:
             return 0.0
         return new_value if updated else 0.0
 
-    @on_writer
+    @on_writer(READ)
+    def _read_population_axes(self) -> list[dict]:
+        """The read half of the population recompute — the only part that needs
+        the writer thread up front. Split out so the percentile blend, the
+        per-row callbacks and the batch assembly can run on the CALLER."""
+        return self._graph.spine_read_engram_axes()
+
     def recompute_population_groundedness(
         self,
         fluent_lookup: Optional[Callable[[str, int], Optional[float]]] = None,
@@ -765,8 +782,9 @@ class EngramStore:
         recall-citation rate over the stored `axis_fluent` so the 4th axis varies and
         enters the blend; `axes_sink(rows)` receives the final per-Engram axes for the
         recall-event snapshot cache. Both optional/soft — None = §7.D behaviour."""
+        # ── handle op #1: the read, on the writer thread ────────────────
         try:
-            rows = self._graph.spine_read_engram_axes()
+            rows = self._read_population_axes()
         except Exception as e:
             logger.warning("[EngramStore] recompute_population: read axes failed: %s", e)
             return 0
@@ -797,27 +815,44 @@ class EngramStore:
             scalars = {r["key"]: self._combiner.score(r) for r in rows}
         else:
             scalars = reduce_population_to_scalars(rows, self._blend)
-        n = 0
+        # ── still on the CALLER thread: assemble the write batch ────────
+        # Also MEASURES how many scalars actually moved. Not acted on yet: a
+        # percentile blend perturbs nearly every value, so whether skipping is
+        # worth anything is an empirical question, and guessing at it is how
+        # this arc lost two days. Log the number, decide from the number.
+        pending: list[tuple] = []
+        changed = 0
         for r in rows:
             sc = scalars.get(r["key"])
             if sc is None:
                 continue
             # Persist the backfilled axis_used + live fluent alongside the new
-            # scalar (one write per row).
+            # scalar.
             axes: dict = {}
             if r.get("_backfill_used"):
                 axes["used"] = r["used"]
             if r.get("_fluent_updated"):
                 axes["fluent"] = r["fluent"]
+            if (abs(float(sc) - float(r.get("groundedness") or 0.0))
+                    > _GROUNDEDNESS_EPSILON) or axes:
+                changed += 1
+            pending.append((r["concept_id"], int(r["version"]), float(sc),
+                            axes or None))
+
+        # ── handle ops #2..N: the writes, CHUNKED so the thread stays
+        #    interruptible. One 19k-row op blocked everything for 366 s.
+        n = 0
+        _w = self._db_writer
+        for i in range(0, len(pending), _GROUNDEDNESS_WRITE_CHUNK):
+            chunk = pending[i:i + _GROUNDEDNESS_WRITE_CHUNK]
             try:
-                if self._graph.spine_update_groundedness(
-                        r["concept_id"], int(r["version"]), float(sc),
-                        axes=(axes or None)):
-                    n += 1
+                n += _w.submit_sync(
+                    lambda c=chunk: self._graph.spine_update_groundedness_bulk(c),
+                    op_class=WRITE)
             except Exception as e:
                 logger.warning(
-                    "[EngramStore] recompute_population: update %s v%s failed: %s",
-                    r["concept_id"], r["version"], e)
+                    "[EngramStore] recompute_population: write chunk %d-%d "
+                    "failed: %s", i, i + len(chunk), e)
         # §7.E.0 — denormalize the fresh axes for the recall-event snapshot cache.
         if axes_sink is not None:
             try:
@@ -833,8 +868,12 @@ class EngramStore:
                              key="synthesis.engram_store.axes_sink_soft_fail", throttle=100)
         logger.info(
             "[EngramStore] population groundedness recomputed: %d/%d Engrams "
-            "(percentile-blend, §7.D%s)", n, len(rows),
-            "; fluent live" if fluent_lookup is not None else "")
+            "(percentile-blend, §7.D%s) — %d/%d scalars actually MOVED "
+            "(|Δ|>%.0e); writes chunked %d/op",
+            n, len(rows),
+            "; fluent live" if fluent_lookup is not None else "",
+            changed, len(pending), _GROUNDEDNESS_EPSILON,
+            _GROUNDEDNESS_WRITE_CHUNK)
         return n
 
     def train_grounding_combiner(self, events: Iterable[tuple]) -> dict:

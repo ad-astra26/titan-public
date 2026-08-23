@@ -1218,6 +1218,52 @@ class TitanKnowledgeGraph:
             )
             return False
 
+    def spine_update_groundedness_bulk(
+        self, updates: "list[tuple]",
+    ) -> int:
+        """Bulk variant of :meth:`spine_update_groundedness` for the population
+        recompute. `updates` = [(concept_id, version, groundedness, axes|None), …].
+        Returns the number of rows written.
+
+        **Deliberately SKIPS the per-row existence pre-check** the single-row
+        method does. That check is a SECOND Kuzu round-trip answering a question
+        the caller already knows the answer to: the population recompute has
+        just READ these exact rows in the same pass, so every pk is known to
+        exist. Paying for it doubled the query count — measured 2026-08-23 on
+        T1, `recompute_population_groundedness` issued ~38,750 Kuzu queries for
+        19,375 rows and held the single writer thread for **366 seconds**, which
+        is why nothing else (the nightly fork GC included) could be scheduled
+        (BUG-WRITER-OPS-AVERAGE-10-SECONDS-20260823).
+
+        The single-row method keeps its check: its callers use the False return
+        to distinguish "missing row" from "written", and they update one row at
+        a time where a second query is cheap. Verified 2026-08-23 that the three
+        `spine_update_groundedness` call sites in engram_store do NOT branch on
+        the bulk path's return beyond counting it."""
+        n = 0
+        for concept_id, version, new_groundedness, axes in updates:
+            try:
+                pk = self._spine_pk(concept_id, int(version))
+                set_clause = "SET c.groundedness = $g"
+                params = {"pk": pk, "g": float(new_groundedness)}
+                if axes:
+                    for col, key in (("axis_used", "used"),
+                                     ("axis_verified", "verified"),
+                                     ("axis_felt", "felt"),
+                                     ("axis_fluent", "fluent")):
+                        if key in axes and axes[key] is not None:
+                            ph = "ax_" + key
+                            set_clause += f", c.{col} = ${ph}"
+                            params[ph] = float(axes[key])
+                self._conn.execute(
+                    f"MATCH (c:Engram {{pk: $pk}}) {set_clause}", params)
+                n += 1
+            except Exception as e:
+                logger.warning(
+                    "[KnowledgeGraph] spine_update_groundedness_bulk(%s,v%s) "
+                    "failed: %s", concept_id, version, e)
+        return n
+
     def spine_read_engram_axes(self) -> list[dict]:
         """Read every Engram's 4 raw grounding axes + the current `groundedness`
         for the §7.D population percentile-blend recompute (groundedness is the
