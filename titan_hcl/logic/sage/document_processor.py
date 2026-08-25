@@ -5,7 +5,7 @@ The Document Intelligence Engine for Titan V2.0 Step 5 (The Stealth-Sage).
 
 Downloads documents (.pdf, .docx, .pptx, .xlsx) to a temporary "Safe-Room" directory,
 parses them using the Unstructured library, distills the content via a local Ollama
-phi3:mini model, and immediately deletes the temp file. Enforces sequential processing
+Ollama Cloud model, and immediately deletes the temp file. Enforces sequential processing
 via asyncio.Queue to prevent CPU spike on the VPS (load average guard).
 """
 
@@ -28,7 +28,7 @@ _MAX_CONTENT_CHARS = 8_000
 # Supported document extensions
 _DOC_EXTENSIONS = {".pdf", ".docx", ".pptx", ".xlsx"}
 
-# Dedicated phi3:mini prompt for document analysis (production-grade)
+# Dedicated document-analysis prompt, run on Ollama Cloud (production-grade)
 _DOCUMENT_PROMPT_TEMPLATE = (
     "You are the Titan's Document Analyzer. "
     "Below are raw elements extracted from a document. "
@@ -52,7 +52,7 @@ class DocumentProcessor:
 
     Integrates:
         - Unstructured (auto-detect PDF/DOCX/PPTX/XLSX)
-        - Ollama phi3:mini (local LLM summarization)
+        - Ollama Cloud (LLM summarization; see _distill_with_ollama)
     """
 
     def __init__(

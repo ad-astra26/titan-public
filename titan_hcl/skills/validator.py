@@ -2,7 +2,7 @@
 skills/validator.py — 3-layer security validation for skill files.
 
 Layer 1: Static analysis (regex patterns for suspicious content)
-Layer 2: LLM analysis (local phi3:mini safety scoring)
+Layer 2: LLM analysis (Ollama Cloud safety scoring)
 Layer 3: Guardian check (existing SageGuardian 3-tier safety)
 
 Risk scores: 0-3 = ALLOW, 4-6 = WARN (user confirms), 7-10 = BLOCK
@@ -95,7 +95,7 @@ class SkillValidator:
     3-layer security validator for skill files.
 
     Layer 1: Static regex pattern matching (instant, zero-cost)
-    Layer 2: LLM analysis via local Ollama phi3:mini (fast, free)
+    Layer 2: LLM analysis via Ollama Cloud (see _llm_analysis)
     Layer 3: SageGuardian 3-tier safety check (semantic + heuristic)
     """
 
@@ -135,7 +135,7 @@ class SkillValidator:
                            filename, static_score, flags)
             return result
 
-        # Layer 2: LLM analysis (local Ollama — free, fast)
+        # Layer 2: LLM analysis (Ollama Cloud; skipped when no client is wired)
         llm_result = await self._llm_analysis(content)
         result.llm_analysis = llm_result
 

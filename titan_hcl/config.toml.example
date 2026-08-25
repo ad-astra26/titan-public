@@ -47,11 +47,12 @@ firecrawl_api_key = "YOUR_FIRECRAWL_KEY"
 # Research Proxy — Optional proxy for anonymous research; empty uses your server.
 webshare_rotating_url = ""  # http://USER:PASS@rotating.proxy.webshare.io:80/
 
-# --- Local Inference (Ollama) ---
-# Local AI Address — Address of the on-device model used for summaries.
-ollama_host = "http://localhost:11434"
-# Summary Model — Which model Titan uses to summarize documents.
-ollama_model = "deepseek-v3.1:671b"
+# --- Local Inference (Ollama) — REMOVED 2026-08-25 ---
+# The local Ollama daemon was uninstalled from the T1 box: it had served ZERO
+# inference in 30 days. Titan's summaries//skill-scoring/haiku all run on Ollama
+# CLOUD (see [inference] ollama_cloud_*), which calls https://ollama.com/v1
+# DIRECTLY — it never proxied through localhost:11434. The keys `ollama_host`
+# and `ollama_model` are deleted rather than blanked: they had no live reader.
 
 # --- Resource Management ---
 # Research Load Limit — Skips deep research when the server is too busy.
@@ -140,7 +141,9 @@ keepalive_scale_with_load = true         # warm ~recent-peak in_flight units (no
 ladder_warm_cap         = 8              # max concurrent warm pings per tick
 # Phase B — bandit router (NOT YET LIVE — leave false until Phase B ships)
 router_enabled          = false
-model_ladder            = ["gemma4:31b", "ministral-3:14b", "gemini-3-flash-preview"]
+model_ladder            = ["gemma4:31b", "gpt-oss:20b"]
+# retired-ok: ministral-3:14b and gemma3:12b were the previous ladder arms; the
+# provider retired both on 2026-07-15 (410 Gone). Named here as history only.
 # composite-reward weights (chat = latency-tight; task = quality-tight)
 w_latency_chat = 0.6
 w_quality_chat = 0.3
@@ -356,8 +359,9 @@ epoch_retention = 30
 eureka_retention = 20
 # NFT Art — Builds high-res composite art for NFT minting.
 nft_composite_enabled = true
-# Poetry Model — Model used to write haiku and reflections.
-ollama_model = "deepseek-v3.1:671b"
+# Poetry Model — REMOVED 2026-08-25: this key had NO reader anywhere in the
+# codebase (traced: zero hits for expressive.ollama_model). Haiku/reflections
+# resolve their model through [inference] ollama_cloud_* like everything else.
 
 [audio]
 # --- Titan Audio Generation ---
