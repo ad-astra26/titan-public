@@ -209,18 +209,54 @@ class TestBadRegex:
 
 
 class TestProviderResolveModelClass:
-    def test_ollama_resolves_fast_light_heavy(self):
+    def _provider_with_catalogue(self, cfg, live):
+        """A provider whose live catalogue is injected — no network in a unit test."""
         from titan_hcl.inference.ollama_cloud import OllamaCloudProvider
+        from titan_hcl.inference.model_resolver import LiveModelResolver
+        p = OllamaCloudProvider(cfg)
+        p._resolver = LiveModelResolver(fetch=lambda: list(live))
+        return p
+
+    def test_ollama_resolves_fast_light_heavy(self):
+        """Tiers resolve against the LIVE catalogue, not verbatim from config.
+
+        REWRITTEN 2026-08-25. This used to assert the config value came back unchanged, with
+        `gemma3:4b` and `deepseek-v3.1:671b` as fixtures — both since retired by the provider. That
+        contract is exactly what let a dead tag sit in `ollama_cloud_fast_model` while every
+        fast-tier call returned HTTP 410 Gone.
+        """
         cfg = {
             "ollama_cloud_api_key": "test",
-            "ollama_cloud_fast_model": "gemma3:4b",
-            "ollama_cloud_light_model": "gemma4:31b",
-            "ollama_cloud_heavy_model": "deepseek-v3.1:671b",
+            "ollama_cloud_fast_models": ["gemma4:31b"],
+            "ollama_cloud_light_models": ["gemma4:31b"],
+            "ollama_cloud_heavy_models": ["qwen3.5:397b", "gemma4:31b"],
         }
-        p = OllamaCloudProvider(cfg)
-        assert p.resolve_model_class("fast") == "gemma3:4b"
+        p = self._provider_with_catalogue(cfg, ["gemma4:31b", "qwen3.5:397b"])
+        assert p.resolve_model_class("fast") == "gemma4:31b"
         assert p.resolve_model_class("light") == "gemma4:31b"
-        assert p.resolve_model_class("heavy") == "deepseek-v3.1:671b"
+        assert p.resolve_model_class("heavy") == "qwen3.5:397b"
+
+    def test_ollama_REFUSES_a_tier_pinned_to_a_retired_model(self):
+        """🚨 The anti-regression for the 2026-08-25 incident.
+
+        A tier whose only candidate is gone must RAISE — never return the dead tag, and never
+        silently substitute a live one. A quiet downgrade means Titan reasons with the wrong brain
+        while every metric still reads green.
+        """
+        import pytest
+        from titan_hcl.inference.model_resolver import ModelUnavailable
+        # NOTE the empty legacy key. `_as_candidates` appends `ollama_cloud_fast_model` as a
+        # last-resort candidate, and its module default is a live model — so a tier is only in
+        # TOTAL failure once that safety net is empty too. That net is a CONFIGURED fallback, not
+        # a silent substitution, which is why it is allowed to exist.
+        cfg = {"ollama_cloud_api_key": "test",
+               "ollama_cloud_fast_models": ["gemma3:4b"],
+               "ollama_cloud_fast_model": ""}
+        p = self._provider_with_catalogue(cfg, ["gemma4:31b"])
+        with pytest.raises(ModelUnavailable) as e:
+            p.resolve_model_class("fast")
+        assert "fast" in str(e.value)          # names the tier
+        assert "gemma4:31b" in str(e.value)    # tells the operator what IS live
 
     def test_ollama_unknown_class_falls_back_to_default(self):
         from titan_hcl.inference.ollama_cloud import OllamaCloudProvider

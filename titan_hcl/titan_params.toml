@@ -3367,7 +3367,9 @@ metrics_snapshot_enabled      = true   # emit synthesis_metrics_snapshot.json
 enabled            = true     # master switch for the whole backstop
 prehook_force      = true     # PreHook: run the tool BEFORE the LLM, inject verdict
 posthook_backstop  = true     # OVG PostHook: salvage a missed call after the LLM
-router_model_class = "fast"   # gemma3:4b — lean, no persona; only runs on gated turns
+router_model_class = "fast"   # lean, no persona; only on gated turns. The concrete model is
+                              # resolved LIVE from [inference] ollama_cloud_fast_models —
+                              # naming a tag here is how gemma3:4b outlived its retirement.  # retired-ok: cautionary note
 router_timeout_s   = 12.0     # soft cap on the fast-model router call
 # Backstop action: "execute" — the fast-model router emits the exact code and we
 # run it through the coding_sandbox ToolPlug deterministically (anchors a

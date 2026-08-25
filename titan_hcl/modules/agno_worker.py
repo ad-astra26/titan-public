@@ -464,7 +464,7 @@ def _compute_session_heaviness(worker_plugin, goal_signal=""):
 # pitch Compare-mode fan-out on its OWN model → the three simultaneous requests
 # land on three separate Ollama Cloud pools (no contention) and show three
 # distinct perspectives. All verified servable + fast (gemma4:31b 0.7s,
-# ministral-3:8b 1.1s, gemma3:4b 1.1s). Keyed on the box's titan_id (the pitch
+# ministral-3:8b 1.1s, gemma3:4b 1.1s). Keyed on the box's titan_id (the pitch  # retired-ok: a latency measurement from when those models existed
 # Compare UI is inherently the three named Titans); a per-box [inference]
 # pitch_model config value overrides; an unknown titan_id → gemma4:31b.
 _PITCH_MODEL_BY_TITAN = {
@@ -480,7 +480,7 @@ _PITCH_MODEL_BY_TITAN = {
     "T3": "gemma4:31b",        # flagship — ~5s warm (was gpt-oss:20b = 33-44s, dropped)
 }
 # Rejected after the 2026-06-25 quality pass: ministral-3:8b (slow+verbose),
-# gemma3:4b (low quality — tripped the OVG injection guard), gemma3:27b (20s),
+# gemma3:4b (low quality — tripped the OVG injection guard), gemma3:27b (20s),  # retired-ok: rejection note — the WHY is worth keeping
 # glm-5 (empty), gemini-3-flash-preview (weak/short raw — revisit in-context).
 # NEVER use the heavy reasoning models here (mistral-large-3:675b
 # / qwen3.5:397b) — they are 90s+ and unusable for a live demo.

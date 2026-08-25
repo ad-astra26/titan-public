@@ -81,7 +81,7 @@ def _parse(text: str) -> RouteDecision:
 
 class ToolRouter:
     """Fast-model code router. Reuses the worker's inference provider; calls the
-    'fast' model class (gemma3:4b by default). Soft-fails to a no-tool decision
+    'fast' model class (resolved live per [inference] ollama_cloud_fast_models). Soft-fails to a no-tool decision
     so the chat path never breaks on a router hiccup."""
 
     def __init__(self, provider, model_class: str = "fast", timeout: float = 12.0):

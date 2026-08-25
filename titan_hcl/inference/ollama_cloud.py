@@ -28,6 +28,11 @@ from typing import AsyncIterator, Any, Optional
 
 import httpx
 
+from titan_hcl.inference.model_resolver import (  # noqa: E402
+    LiveModelResolver,
+    ModelUnavailable,
+)
+
 from .base import InferenceProvider
 from titan_hcl.params import get_params
 
@@ -79,6 +84,24 @@ TASK_MODEL_MAP: dict[str, str] = {
 }
 
 _DEFAULT_MODEL = _LIGHT_MODEL
+
+
+def _as_candidates(listed, legacy) -> list[str]:
+    """Ordered candidates for one tier: the explicit list, else the legacy single key.
+
+    Kept permissive on shape because operators edit this file by hand — a bare string is treated
+    as a one-element list rather than iterated character by character.
+    The legacy single key is appended LAST as a configured safety net, so an operator who has not
+    migrated to `*_models` keeps working. That is deliberate and is NOT the silent-substitution the
+    resolver bans: it is a value someone put in config, tried in a documented order, and it still
+    has to resolve against the live list like any other candidate.
+    """
+    if isinstance(listed, str):
+        listed = [listed]
+    out = [str(x).strip() for x in (listed or []) if str(x).strip()]
+    if legacy and str(legacy).strip() and str(legacy).strip() not in out:
+        out.append(str(legacy).strip())
+    return out
 
 
 def get_model_for_task(task_name: str) -> str:
@@ -137,6 +160,24 @@ class OllamaCloudProvider(InferenceProvider):
             "light": cfg.get("ollama_cloud_light_model", _LIGHT_MODEL),
             "heavy": cfg.get("ollama_cloud_heavy_model", _HEAVY_MODEL),
         }
+        # ── Live model resolution (2026-08-25) ──────────────────────────────
+        # A PINNED tag rots. `ollama_cloud_fast_model` sat at "gemma3:4b" after the  # retired-ok: the incident record
+        # provider retired it, so every fast-tier call returned HTTP 410 Gone and
+        # nothing said so — the client retried a corpse with backoff while
+        # resolve_model_class() silently fell back to self.id.
+        #
+        # Each tier may now name an ORDERED CANDIDATE LIST (`*_models`), falling
+        # back to the single legacy `*_model` key. Resolution is: per-tier list
+        # first, then per-family (a bare family resolves only if it matches exactly
+        # ONE live id) — and if nothing resolves, it RAISES. See model_resolver.py.
+        self._model_class_candidates = {
+            tier: _as_candidates(
+                cfg.get(f"ollama_cloud_{tier}_models"),
+                self._model_class_map.get(tier),
+            )
+            for tier in ("fast", "light", "heavy")
+        }
+        self._resolver = LiveModelResolver(fetch=self._fetch_live_models)
         self._cfg = cfg  # retained for get_agno_model()
         self._request_counts: dict[str, int] = {}
         self._total_tokens: dict[str, int] = {}
@@ -191,6 +232,39 @@ class OllamaCloudProvider(InferenceProvider):
         return self._admit_sem
 
     # ── Identity ──
+
+    # ── live model catalogue ────────────────────────────────────────────────
+    def _fetch_live_models(self) -> list[str]:
+        """GET {base_url}/models — the provider's own list of what exists TODAY.
+
+        Deliberately synchronous and short-timeout: it runs once per cache lifetime, off the hot
+        path, and a resolver that awaited would force every caller to be async.
+        """
+        r = httpx.get(
+            f"{self._base_url}/models",
+            headers={"Authorization": f"Bearer {self._api_key}"},
+            timeout=20.0,
+        )
+        r.raise_for_status()
+        return [m["id"] for m in (r.json().get("data") or []) if m.get("id")]
+
+    def resolve_model_class(self, model_class: str) -> str:
+        """Tier → a model the provider ACTUALLY offers today.
+
+        🚨 Overrides the base implementation deliberately. The base does
+        `_model_class_map.get(model_class, self.id)` — a SILENT fallback, which is how a retired
+        tag survived unnoticed. Here an unresolvable tier RAISES `ModelUnavailable`, naming the
+        tier, what was tried, and what is live.
+        """
+        cands = getattr(self, "_model_class_candidates", {}).get(model_class)
+        if not cands:
+            # Unknown class: keep the base behaviour rather than inventing one.
+            return super().resolve_model_class(model_class)
+        return self._resolver.resolve(model_class, cands)
+
+    def invalidate_model_cache(self) -> None:
+        """Drop the cached catalogue — call on a 404/410 so a retirement self-heals."""
+        self._resolver.invalidate()
 
     @property
     def id(self) -> str:
