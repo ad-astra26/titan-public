@@ -28,6 +28,48 @@ from titan_hcl.utils.silent_swallow import swallow_warn
 
 logger = logging.getLogger(__name__)
 
+# ── X note-tweet capability (2026-08-25) ─────────────────────────────────────────────
+#: X's plain-tweet ceiling. Above this, a post must be sent as a NOTE TWEET, which the
+#: account can only publish with X Premium / Twitter Blue.
+NOTE_TWEET_THRESHOLD = 280
+
+
+def may_send_note_tweet(config: dict, x_len: int) -> bool:
+    """May THIS account publish a note tweet of this length?
+
+    🚨 THE 375-FAILURE BUG. `is_note_tweet` used to be plain `x_len > 280`, with the account's
+    capability implied only by `max_post_length = 4000` and its comment *"X Premium"*. The account
+    had no Premium, so every post over 280 characters was refused:
+
+        HTTP 200 {'status':'error','code':37,
+                  'message':'Authorization: Twitter Blue claim is not enabled for note tweet'}
+
+    375 consecutive failures, 0 verified posts in 6 h. A CAPABILITY encoded as a LENGTH is a fact
+    nothing can test and nothing can contradict; as a named flag it has one home.
+
+    FAILS CLOSED: anything that is not exactly `True` is not Premium, so a missing key — or a
+    truthy string like `"no"` — cannot silently re-enable the state that caused the outage.
+    """
+    if config.get("x_premium_enabled") is not True:
+        return False
+    return x_len > NOTE_TWEET_THRESHOLD
+
+
+def effective_max_post_length(config: dict) -> int:
+    """The post-length ceiling this ACCOUNT can actually publish.
+
+    Derived from the capability rather than asserted beside it: without Premium the ceiling is the
+    plain-tweet limit no matter what `max_post_length` says, because a longer post cannot be sent
+    at all. A *smaller* configured value still wins — the capability caps the maximum, it never
+    raises a lower operator choice.
+    """
+    configured = int(config.get("max_post_length", 500) or 500)
+    if config.get("x_premium_enabled") is not True:
+        return min(configured, NOTE_TWEET_THRESHOLD)
+    return configured
+
+
+
 # ── Dataclasses ─────────────────────────────────────────────────────
 
 @dataclass
@@ -2781,7 +2823,7 @@ class SocialXGateway:
     def _quality_gate(self, text: str, post_type: str,
                       config: dict) -> tuple[bool, str]:
         """Validate post before sending."""
-        max_len = config.get("max_post_length", 500)
+        max_len = effective_max_post_length(config)
         x_len = self._x_char_count(text)
         if x_len > max_len and post_type != self.PT_EUREKA_THREAD:
             return False, f"Too long: {x_len} X-chars (max {max_len})"
@@ -3076,7 +3118,7 @@ class SocialXGateway:
                              catalyst: dict, context: PostContext,
                              config: dict) -> str:
         """Assemble final tweet: clean → truncate → style → tag → signature → URL."""
-        max_len = config.get("max_post_length", 500)
+        max_len = effective_max_post_length(config)
 
         # 0. Strip LLM-leaked metadata from generated text
         raw_text = self._strip_llm_metadata(raw_text)
@@ -3971,7 +4013,7 @@ class SocialXGateway:
         #     is_note_tweet=True enables Premium long-form posts (>280 chars)
         x_len = self._x_char_count(final_text)
         payload = {"tweet_text": final_text, "media_ids": media_ids,
-                   "is_note_tweet": x_len > 280}
+                   "is_note_tweet": may_send_note_tweet(config, x_len)}
         if quoted_tweet_id:
             # Quote the source post so it embeds as a card (Maker 2026-05-30).
             # Live test proved `quote_tweet_id` does NOT embed on twitterapi.io
@@ -4314,7 +4356,7 @@ class SocialXGateway:
             "twitter/create_tweet_v2", method="POST",
             payload={"tweet_text": reply_text, "media_ids": [],
                      "reply_to_tweet_id": context.reply_to_tweet_id,
-                     "is_note_tweet": _reply_x_len > 280},
+                     "is_note_tweet": may_send_note_tweet(config, _reply_x_len)},
             session=context.session, proxy=context.proxy,
             api_key=context.api_key,
         )
