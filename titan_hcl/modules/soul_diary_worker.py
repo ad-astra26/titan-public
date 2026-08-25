@@ -833,14 +833,29 @@ def soul_diary_worker_main(recv_queue, send_queue, name: str,
         except Exception:  # noqa: BLE001
             pass
 
-        if msg_type == bus.MODULE_PROBE_REQUEST:
+        if msg_type == bus.MODULE_PROBE_REQUEST and _state_writer is not None:
             try:
                 from titan_hcl.core.probe_dispatcher import handle_module_probe_request
+                # 🚨 `state_writer` IS THE POINT OF THIS CALL. probe_dispatcher.py:155-157 is what
+                # advances the SHM lifecycle `booted -> running`; without it the module heartbeats
+                # perfectly while `running_at` stays 0.0 and readiness reports it forever booting.
+                #
+                # Until 2026-08-25 this passed neither `state_writer` nor the required `probe_fn`,
+                # plus a `ready=` that is not a parameter at all — so every probe raised TypeError
+                # inside the `except` below and soul_diary sat in `booted` for 387 minutes while
+                # looking healthy from every other angle.
                 handle_module_probe_request(
-                    msg, send_queue=send_queue, module_name=name,
-                    ready=_WORKER_READY)
-            except Exception:  # noqa: BLE001
-                pass
+                    msg,
+                    probe_fn=None,
+                    send_queue=send_queue,
+                    module_name=name,
+                    state_writer=_state_writer,
+                )
+            except Exception as _probe_err:  # noqa: BLE001
+                # Was a bare `pass`, which is how a TypeError went unheard for hours. A swallowed
+                # exception in a lifecycle handler must at least say so.
+                logger.warning(
+                    "[soul_diary] MODULE_PROBE_REQUEST handler failed: %s", _probe_err)
             continue
 
         if msg_type == bus.MODULE_SHUTDOWN:
