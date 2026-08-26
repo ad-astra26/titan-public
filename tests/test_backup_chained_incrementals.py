@@ -91,6 +91,20 @@ class _PhaseBBackup(RebirthBackup):
         self._mirror = mirror_dir
         self._titan_id = "T1"
         self._full_config = full_config or {"backup": {"chained_incrementals": chained}}
+        # 🚨 THE `chained` PARAMETER WAS DEAD, AND THAT MADE THESE TESTS LIE ABOUT THEIR OWN SETUP.
+        # `_chained_incrementals_enabled()` reads the AMBIENT runtime config via
+        # `get_params("backup")` — it never looks at `self._full_config`. So `chained=True` above
+        # configured nothing, and the flag the code actually saw came from `titan_hcl/config.toml`,
+        # which is GITIGNORED: present in the main checkout, ABSENT in every session worktree.
+        # `[V]` 2026-08-26, same commit, same command:
+        #     main checkout   → 18 passed
+        #     session worktree→  5 failed
+        # `_BACKUP_CHAINED_INCREMENTALS_DEFAULT` is False, so a worktree silently ran the FLAG-OFF
+        # branch and got `(None, None)` where the test asserts a self_heal baseline.
+        # ⚠️ That is a false RED for everyone following the mandated one-session-one-worktree
+        # workflow, and a false GREEN in the one checkout nobody is supposed to work in.
+        # Overriding the method — not the config dict — makes the test control what the code READS.
+        self._chained = bool(chained)
         self._store = store
         self.alerts: list[str] = []
         # Phase D (INV-BRS-7): the halt/force-baseline/mirror methods are now
@@ -104,6 +118,12 @@ class _PhaseBBackup(RebirthBackup):
         self._last_dry_run = None
         self._last_restore_test_date = None
         self._mirror_state = None
+
+    def _chained_incrementals_enabled(self) -> bool:
+        """The flag the precheck ACTUALLY reads. Production resolves it from the ambient
+        `get_params("backup")`; a test must not depend on whether a gitignored config.toml
+        happens to exist in the checkout it is running from."""
+        return self._chained
 
     def _save_backup_state(self):
         pass  # no-op: don't touch the real data/backup_state.json in unit tests
