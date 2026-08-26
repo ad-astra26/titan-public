@@ -311,8 +311,13 @@ def test_file_list_never_travels_on_the_command_line():
     mechanism instead.
     """
     src = PULLER.read_text(encoding="utf-8")
-    assert "ToBase64String" not in src, "the list is being passed through the command line again"
-    assert "[IO.File]::WriteAllText" in src, "the list must be written as a file"
+    # !! SCOPED TO THE STAGING BLOCK, NOT THE WHOLE FILE. The first version banned `ToBase64String`
+    # outright, which was right when it was written and became WRONG the moment `Invoke-Wsl` started
+    # base64-ing every command on purpose. A ban that broad stops describing the defect and starts
+    # blocking the fix for a different one -- it went red on a change that was strictly correct.
+    stage = src.split("$listBody = ", 1)[1].split("$rsyncFlags", 1)[0]
+    assert "ToBase64String" not in stage, "the file list is on the command line again"
+    assert "[IO.File]::WriteAllText" in stage, "the list must be written as a file"
     assert "UTF8Encoding $false" in src, "a BOM would corrupt the first path"
     assert "tr -d" in src, "a CR would make every path unfindable to rsync"
     # And the staged count is asserted, since a half-written list backs up half a tree silently.
