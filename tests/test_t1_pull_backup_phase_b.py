@@ -237,3 +237,66 @@ def test_tilde_is_resolved_once_not_escaped_per_callsite():
     assert "$Key    = Resolve-WslPath $Key" in src
     # The resolution must happen before the first consumer, or it resolves nothing.
     assert src.index("$Mirror = Resolve-WslPath") < src.index("$mirrorEsc = $Mirror")
+
+
+def test_installer_accepts_setup_and_forwards_it():
+    """The first command Maker typed was `Install-T1-Task.ps1 -Setup`, and it was REFUSED.
+
+    `-Setup` is a puller action, but "install" is the obvious script to reach for when setting up,
+    and `[CmdletBinding()]` rejects an undeclared parameter BEFORE the body runs -- so the script
+    could not even explain itself. The error named what was wrong and not what to do instead, at the
+    very first command of the install.
+
+    This is `F-148`'s shape, already paid for once on the mail/web puller: a script whose own
+    documented flow uses an argument its parameter binding refuses. Fixed the same way -- the
+    argument is made real and FORWARDED, so there is still exactly one `-Setup`.
+    """
+    pwsh = _pwsh()
+    if not pwsh:
+        pytest.skip("no pwsh on this box")
+    proc = subprocess.run(
+        [pwsh, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(INSTALLER),
+         "-Setup", "-Recipient", "age1" + "q" * 55],
+        capture_output=True, text=True, timeout=300, cwd=str(BACKUP_DIR),
+    )
+    out = proc.stdout + proc.stderr
+    assert "cannot be found that matches parameter name" not in out, "-Setup is still refused"
+    assert "Pull-T1-Backup.ps1" in out, "the forward must name where it went"
+    # It must actually REACH the puller, not merely print advice.
+    assert "checking this machine can pull T1" in out or "WSL is not available" in out
+
+
+def test_a_forward_that_cannot_launch_does_not_report_success():
+    """`exit $LASTEXITCODE` exits **0** when the variable was never set.
+
+    Found live: on a box with no `powershell.exe` the forward printed a hard error and still exited
+    0. A wrapper that cannot start the thing it wraps must never be the reason a caller believes the
+    backup is fine.
+    """
+    src = INSTALLER.read_text(encoding="utf-8")
+    assert "$global:LASTEXITCODE = $null" in src, "the stale value must be cleared before the call"
+    assert "if ($null -eq $LASTEXITCODE)" in src, "an unset exit code must be caught"
+    # And the engine is discovered, not hardcoded: 5.1 is powershell.exe, 7 is pwsh.
+    assert "(Get-Process -Id $PID).Path" in src
+
+
+def test_missing_wsl_is_a_sentence_not_a_stack_trace():
+    """`-Setup` exists to say what is missing, in a sentence.
+
+    With `$ErrorActionPreference = 'Stop'`, a non-existent `wsl.exe` is a TERMINATING error, so on a
+    machine without WSL the first check threw a red stack trace naming `Invoke-Wsl` and a line
+    number -- which reads as a broken script rather than a missing feature.
+    """
+    pwsh = _pwsh()
+    if not pwsh:
+        pytest.skip("no pwsh on this box")
+    if shutil.which("wsl.exe"):
+        pytest.skip("this box has wsl.exe, so the absent-WSL path cannot be exercised here")
+    proc = subprocess.run(
+        [pwsh, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(PULLER), "-Setup"],
+        capture_output=True, text=True, timeout=300, cwd=str(BACKUP_DIR),
+    )
+    out = proc.stdout + proc.stderr
+    assert "WSL is not available" in out, f"expected a plain message, got:\n{out[:600]}"
+    assert "Invoke-Wsl:" not in out, "still surfacing a PowerShell stack trace"
+    assert proc.returncode == 2, f"environment problem must exit 2, got {proc.returncode}"
