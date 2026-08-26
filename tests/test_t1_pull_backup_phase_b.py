@@ -347,3 +347,72 @@ def test_forced_command_dispatcher_fails_closed():
     assert "rrsync -ro" in body, "-ro is what refuses a write"
     # Matching a receiving rsync would permit writes; only --sender may pass.
     assert '"rsync --server --sender "*' in body
+
+
+def test_puller_reads_pull_policy_and_never_infers_it():
+    """RFP §6-Q1: the puller MUST NOT include the raw identity keypair.
+
+    The first version derived the decision from `secret_bearing` -- "it is secret, therefore encrypt
+    and pull" -- which satisfied its own rule and BROKE the ratified one. Maker's first real run
+    duly tried to ship `data/titan_identity_keypair.json` to a laptop.
+
+    `secret_bearing` says what a file CONTAINS. Whether to copy it is a POLICY, and a policy with no
+    home gets inferred -- differently, by each reader. So the policy lives in the inventory and is
+    read, never re-derived here.
+    """
+    src = PULLER.read_text(encoding="utf-8")
+    assert "$_.pull_policy -eq 'encrypt'" in src, "the encrypt set must come from the policy"
+    assert "$_.pull_policy -eq 'plain'" in src, "the bulk set must come from the policy"
+    assert "$_.pull_policy -eq 'exclude'" in src, "excluded items must be dropped explicitly"
+    assert "$_.secret_bearing }" not in src, "the puller is inferring policy from the property again"
+    # An inventory too old to carry the policy must STOP, never fall back to inference.
+    assert "predates" in src and "refusing rather than" in src
+
+
+def test_inventory_marks_the_keypair_exclude_and_genesis_encrypt():
+    """The asymmetry is the whole point, so it is asserted rather than described.
+
+    `genesis_record.json` IS pulled, encrypted -- it is needed, and encryption makes it safe
+    (Q1b + Q2). The keypair is NOT needed, so encryption would buy nothing and the copy would be
+    pure added exposure. "Encrypt everything secret" and "copy only what recovery needs" are
+    different rules, and only the second is correct here.
+    """
+    inv = REPO / "scripts" / "backup_inventory.py"
+    src = inv.read_text(encoding="utf-8")
+    assert "NEVER_PULL = {IDENTITY_KEYPAIR}" in src
+    assert "def _pull_policy" in src
+    assert '"pull_policy": _pull_policy(' in src
+    # genesis_record must NOT be in NEVER_PULL -- excluding it would be the opposite error.
+    never = src.split("NEVER_PULL = {", 1)[1].split("}", 1)[0]
+    assert "genesis_record" not in never
+
+
+def test_rsync_recurses_explicitly():
+    """`--files-from` turns recursion OFF and `-a` does not put it back.
+
+    Without an explicit `-r`, a DIRECTORY entry creates the directory and copies NONE of its
+    contents -- measured on a fixture: `f1.txt` landed and `sub/` arrived EMPTY. On the real tree
+    that is `studio_exports/` (8.9 GB of unregenerable output) arriving as an empty folder, reported
+    as a success. `--delete` also refuses to run without recursion, which is the loud half of the
+    same defect and the only half that showed.
+    """
+    src = PULLER.read_text(encoding="utf-8")
+    assert "-az -r --delete" in src, "recursion must be explicit alongside --files-from"
+
+
+def test_dispatcher_accepts_unquoted_cat_without_loosening_its_controls():
+    """PowerShell MANGLES embedded double quotes on the way to a native executable.
+
+    Measured: `ssh host 'cat "/path"' | age ...` reached bash as `\\`, so the remote command arrived
+    as an unquoted `cat /path` and the forced command refused it. Single quotes survive, which is
+    why the inventory call worked and this one did not.
+
+    Accepting both forms costs nothing: the safety was never in the quoting. It is in canonicalising
+    the path and re-checking it against the repo root.
+    """
+    sh = BACKUP_DIR / "t1_backup_shell.sh"
+    body = sh.read_text(encoding="utf-8")
+    assert "'cat '*)" in body, "the unquoted form must be accepted"
+    assert "readlink -f" in body, "canonicalisation is what actually refuses traversal"
+    for meta in ("';'*", "'|'*", "'&'*", "'<'*", "'>'*", "'$'*", "'`'*"):
+        assert meta in body, f"shell metacharacter {meta} is no longer refused"
