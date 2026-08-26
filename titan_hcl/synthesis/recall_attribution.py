@@ -334,15 +334,37 @@ class RecallAttribution:
                 return
 
             def _apply(chunk: list) -> int:
+                # 🚨 STAGE-THEN-SET, not row-at-a-time upsert. DuckDB is COLUMNAR: resolving a
+                # conflict per row is its worst case, and a set-based statement over a staged table
+                # is its best. `[V]` measured 2026-08-26 against this exact schema — the numbers
+                # are why this looks more complicated than an `ON CONFLICT`:
+                #     1 000 rows, all-insert : per-row 24.5 s · ON CONFLICT ~14 s · staged 1.27 s
+                #     4 000 rows, all-update : per-row 44.5 s · ON CONFLICT ~71 s · staged 5.50 s
+                # ⚠️ The `ON CONFLICT` form shipped earlier today (`01cc7184e`) was **0.5-0.8x — i.e.
+                # SLOWER than the per-row loop it replaced**, and it reached production because its
+                # tests asserted CORRECTNESS and STATEMENT COUNT but never SPEED. Fewer statements
+                # is not the same claim as faster, and I had measured the Kuzu side while merely
+                # assuming this one.
+                self._conn.execute(
+                    "CREATE OR REPLACE TEMP TABLE _axes_in ("
+                    " engram_id VARCHAR, version INTEGER, axis_used DOUBLE,"
+                    " axis_verified DOUBLE, axis_felt DOUBLE, axis_fluent DOUBLE)")
                 self._conn.executemany(
+                    "INSERT INTO _axes_in VALUES (?, ?, ?, ?, ?, ?)", chunk)
+                # UPDATE names ONLY the four axis columns — `surfaced_count`/`cited_count` are not
+                # ours and a statement that listed them would reset live counters every dream.
+                self._conn.execute(
+                    "UPDATE engram_recall_stats t SET axis_used = s.axis_used, "
+                    "axis_verified = s.axis_verified, axis_felt = s.axis_felt, "
+                    "axis_fluent = s.axis_fluent FROM _axes_in s "
+                    "WHERE t.engram_id = s.engram_id AND t.version = s.version")
+                self._conn.execute(
                     "INSERT INTO engram_recall_stats (engram_id, version, axis_used, "
-                    "axis_verified, axis_felt, axis_fluent) VALUES (?, ?, ?, ?, ?, ?) "
-                    "ON CONFLICT (engram_id, version) DO UPDATE SET "
-                    "axis_used = excluded.axis_used, "
-                    "axis_verified = excluded.axis_verified, "
-                    "axis_felt = excluded.axis_felt, "
-                    "axis_fluent = excluded.axis_fluent",
-                    chunk)
+                    "axis_verified, axis_felt, axis_fluent) "
+                    "SELECT s.engram_id, s.version, s.axis_used, s.axis_verified, "
+                    "s.axis_felt, s.axis_fluent FROM _axes_in s "
+                    "WHERE NOT EXISTS (SELECT 1 FROM engram_recall_stats t "
+                    "WHERE t.engram_id = s.engram_id AND t.version = s.version)")
                 return len(chunk)
 
             self._writer.submit_batch(payload, _apply, label="update_axes_cache")

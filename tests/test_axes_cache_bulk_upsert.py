@@ -143,3 +143,87 @@ def test_rows_without_a_concept_id_are_skipped_not_written():
     ra.update_axes_cache(rows)
     n = conn.execute("SELECT count(*) FROM engram_recall_stats").fetchone()[0]
     assert n == 2, f"expected the 2 valid rows only, got {n}"
+
+
+# ── the assertion whose ABSENCE let a regression ship ───────────────────────
+
+def test_the_write_is_SET_BASED_not_row_at_a_time():
+    """🚨 THE TEST THAT WAS MISSING, and its absence is why a slower implementation shipped.
+
+    On 2026-08-26 this method was 'fixed' with `executemany` + `ON CONFLICT`. Every test above
+    passed — the values were right, the counters survived, the statement count collapsed. And it was
+    **0.5-0.8x, i.e. SLOWER than the per-row loop it replaced**, which only showed up in production
+    telemetry as `update_axes_cache` jumping from 10.8 s to 119.3 s and becoming the top consumer.
+
+    **Fewer statements is not the same claim as faster.** DuckDB is columnar: resolving a conflict
+    per row is its worst case. The durable property is therefore not a count but a SHAPE — stage the
+    rows, then act on them as a set.
+    """
+    import ast
+    import inspect
+    import textwrap
+    from titan_hcl.synthesis import recall_attribution
+
+    # ⚠️ Check the SQL ACTUALLY EXECUTED, not the prose around it. Two earlier drafts of this very
+    # assertion failed on the method's own explanation: first on a `#` comment mentioning
+    # `ON CONFLICT`, then on the DOCSTRING mentioning it — both while explaining why it was removed.
+    # (Third variant of the prose-vs-code trap today, after "DETACH DELETE handles this" and
+    # `kuzu_node_will_drop`.) So: only string arguments passed to execute/executemany count.
+    tree = ast.parse(textwrap.dedent(inspect.getsource(
+        recall_attribution.RecallAttribution.update_axes_cache)))
+    queries = []
+    for node in ast.walk(tree):
+        if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                and node.func.attr in ("execute", "executemany")):
+            for arg in node.args:
+                if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
+                    queries.append(arg.value)
+    assert queries, "no SQL found in update_axes_cache — the guard cannot read its own input"
+    src = " ".join(queries)
+    assert "_axes_in" in src and "FROM _axes_in" in src, (
+        "the write is not staged — rows are being resolved individually, which is DuckDB's worst "
+        "case and measured SLOWER than the per-row loop this replaced")
+    assert "ON CONFLICT" not in src, (
+        "ON CONFLICT is back. [V] measured on this schema it is 0.5-0.8x the per-row loop: "
+        "1000 rows/all-update per-row 18.8s vs ON CONFLICT ~12.5s vs staged 3.5s")
+
+
+def test_staged_actually_BEATS_the_per_row_loop_on_this_box(tmp_path):
+    """A RATIO, not a threshold — deliberately.
+
+    An absolute timing assertion on a shared, swap-thrashing box is a flaky test that eventually
+    gets deleted. Measuring BOTH implementations in the same run under the same load makes the
+    comparison sound while the absolute numbers stay meaningless. This is the check that would have
+    failed the ON CONFLICT change on the day it was written.
+    """
+    import time
+
+    conn = _CountingConn(duckdb.connect(":memory:"))
+    ra = RecallAttribution(conn, InlineWriter())
+    ra.ensure_schema()
+    N = 400
+    rows = [{"concept_id": f"e{i}", "version": 1, "used": float(i), "verified": 0.5,
+             "felt": 0.25, "fluent": 0.125} for i in range(N)]
+
+    t = time.time()
+    ra.update_axes_cache(rows)          # staged
+    staged = time.time() - t
+
+    # the implementation this replaced, run against the same live table
+    t = time.time()
+    for r in rows:
+        eid, ver = r["concept_id"], r["version"]
+        ex = conn.execute("SELECT 1 FROM engram_recall_stats WHERE engram_id = ? AND version = ?",
+                          [eid, ver]).fetchone()
+        if ex is None:
+            conn.execute("INSERT INTO engram_recall_stats (engram_id, version, axis_used) "
+                         "VALUES (?, ?, ?)", [eid, ver, r["used"]])
+        else:
+            conn.execute("UPDATE engram_recall_stats SET axis_used = ? "
+                         "WHERE engram_id = ? AND version = ?", [r["used"], eid, ver])
+    per_row = time.time() - t
+
+    assert staged * 2 <= per_row, (
+        f"the staged write ({staged:.3f}s) is not at least 2x faster than the per-row loop "
+        f"({per_row:.3f}s) it replaced. Measured offline this gap is 5-19x; anything near parity "
+        f"means the set-based path has been lost.")
