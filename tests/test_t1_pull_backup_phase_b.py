@@ -300,3 +300,50 @@ def test_missing_wsl_is_a_sentence_not_a_stack_trace():
     assert "WSL is not available" in out, f"expected a plain message, got:\n{out[:600]}"
     assert "Invoke-Wsl:" not in out, "still surfacing a PowerShell stack trace"
     assert proc.returncode == 2, f"environment problem must exit 2, got {proc.returncode}"
+
+
+def test_file_list_never_travels_on_the_command_line():
+    """Windows caps a command line at 32,767 characters.
+
+    880 paths base64-encoded is **42,236** -- over by 9,469. The first version passed the list that
+    way and died on Maker's real tree with a bare "cannot stage the file list", while passing every
+    test here. A small fixture cannot reproduce it: **the bug IS the size**, so this asserts the
+    mechanism instead.
+    """
+    src = PULLER.read_text(encoding="utf-8")
+    assert "ToBase64String" not in src, "the list is being passed through the command line again"
+    assert "[IO.File]::WriteAllText" in src, "the list must be written as a file"
+    assert "UTF8Encoding $false" in src, "a BOM would corrupt the first path"
+    assert "tr -d" in src, "a CR would make every path unfindable to rsync"
+    # And the staged count is asserted, since a half-written list backs up half a tree silently.
+    assert "-ne $bulk.Count" in src
+
+
+def test_rsync_source_is_relative_to_the_rrsync_root():
+    """The backup key's forced command hands rsync to `rrsync -ro <repo>`, which CONFINES to that
+    root and expects paths RELATIVE to it.
+
+    Asking for the absolute path fails with "some files/attrs were not transferred" and a broken
+    pipe -- an error that reads like a permissions or network fault and is neither. Verified
+    end-to-end against real sshd 2026-08-26.
+    """
+    src = PULLER.read_text(encoding="utf-8")
+    assert "$T1Host`:./" in src, "rsync source must be ./ under rrsync"
+    assert "$T1Host`:'$repoEsc/'" not in src, "absolute source path is back"
+
+
+def test_forced_command_dispatcher_fails_closed():
+    """The dispatcher is what makes the key READ-ONLY; `restrict` alone does not.
+
+    `restrict` refuses pty and forwarding but still allows arbitrary commands, so
+    `ssh host 'rm -rf ...'` would work. Everything unmatched must be refused, never passed through.
+    """
+    sh = BACKUP_DIR / "t1_backup_shell.sh"
+    assert sh.is_file(), "the forced-command dispatcher is missing"
+    body = sh.read_text(encoding="utf-8")
+    assert body.rstrip().endswith("deny"), "the dispatcher must end in a catch-all deny"
+    assert "readlink -f" in body, "cat paths must be canonicalised against traversal"
+    assert '"$REPO"/*' in body, "the repo prefix check needs a trailing slash (titan-evil)"
+    assert "rrsync -ro" in body, "-ro is what refuses a write"
+    # Matching a receiving rsync would permit writes; only --sender may pass.
+    assert '"rsync --server --sender "*' in body
