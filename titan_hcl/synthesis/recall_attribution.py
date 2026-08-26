@@ -35,6 +35,7 @@ from __future__ import annotations
 import logging
 from typing import Any, Callable, Iterable, Optional
 from titan_hcl.utils.silent_swallow import swallow_warn
+from titan_hcl.synthesis.writer import WriterQueueFull
 
 logger = logging.getLogger(__name__)
 
@@ -287,35 +288,68 @@ class RecallAttribution:
         """Denormalize the freshly-recomputed axes into `engram_recall_stats` so
         event rows can snapshot axes_at_recall without a Kuzu read. `axes_rows`:
         [{concept_id, version, used, verified, felt, fluent}]. Soft-fail; rows with
-        no recall history yet are upserted (counts default 0) so the cache is whole."""
+        no recall history yet are upserted (counts default 0) so the cache is whole.
+
+        🚨 **`BUG-AXES-CACHE-REPEATS-THE-SAME-N-PLUS-1-20260823`.** This used to run, PER ROW, a
+        `SELECT 1 …` existence probe followed by an `INSERT` or an `UPDATE` — **~38 750 DuckDB
+        statements for the ~19.4k rows the dream recompute hands over, inside ONE fire-and-forget
+        writer op.** It was the quieter twin of `BUG-WRITER-OPS-AVERAGE-10-SECONDS`: because it is
+        `submit()` and not `submit_sync()`, **no caller ever timed out on it and nothing logged** —
+        it simply owned the single writer thread for the whole pass.
+
+        Three changes, and the reasoning for each is the part worth keeping:
+
+        1. **The probe is deleted, not optimised.** `engram_recall_stats` declares
+           `PRIMARY KEY (engram_id, version)`, so `ON CONFLICT … DO UPDATE` does insert-or-update in
+           one statement. The probe was asking the database a question its own constraint already
+           answers.
+        2. **`DO UPDATE SET` names ONLY the four axis columns.** The table also holds
+           `surfaced_count` / `cited_count`, which this method does not own — an upsert listing every
+           column would reset live counters to their defaults on every dream, and no axes assertion
+           would ever catch it.
+        3. **The rows are handed over RAW to `submit_batch`; this caller does NOT pre-chunk.** That
+           is `submit_batch`'s stated invariant, and its docstring records the cost of breaking it:
+           caller-side chunking *"forced 39 round-trips, inflated the recompute 366s→457s and
+           consolidation 83–192s→790s, and silently dropped 1 000 rows when two chunks reported a
+           missed deadline"*. ⚠️ The bug entry's phrase *"chunked submission"* is a trap if read as
+           "chunk it yourself" — the WRITER slices, so it can stay interruptible between slices.
+
+        Normalisation now happens on the CALLER thread. Only the write reaches the writer, which is
+        what `@on_writer` asks for in the first place.
+        """
         rows = list(axes_rows or [])
         if not rows:
             return
         try:
-            def _write() -> None:
-                for r in rows:
-                    eid = str(r.get("concept_id") or "")
-                    if not eid:
-                        continue
-                    ver = int(r.get("version") or 0)
-                    au = float(r.get("used") or 0.0)
-                    av = float(r.get("verified") or 0.0)
-                    af = float(r.get("felt") or 0.0)
-                    afl = float(r.get("fluent") or 0.0)
-                    exists = self._conn.execute(
-                        "SELECT 1 FROM engram_recall_stats WHERE engram_id = ? "
-                        "AND version = ?", [eid, ver]).fetchone()
-                    if exists is None:
-                        self._conn.execute(
-                            "INSERT INTO engram_recall_stats (engram_id, version, "
-                            "axis_used, axis_verified, axis_felt, axis_fluent) "
-                            "VALUES (?, ?, ?, ?, ?, ?)", [eid, ver, au, av, af, afl])
-                    else:
-                        self._conn.execute(
-                            "UPDATE engram_recall_stats SET axis_used = ?, "
-                            "axis_verified = ?, axis_felt = ?, axis_fluent = ? "
-                            "WHERE engram_id = ? AND version = ?",
-                            [au, av, af, afl, eid, ver])
-            self._writer.submit(_write)
+            payload = []
+            for r in rows:
+                eid = str(r.get("concept_id") or "")
+                if not eid:
+                    continue
+                payload.append((
+                    eid, int(r.get("version") or 0),
+                    float(r.get("used") or 0.0), float(r.get("verified") or 0.0),
+                    float(r.get("felt") or 0.0), float(r.get("fluent") or 0.0)))
+            if not payload:
+                return
+
+            def _apply(chunk: list) -> int:
+                self._conn.executemany(
+                    "INSERT INTO engram_recall_stats (engram_id, version, axis_used, "
+                    "axis_verified, axis_felt, axis_fluent) VALUES (?, ?, ?, ?, ?, ?) "
+                    "ON CONFLICT (engram_id, version) DO UPDATE SET "
+                    "axis_used = excluded.axis_used, "
+                    "axis_verified = excluded.axis_verified, "
+                    "axis_felt = excluded.axis_felt, "
+                    "axis_fluent = excluded.axis_fluent",
+                    chunk)
+                return len(chunk)
+
+            self._writer.submit_batch(payload, _apply, label="update_axes_cache")
+        except WriterQueueFull as e:
+            # DEFERRED, not failed — and said out loud. This method's whole history is of being
+            # invisible; a skipped pass that only ever reached DEBUG would repeat that.
+            logger.info("[RecallAttribution] update_axes_cache DEFERRED — writer above the "
+                        "watermark (%d rows not cached this pass): %s", len(rows), e)
         except Exception as e:  # noqa: BLE001
             logger.debug("[RecallAttribution] update_axes_cache soft-fail: %s", e)
