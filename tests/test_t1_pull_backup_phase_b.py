@@ -496,3 +496,44 @@ def test_wsl_commands_are_base64_encoded():
     # The exit code must survive the wrapper, or every failure reads as success.
     assert "exit `$rc" in fn or 'exit $rc' in fn
     assert "& wsl.exe -e bash -lc $Cmd" not in src, "a raw pass-through path is back"
+
+
+def test_progress_bar_captures_fields_before_the_second_match():
+    """`$Matches` is ONE automatic variable, and the second `-match` overwrites it.
+
+    Reading `$Matches[2]` after matching `to-chk=(\\d+)/(\\d+)` silently yields the FILE COUNT where
+    the percentage belongs. It rendered as **881%** -- obvious the instant the bar was drawn, and
+    invisible while reading the code, which looks perfectly correct.
+    """
+    src = PULLER.read_text(encoding="utf-8")
+    block = src.split("$moved = Format-Bytes", 1)[1].split("Write-Progress-Bar", 1)[0]
+    assert "$pct = [int]$Matches[2]" in block, "the percentage must be captured before to-chk runs"
+    assert "$rate = $Matches[3]" in block and "$eta = $Matches[4]" in block
+    call = src.split("Write-Progress-Bar -Pct", 1)[1][:120]
+    assert "$Matches" not in call, "a field is still read from $Matches after it was clobbered"
+
+
+def test_progress_bar_is_silent_when_output_is_redirected():
+    """A Scheduled Task writing a log does not want three thousand redraws.
+
+    A log full of half-overwritten bars is worse than no bar, so redirected output gets one line per
+    10% instead -- still enough to see movement, and to see that it started.
+    """
+    src = PULLER.read_text(encoding="utf-8")
+    assert "[Console]::IsOutputRedirected" in src, "the bar must detect a redirected host"
+    assert "$script:ShowBar" in src
+    fn = src.split("function Write-Progress-Bar {", 1)[1].split("\n}", 1)[0]
+    assert "if ($script:ShowBar)" in fn, "redraws must be gated on an interactive host"
+    assert "$script:LastPct + 10" in fn, "redirected mode must throttle to one line per 10%"
+
+
+def test_streaming_keeps_a_tail_for_diagnosis():
+    """The progress display CONSUMES the stream, so a failure would otherwise have no output left.
+
+    A diagnostic nobody retained is a diagnostic nobody has -- which is the same defect as reporting
+    rsync's usage footer instead of its reason.
+    """
+    src = PULLER.read_text(encoding="utf-8")
+    fn = src.split("function Invoke-WslStream {", 1)[1].split("\n}", 1)[0]
+    assert "$tail.Add($line)" in fn, "the streaming path must retain output for a failure"
+    assert "RemoveAt(0)" in fn, "the tail must be bounded"
