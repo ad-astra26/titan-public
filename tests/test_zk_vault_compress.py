@@ -20,7 +20,16 @@ from titan_hcl.utils import solana_client as sc
 pytestmark = pytest.mark.skipif(not sc.is_available(), reason="solders not installed")
 
 PROGRAM_ID = "52an8WjtfxpkCqZZ1AYFkaDTGb4RyNFFD9VQRVdxcpJw"
-AUTH = "YOUR_DEPLOYER_PUBKEY"  # any valid pubkey
+# 🚨 A SYNTHETIC 32-byte base58 pubkey, and it must stay synthetic HERE specifically.
+# These tests PARSE the value (`Pubkey.from_string` / PDA derivation), and `tests/` is published:
+# the public sanitiser rewrites our real Deployer key to `YOUR_DEPLOYER_PUBKEY`, which is 20 chars
+# and not valid base58, so the published copy raises `ValueError: Invalid Base58 string`.
+# `[V]` 2026-08-26: 18 tests across four files were FAILING in the public repo for exactly this.
+# Maker's steer was right that the key itself is public and harmless — it is left in place in the
+# files that never parse it (test_backup_crypto, test_backup_restore_encryption,
+# test_genesis_ceremony). It cannot stay in these, because here the value has to survive as a
+# well-formed key. Decoded from b"TitanTestFixtureNotARealWallet!!" so it is reproducible.
+AUTH = "6gWWehFWBH4RGpEV9XZqwdCo18XEMAFFKhkNCkjRLbdz"  # any valid pubkey
 
 
 # ── Light v1 remaining-accounts ordering (the make-or-break) ────────────────

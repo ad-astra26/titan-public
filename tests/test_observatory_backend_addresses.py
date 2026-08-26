@@ -28,6 +28,16 @@ import pytest
 
 CONFIG = Path(__file__).resolve().parents[1] / "titan-observatory" / "next.config.mjs"
 
+#: 🚨 `titan-observatory/` is DELIBERATELY NOT PUBLISHED (the full Observatory stays in the private
+#: repo), but `tests/` ships wholesale — so without this guard the public copy of this file does not
+#: skip. It reaches `_load()`, node fails on a missing config, and `assert out.returncode == 0`
+#: trips: four failures against a target that was never meant to be there. The existing node-missing
+#: skip does not cover it, because the problem is the MISSING SUBJECT, not a missing tool.
+#: (Mine, written earlier on 2026-08-26; found by auditing what `tests/` actually publishes.)
+pytestmark = pytest.mark.skipif(
+    not CONFIG.exists(),
+    reason="titan-observatory is not shipped to the public repo — nothing to check there")
+
 T1, T2, T3 = "http://sentinel-t1:9991", "http://sentinel-t2:9992", "http://sentinel-t3:9993"
 
 _EVAL = """

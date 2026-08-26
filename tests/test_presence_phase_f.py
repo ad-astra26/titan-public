@@ -30,9 +30,16 @@ def test_identity_hash_deterministic_salted_and_empty():
 
 
 def test_client_ip_from_xff_left_most_hop():
-    assert client_ip_from_xff("203.0.113.10, 203.0.113.10", "127.0.0.1") == "203.0.113.10"
-    assert client_ip_from_xff("  203.0.113.10 , x", "") == "203.0.113.10"
-    assert client_ip_from_xff("", "203.0.113.10") == "203.0.113.10"   # no XFF → socket peer
+    # 🚨 THE ADDRESSES ARE RFC5737 DOC RANGES ON PURPOSE, AND THIS TEST IS WHY.
+    # `tests/` is published, and the public sanitiser collapses EVERY routable IPv4 to the single
+    # value `203.0.113.10`. With the previous fixture (`"203.0.113.10, 203.0.113.10"` expecting `"203.0.113.10"`)
+    # both hops became the SAME string publicly — so an implementation returning the RIGHT-most hop,
+    # the exact defect this test is named for, passed identically. The test could not fail.
+    # `192.0.2.x` / `198.51.100.x` are in the sanitiser's preserve-list, so they stay DISTINCT in the
+    # published copy and the assertion keeps its teeth. Found 2026-08-26 auditing what `tests/` ships.
+    assert client_ip_from_xff("192.0.2.5, 198.51.100.9", "127.0.0.1") == "192.0.2.5"
+    assert client_ip_from_xff("  198.51.100.9 , x", "") == "198.51.100.9"
+    assert client_ip_from_xff("", "192.0.2.7") == "192.0.2.7"   # no XFF → socket peer
     assert client_ip_from_xff("", "") == ""
 
 

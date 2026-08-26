@@ -30,8 +30,19 @@ def _no_art_render(monkeypatch):
     separately in test_soul_diary_p7_art) so they don't write image files."""
     monkeypatch.setattr(sdw, "_render_art", lambda *a, **k: None)
 
-# A real public Solana pubkey (Titan's identity) — MUST survive sanitization.
-_TITAN_PUBKEY = "YOUR_TITAN_PUBKEY"
+# A valid base58 Solana pubkey — MUST survive sanitization (see the note below on why it is
+# synthetic rather than Titan's own).
+# 🚨 A SYNTHETIC base58 key, and the reason is the whole point of this test.
+# `tests/` is published, and the public sanitiser rewrites Titan's real pubkey to the literal
+# `YOUR_TITAN_PUBKEY`. That string is 17 chars and contains `_` and `O`, so it can NEVER fullmatch
+# `_SOLANA_BASE58 = [1-9A-HJ-NP-Za-km-z]{32,44}` — meaning the allowlist branch this test exists to
+# prove was never entered in the public repo, and the only evidence there that chain identity is
+# PRESERVED asserted nothing at all. A green test verifying a no-op is the worst kind.
+# This value is a valid 32-byte base58 address that decodes to the ASCII bytes
+# b"TitanTestFixtureNotARealWallet!!" — provably not a wallet — is none of our real keys, and is untouched by the
+# sanitiser — so the published copy exercises the same path this one does.
+# Found 2026-08-26 auditing what `tests/` actually publishes.
+_TITAN_PUBKEY = "6gWWehFWBH4RGpEV9XZqwdCo18XEMAFFKhkNCkjRLbdz"
 
 
 # ── 1 · sanitize_for_public battery (G9) ─────────────────────────────────────

@@ -16,7 +16,16 @@ from setup_titan.modes import Mode             # noqa: E402
 from setup_titan.prompts import StdinPrompter, ScriptedPrompter  # noqa: E402
 from setup_titan.config_model import parse_toml_with_comments  # noqa: E402
 
-DEPLOYER = "YOUR_DEPLOYER_PUBKEY"  # valid base58 pubkey
+# 🚨 A SYNTHETIC 32-byte base58 pubkey, and it must stay synthetic HERE specifically.
+# These tests PARSE the value (`Pubkey.from_string` / PDA derivation), and `tests/` is published:
+# the public sanitiser rewrites our real Deployer key to `YOUR_DEPLOYER_PUBKEY`, which is 20 chars
+# and not valid base58, so the published copy raises `ValueError: Invalid Base58 string`.
+# `[V]` 2026-08-26: 18 tests across four files were FAILING in the public repo for exactly this.
+# Maker's steer was right that the key itself is public and harmless — it is left in place in the
+# files that never parse it (test_backup_crypto, test_backup_restore_encryption,
+# test_genesis_ceremony). It cannot stay in these, because here the value has to survive as a
+# well-formed key. Decoded from b"TitanTestFixtureNotARealWallet!!" so it is reproducible.
+DEPLOYER = "6gWWehFWBH4RGpEV9XZqwdCo18XEMAFFKhkNCkjRLbdz"  # valid base58 pubkey
 
 
 def _make_install_root(tmp_path):
