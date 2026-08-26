@@ -655,3 +655,47 @@ def test_pack_task_runs_after_the_pull():
     pull_h = src.split("$dailyTrigger = @\"", 1)[1].split("StartBoundary>${tomorrow}T", 1)[1][:5]
     pack_h = src.split("$packTrigger = @\"", 1)[1].split("StartBoundary>${tomorrow}T", 1)[1][:5]
     assert pack_h > pull_h, f"pack ({pack_h}) must run after pull ({pull_h})"
+
+
+def test_installer_does_not_keep_its_own_copy_of_the_puller_defaults():
+    """One fact, two homes -- and this pair had already drifted.
+
+    The installer carried `$Mirror = '~/titan-mirror'` and baked it into every Scheduled Task's
+    arguments. When the mirror moved to the operator-visible folder, the PULLER learned it and the
+    INSTALLER did not: every scheduled run would have kept writing into WSL's ext4 while every
+    manual run wrote to `C:\\titan\\mirror`. Two locations, both "working", silently diverging -- and
+    the nightly one is the one nobody watches.
+
+    An unset value is now simply NOT PASSED, so the puller's default is the only default there is.
+    """
+    src = INSTALLER.read_text(encoding="utf-8")
+    assert "[string]$Mirror     = ''," in src, "the installer re-grew a mirror default"
+    assert "'~/titan-mirror'" not in src, "the old path is back in the installer"
+    assert "if ($Mirror) { $common +=" in src, "-Mirror must only be passed when given"
+    assert "if ($Key)    { $common +=" in src, "-Key must only be passed when given"
+    # The forwarding path had the same copy. It must pass -Mirror only when GUARDED -- not never.
+    # !! ASSERT THE GUARD, NOT THE ABSENCE. The first version banned the string `'-Mirror', $Mirror`
+    # outright and went red on the correct code, because the fix KEEPS that text and wraps it in
+    # `if ($Mirror)`. That is the third over-broad text ban in this file today (the others banned
+    # `ToBase64String` everywhere, and matched `studio_exports/` inside a comment). A ban on text
+    # cannot tell a defect from the fix for it; the shape has to be checked.
+    fwd = src.split("$fwdArgs = @(", 1)[1][:500]
+    assert "if ($Mirror) { $fwdArgs += @('-Mirror', $Mirror) }" in fwd, (
+        "the forward path must pass -Mirror only when it was given"
+    )
+    assert "'-Mirror', $Mirror, '-Archive'" not in fwd, "-Mirror is unconditional again"
+
+
+def test_installer_and_puller_agree_on_every_shared_default():
+    """A default that exists in both files is a drift waiting to happen.
+
+    Asserted structurally rather than by comparing values: the installer must hold NO default for
+    anything the puller already decides.
+    """
+    inst = INSTALLER.read_text(encoding="utf-8")
+    params = inst.split("param(", 1)[1].split("\n)", 1)[0]
+    for name in ("Mirror", "Key"):
+        line = [l for l in params.splitlines() if f"${name}" in l and "[string]" in l]
+        assert line, f"${name} param not found"
+        val = line[0].split("=", 1)[1].strip().rstrip(",")
+        assert val == "''", f"installer holds its own default for ${name}: {val}"
