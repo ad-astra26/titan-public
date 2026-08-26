@@ -179,3 +179,61 @@ def test_path_list_has_exactly_one_home():
         assert leaked not in code, (
             f"the puller now carries its own copy of the path set ({leaked!r}) in CODE"
         )
+
+
+def test_own_backups_exclusion_does_not_over_match():
+    """Q3b (Maker, 2026-08-26): `data/backups/` is excluded by NAME.
+
+    It is Titan's own backup staging -- 6.23 GB of 15.60, backups of data this plane already pulls
+    in full. Excluded by name with the reason attached, never by a size filter: a filter that
+    quietly drops the biggest directory is indistinguishable from a backup that stopped working.
+
+    The risk in a path prefix is OVER-matching, and it is silent -- `data/backups_archive/` would
+    vanish from the backup with no error anywhere. Hence the `(/|$)` boundary, asserted here.
+    """
+    import re
+
+    pattern = r"^data/backups(/|$)"
+    excluded = ["data/backups", "data/backups/2026-08"]
+    kept = [
+        "data/backups_archive/x",   # different directory, must survive
+        "data/backupsomething",     # prefix collision, must survive
+        "backups/x",                # top-level, not ours
+        "data/consciousness.db",
+        "data/genesis_record.json",
+        "studio_exports/a.png",
+    ]
+    for p in excluded:
+        assert re.match(pattern, p), f"{p} should be excluded"
+    for p in kept:
+        assert not re.match(pattern, p), f"{p} was excluded by over-matching"
+
+
+def test_exclusion_is_announced_and_recorded():
+    """An exclusion nobody is told about becomes a gap nobody can explain.
+
+    So it prints on every run AND lands in the ledger's run row -- the choice is never inferred
+    from a byte count six months later.
+    """
+    src = PULLER.read_text(encoding="utf-8")
+    assert "IncludeOwnBackups" in src, "the exclusion must be reversible by flag"
+    assert "excluding data/backups/" in src, "the exclusion must announce itself"
+    assert "own_backups_included" in src, "the ledger must record which way the run went"
+
+
+def test_tilde_is_resolved_once_not_escaped_per_callsite():
+    """`~` does not expand inside single quotes, and every path here is single-quoted on purpose.
+
+    `mkdir -p '~/titan-mirror'` creates a directory literally named `~`. The backup then succeeds
+    into a junk directory and `-Verify` PASSES, because everything downstream uses the same wrong
+    path consistently -- a false green that is self-consistent and completely wrong.
+
+    Asserted as *resolved once* rather than *escaped correctly everywhere*: eight call sites is
+    eight chances to get it wrong, and the ninth gets added next month.
+    """
+    src = PULLER.read_text(encoding="utf-8")
+    assert "function Resolve-WslPath" in src
+    assert "$Mirror = Resolve-WslPath $Mirror" in src
+    assert "$Key    = Resolve-WslPath $Key" in src
+    # The resolution must happen before the first consumer, or it resolves nothing.
+    assert src.index("$Mirror = Resolve-WslPath") < src.index("$mirrorEsc = $Mirror")
