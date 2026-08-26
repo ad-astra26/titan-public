@@ -465,3 +465,29 @@ def test_scripts_avoid_powershell_7_only_syntax():
             capture_output=True, text=True, timeout=180,
         )
         assert proc.stdout.strip() == "0", f"{path.name} uses PS7-only operators as code"
+
+
+def test_wsl_commands_are_base64_encoded():
+    """PowerShell mangles embedded double quotes handing an argument to a native executable.
+
+    This bug appeared THREE times: it broke the secret `cat`, then it broke rsync -- `-e "ssh -i ..."`
+    arrived destroyed, so rsync saw NO positional arguments and hit `if (argc < 1) { usage(FERROR);
+    exit_cleanup(RERR_SYNTAX); }`. That is why the failure looked like a bare "syntax or usage error"
+    with a usage dump and no reason: rsync was not complaining about a flag, it was complaining that
+    it had been given nothing at all.
+
+    Nine call sites in the puller build commands containing double quotes -- including the hash loop
+    and the restore drill, neither of which had run yet. Fixing them one at a time fixes nine bugs
+    and leaves the tenth to be written next month. Base64 is ASCII alphanumeric plus `+/=`, so the
+    quoting problem stops existing rather than being avoided.
+    """
+    src = PULLER.read_text(encoding="utf-8")
+    fn = src.split("function Invoke-Wsl {", 1)[1].split("\n}", 1)[0]
+    assert "ToBase64String" in fn, "Invoke-Wsl no longer encodes the command"
+    assert "base64 -d" in fn, "the decode half is missing"
+    # Written to a file and run, NOT piped into bash: a piped script shares stdin with the commands
+    # inside it, and ssh would consume the rest of the script.
+    assert "> $tmp && bash $tmp" in fn, "the command must be run from a file, not piped"
+    # The exit code must survive the wrapper, or every failure reads as success.
+    assert "exit `$rc" in fn or 'exit $rc' in fn
+    assert "& wsl.exe -e bash -lc $Cmd" not in src, "a raw pass-through path is back"
