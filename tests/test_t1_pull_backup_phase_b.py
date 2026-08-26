@@ -537,3 +537,40 @@ def test_streaming_keeps_a_tail_for_diagnosis():
     fn = src.split("function Invoke-WslStream {", 1)[1].split("\n}", 1)[0]
     assert "$tail.Add($line)" in fn, "the streaming path must retain output for a failure"
     assert "RemoveAt(0)" in fn, "the tail must be bounded"
+
+
+def test_verify_reads_the_ledger_from_disk():
+    """`Merge-BackupLedger` returns a HASHTABLE, and `$hashtable.PSObject.Properties` yields
+    `Count`, `Keys`, `Values`... never the entries.
+
+    So the verify loop iterated seven phantom properties, found no `state -eq 'verified'`, and
+    reported "verify checked ZERO items" over a ledger holding 882 verified rows. It only worked for
+    a ledger loaded from JSON, which is why standalone `-Verify` would have looked fine.
+
+    Re-reading is also strictly stronger than fixing the shape: it checks what was actually
+    PERSISTED, so a broken write cannot pass.
+    """
+    src = PULLER.read_text(encoding="utf-8")
+    assert "Invoke-Verify $ledger" not in src, "verify is reading the in-memory hashtable again"
+    tail = src.split("Move-Item -Path $tmp", 1)[1]
+    assert "Get-Content $LedgerPath -Raw | ConvertFrom-Json" in tail
+    assert "Invoke-Verify $written" in tail
+
+
+def test_absent_is_distinct_from_vanished_and_only_alarms_when_it_was_verified():
+    """Three inventory paths report `exists: false` on T1 and never existed.
+
+    `vanished` claims something WAS backed up and is now gone -- an alarm. Saying that about three
+    files that never existed rings it on every run forever, and an alarm that is always on is an
+    alarm nobody reads. But the distinction has to survive: an item that WAS verified and is now
+    absent at source is a real alarm, so the audit fires on exactly that -- `absent` carrying a
+    `verified_at`.
+    """
+    src = PULLER.read_text(encoding="utf-8")
+    assert "[AllowEmptyCollection()][string[]]$Absent = @()," in src
+    assert "$items[$k].state = 'absent'" in src
+    audit = src.split("function Invoke-Audit {", 1)[1].split("\n}", 1)[0]
+    assert "$e.Value.state -eq 'absent' -and $e.Value.verified_at" in audit, (
+        "the audit must distinguish 'gone from T1' from 'never existed'"
+    )
+    assert "were backed up before and are GONE" in audit
