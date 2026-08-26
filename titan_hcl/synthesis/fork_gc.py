@@ -63,7 +63,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
-from titan_hcl.synthesis.writer import on_writer, resolve_writer
+from titan_hcl.synthesis.writer import on_writer, resolve_writer, READ
 
 logger = logging.getLogger(__name__)
 
@@ -242,7 +242,15 @@ class ForkGC:
 
     # ── Plan: identify prune candidates per fork ────────────────────
 
-    @on_writer
+    # 🚨 READ, and the docstring below is the proof it is safe: this builds a PrunePlan and
+    # executes no writes (verified 2026-08-26 — its only DB calls are `SELECT COUNT(*)` and
+    # `SELECT tx_hash`). A bare `@on_writer` means WRITE, and `sweep()` calls this ONCE PER FORK —
+    # so every ended fork cost a 30 s-deadline `submit_sync` whose op, if abandoned, still ran
+    # (`writer.py:444-457`). Worse, under the default `dry_run=True` the per-sweep budget never
+    # decrements (`fork_gc.py:216-221`), so the `budget <= 0` skip never fires and EVERY fork paid
+    # that round-trip. The N+1 this bug closed inside `pending_gc_targets` had simply moved to the
+    # loop above it. As READ, an abandoned plan is skipped instead of silently still running.
+    @on_writer(READ)
     def _plan_prune(self, fork_id: str) -> PrunePlan:
         """Apply the §9.5 conjunction predicate. Builds a PrunePlan without
         executing any writes."""

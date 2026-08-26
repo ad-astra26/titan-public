@@ -20,6 +20,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+from titan_hcl.synthesis.writer import READ  # op class: a pure SELECT is cancellable
 from titan_hcl.logic.titan_time import read_current_cycle
 
 logger = logging.getLogger(__name__)
@@ -100,7 +101,15 @@ class PresenceRollup:
                 f"FROM person_interactions {where} "
                 "GROUP BY person_id", params).fetchall()
         try:
-            rows = self._writer.submit_sync(_read)
+            # 🚨 READ, not the WRITE default. `submit_sync`'s default is WRITE, and an
+            # abandoned WRITE is deliberately STILL RUN (`writer.py:444-457`) because
+            # dropping a queued write is silent data loss. This closure is a pure SELECT,
+            # so that protection buys nothing here and costs everything: a timed-out fold
+            # read was GUARANTEED to execute after its caller gave up, and the retry made
+            # it two units of work. Two sequential WRITE submits at 30 s each are also
+            # exactly the unexplained 60.007 s constant
+            # (BUG-PRESENCE-ROLLUP-60S-IS-TWO-STACKED-30S-DEADLINES-20260822).
+            rows = self._writer.submit_sync(_read, op_class=READ)
         except Exception as e:  # noqa: BLE001
             logger.warning("[presence_rollup] fold read failed (%s)", e)
             return 0

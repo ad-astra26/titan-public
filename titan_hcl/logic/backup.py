@@ -187,14 +187,39 @@ class RebirthBackup:
                 return  # already have a fresh stage for today
             self._staged_event = {"staged": staged, "date": day}
 
+    @staticmethod
+    def _release_staged_scratch(staged, why: str) -> None:
+        """Release a staged build's scratch dir. Idempotent, never raises.
+
+        🚨 **Why this exists.** `_take_fresh_staged_event` CONSUMES EXACTLY ONCE — it clears
+        `self._staged_event` before returning — so the moment a stage is taken and then not shipped,
+        **nothing in the process references it any more and its ~900 MB scratch dir is unreachable.**
+        Every such path is a permanent leak of a directory only the janitor will ever find.
+        `[V]` 2026-08-21: ~5.3 GB/day of `/tmp` while backups were halted.
+        `scripts/titan_hygiene.sh` sweeps these at `-mmin +120`, but that is compensation, not
+        release: **a resource is freed by the code that orphaned it, or it is not freed at all.**"""
+        try:
+            import shutil
+            d = getattr(staged, "scratch_dir", None)
+            if d and os.path.isdir(d):
+                shutil.rmtree(d, ignore_errors=True)
+                logger.info("[Backup] released staged scratch (%s): %s", why, d)
+        except Exception:  # noqa: BLE001 — releasing must never break the caller
+            pass
+
     def _take_fresh_staged_event(self, day: str):
         """Atomically take + clear today's staged event (or None if absent/stale).
-        Consumed exactly once; a stale (prior-day) stage is dropped."""
+        Consumed exactly once; a stale (prior-day) stage is dropped.
+
+        ⚠️ A dropped stale stage owns a scratch dir. Dropping the REFERENCE without releasing the
+        DIRECTORY is how a prior-day ~900 MB stage became unreachable garbage every single day."""
         with self._stage_lock:
             entry = self._staged_event
             self._staged_event = None
             if entry is not None and entry.get("date") == day:
                 return entry.get("staged")
+            if entry is not None:
+                self._release_staged_scratch(entry.get("staged"), "stale prior-day stage")
             return None
 
     def _get_personality_cas_lock(self):
@@ -2638,10 +2663,14 @@ class RebirthBackup:
         if self._is_backups_halted():
             logger.warning("[Backup] §24.12 backups HALTED (failed restore-test) — "
                            "not shipping the staged event until the halt is cleared")
+            # The stage was ALREADY consumed-once by `_take_fresh_staged_event`; returning here
+            # orphans it. This is the path that ran for 68 halted days.
+            self._release_staged_scratch(staged, "backups halted")
             return False
         store = self._ensure_arweave_store_for_unified()
         if store is None:
             logger.warning("[Backup] §24 ship-stage: no ArweaveStore available")
+            self._release_staged_scratch(staged, "no ArweaveStore")
             return False
         try:
             manifest = UnifiedManifest.load(
@@ -2649,6 +2678,7 @@ class RebirthBackup:
             self._configure_manifest_cadence(manifest)  # mode-aware §24.2
         except ValueError as e:
             logger.error("[Backup] §24 ship-stage: manifest load failed: %s", e)
+            self._release_staged_scratch(staged, "manifest load failed")
             return False
 
         async def _v3_chain_commit(event_id, ts, event_type, event_root,
