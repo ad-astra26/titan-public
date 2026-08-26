@@ -574,3 +574,44 @@ def test_absent_is_distinct_from_vanished_and_only_alarms_when_it_was_verified()
         "the audit must distinguish 'gone from T1' from 'never existed'"
     )
     assert "were backed up before and are GONE" in audit
+
+
+def test_mirror_defaults_into_the_operator_visible_folder():
+    """The mirror used to live in WSL's ext4, for two real reasons -- Windows Search indexing, and
+    rsync deltas being faster on ext4 than across the 9p bridge.
+
+    Both true; both lost to the requirement. The files were invisible in Explorer, outside Filen's
+    sync, and inside a VHDX the owner's own backup chain never touches. **A backup the owner cannot
+    see or copy is not their backup.** Speed is a preference; custody is the point.
+    """
+    src = PULLER.read_text(encoding="utf-8")
+    assert "[string]$Mirror = ''," in src, "the mirror must not default to a WSL-only path"
+    assert "$Mirror = Join-Path $Archive 'mirror'" in src
+    # Resolved AFTER $Archive is bound -- a param default cannot see another parameter.
+    assert src.index("$SecretsDir = Join-Path $Archive") > src.index("$Mirror = Join-Path $Archive")
+
+
+def test_windows_destination_drops_posix_metadata_flags():
+    """`/mnt/c` is DrvFs, mounted without metadata by default.
+
+    `-a`'s chmod/chown then fail per file with "Operation not permitted" and rsync exits 23 -- a
+    partial-transfer error over files that copied perfectly. The data is what is being preserved; a
+    POSIX mode bit on a Windows copy of a Linux tree is meaningless anyway.
+    """
+    src = PULLER.read_text(encoding="utf-8")
+    assert "--no-perms --no-owner --no-group" in src
+    guard = src.split("--no-perms --no-owner --no-group", 1)[0][-200:]
+    assert "$Mirror -like '/mnt/*'" in guard, "the flags must be conditional on a Windows destination"
+
+
+def test_windows_paths_are_translated_by_wslpath():
+    """`C:\\titan\\mirror` means nothing inside WSL; `/mnt/c/titan/mirror` does.
+
+    `wslpath` is the only correct translator -- hand-rolling `C:` -> `/mnt/c` gets UNC paths, mapped
+    drives and spaces wrong.
+    """
+    src = PULLER.read_text(encoding="utf-8")
+    fn = src.split("function Resolve-WslPath {", 1)[1].split("\n}", 1)[0]
+    assert "wslpath -u" in fn
+    assert "^[A-Za-z]:[\\\\/]" in fn, "a drive-letter path must be detected"
+    assert "exit 2" in fn, "an untranslatable path must stop the run, not be guessed at"
