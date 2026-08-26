@@ -416,3 +416,52 @@ def test_dispatcher_accepts_unquoted_cat_without_loosening_its_controls():
     assert "readlink -f" in body, "canonicalisation is what actually refuses traversal"
     for meta in ("';'*", "'|'*", "'&'*", "'<'*", "'>'*", "'$'*", "'`'*"):
         assert meta in body, f"shell metacharacter {meta} is no longer refused"
+
+
+def test_scripts_are_pure_ascii():
+    """Windows PowerShell 5.1 reads a BOM-less `.ps1` as **Windows-1252**, not UTF-8.
+
+    An em-dash is UTF-8 `e2 80 94`, and `0x94` in cp1252 is a RIGHT DOUBLE QUOTATION MARK -- so a
+    `--` typed as `—` inside a double-quoted string CLOSES THE STRING EARLY. Everything after it is
+    then parsed as code, which is how one prose character produced ten cascading parse errors
+    hundreds of lines away, including complaints about `&&` and `||` that were only ever string
+    content.
+
+    !! `pwsh 7` CAN NEVER CATCH THIS, because it reads UTF-8 by default -- the file parsed perfectly
+    here and was unparseable on the machine that runs it. So the guarantee is ASCII-ONLY, not
+    "add a BOM": a BOM depends on every future editor preserving it, and if one strips it the bug
+    comes back silently. A byte over 127 cannot survive this test.
+    """
+    for path in (PULLER, INSTALLER, BACKUP_DIR / "Test-Ledger.ps1",
+                 BACKUP_DIR / "t1_backup_shell.sh"):
+        if not path.is_file():
+            continue
+        data = path.read_bytes()
+        bad = [(i, b) for i, b in enumerate(data) if b > 127]
+        assert not bad, (
+            f"{path.name} has {len(bad)} non-ASCII byte(s), first at offset {bad[0][0]}: "
+            f"Windows PowerShell 5.1 will misread it as cp1252"
+        )
+        # And prove the two readings agree, which is the property that actually matters.
+        assert data.decode("cp1252") == data.decode("utf-8"), f"{path.name} reads differently"
+
+
+def test_scripts_avoid_powershell_7_only_syntax():
+    """The scripts run under `powershell.exe` (5.1), not `pwsh`.
+
+    `&&`, `||`, `??` and `?.` are PowerShell 7 operators. Inside a string they are harmless -- and
+    this puller does have `&&` inside its bash command strings -- so this checks TOKENS, never text.
+    """
+    pwsh = _pwsh()
+    if not pwsh:
+        pytest.skip("no pwsh on this box")
+    for path in (PULLER, INSTALLER):
+        proc = subprocess.run(
+            [pwsh, "-NoProfile", "-Command",
+             "$e=$null;$t=$null;"
+             f"[System.Management.Automation.Language.Parser]::ParseFile('{path}',[ref]$t,[ref]$e)"
+             "|Out-Null;"
+             "@($t | ? { $_.Kind -in @('AndAnd','OrOr','QuestionQuestion','QuestionDot') }).Count"],
+            capture_output=True, text=True, timeout=180,
+        )
+        assert proc.stdout.strip() == "0", f"{path.name} uses PS7-only operators as code"
