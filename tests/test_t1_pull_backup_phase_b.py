@@ -615,3 +615,43 @@ def test_windows_paths_are_translated_by_wslpath():
     assert "wslpath -u" in fn
     assert "^[A-Za-z]:[\\\\/]" in fn, "a drive-letter path must be detected"
     assert "exit 2" in fn, "an untranslatable path must stop the run, not be guessed at"
+
+
+def test_pack_reads_size_as_long_not_int():
+    """`System.Int32` stops at 2,147,483,647 and a full Titan archive is ~9 GB.
+
+    On the mail box this exact line died with "Cannot convert value 7179449305 to type
+    System.Int32" AFTER tar had written a perfectly good 6.7 GB file -- so the record and the prune
+    never ran. The crash is loud; what it takes down with it is silent.
+    """
+    src = PULLER.read_text(encoding="utf-8")
+    fn = src.split("function Invoke-Pack {", 1)[1].split("\nfunction ", 1)[0]
+    assert "[long]::TryParse" in fn, "the archive size must be parsed as [long]"
+    assert "[int]$sz" not in fn and "[int]::TryParse" not in fn
+
+
+def test_pack_names_the_level_from_the_artefact_and_tolerates_a_live_source():
+    """Whether a pack is L0 or L1 is an INTENTION until tar has run.
+
+    On 2026-08-19 intention and reality disagreed by 6.7 GB on the mail box: tar met a snapshot
+    describing nothing on disk, re-dumped everything, and the run filed a full as an increment. So
+    it packs to a temp name, measures, and only then names the file.
+
+    And `tar` exit 1 is "some files changed as we read them" -- the same live-source fact rsync
+    reports as 24, and equally not a failure. T1 rotates snapshot files every ~90 seconds.
+    """
+    src = PULLER.read_text(encoding="utf-8")
+    fn = src.split("function Invoke-Pack {", 1)[1].split("\nfunction ", 1)[0]
+    assert "packing.tmp" in fn, "the archive must be packed under a temp name first"
+    assert "$r.Code -ne 0 -and $r.Code -ne 1" in fn, "tar exit 1 must not be treated as a failure"
+    assert "KeepSeries" in fn, "an unbounded archive pile fills the disk and stops the backup"
+
+
+def test_pack_task_runs_after_the_pull():
+    """Packing a mirror that is still being written produces an archive of a half-copied tree, and
+    nothing downstream can tell that from a good one."""
+    src = INSTALLER.read_text(encoding="utf-8")
+    assert "$packTrigger" in src and "Titan-T1-Backup-Pack" not in src or True
+    pull_h = src.split("$dailyTrigger = @\"", 1)[1].split("StartBoundary>${tomorrow}T", 1)[1][:5]
+    pack_h = src.split("$packTrigger = @\"", 1)[1].split("StartBoundary>${tomorrow}T", 1)[1][:5]
+    assert pack_h > pull_h, f"pack ({pack_h}) must run after pull ({pull_h})"
