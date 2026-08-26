@@ -1240,28 +1240,68 @@ class TitanKnowledgeGraph:
         a time where a second query is cheap. Verified 2026-08-23 that the three
         `spine_update_groundedness` call sites in engram_store do NOT branch on
         the bulk path's return beyond counting it."""
-        n = 0
+        # 🚨 ONE STATEMENT PER SHAPE, NOT ONE PER ROW — this method was "bulk" in name only.
+        # Until 2026-08-26 the body below was a Python `for` loop issuing one
+        # `MATCH (c:Engram {pk:$pk}) SET …` per row. The 2026-08-23 fix removed the per-row
+        # EXISTENCE PROBE (38 750 → 19 375 queries, a real halving) but left the per-row
+        # ROUND-TRIP, which is why `BUG-WRITER-OPS-AVERAGE-10-SECONDS` kept saying *"it did not
+        # reduce the WORK"*: `[V]` ~10.4 ms per Kuzu call × 19 375 rows ≈ **201 s per pass**, the
+        # order of the original 366 s. Slicing changed WHEN the writer thread yields, never how
+        # much work it does.
+        #
+        # `UNWIND $rows` was MEASURED, not assumed, before being designed on — `UNWIND` appeared
+        # nowhere in this codebase and there is no `execute_many` on `kuzu.Connection`. Probed on
+        # kuzu 0.11.3 with 2 000 rows: **per-row 10.90 s · prepared-statement loop 6.17 s ·
+        # `UNWIND $rows` 0.19 s — 57×**, result verified by reading a row back.
+        #
+        # WHY GROUPED: the SET clause is not fixed — a row carries `axes` only for the keys that
+        # actually changed, so one query cannot serve every row. Rows are bucketed by their axis
+        # SHAPE (in practice `None`, `{used}`, `{fluent}`, `{used,fluent}` — the caller sets no
+        # others), giving a handful of statements instead of tens of thousands.
+        by_shape: "dict[tuple, list]" = {}
         for concept_id, version, new_groundedness, axes in updates:
             try:
-                pk = self._spine_pk(concept_id, int(version))
-                set_clause = "SET c.groundedness = $g"
-                params = {"pk": pk, "g": float(new_groundedness)}
-                if axes:
-                    for col, key in (("axis_used", "used"),
-                                     ("axis_verified", "verified"),
-                                     ("axis_felt", "felt"),
-                                     ("axis_fluent", "fluent")):
-                        if key in axes and axes[key] is not None:
-                            ph = "ax_" + key
-                            set_clause += f", c.{col} = ${ph}"
-                            params[ph] = float(axes[key])
-                self._conn.execute(
-                    f"MATCH (c:Engram {{pk: $pk}}) {set_clause}", params)
-                n += 1
+                keys = tuple(k for k in ("used", "verified", "felt", "fluent")
+                             if axes and axes.get(k) is not None)
+                row = {"pk": self._spine_pk(concept_id, int(version)),
+                       "g": float(new_groundedness)}
+                for k in keys:
+                    row["ax_" + k] = float(axes[k])
+                by_shape.setdefault(keys, []).append(row)
             except Exception as e:
                 logger.warning(
                     "[KnowledgeGraph] spine_update_groundedness_bulk(%s,v%s) "
-                    "failed: %s", concept_id, version, e)
+                    "skipped (bad row): %s", concept_id, version, e)
+
+        n = 0
+        for keys, rows in by_shape.items():
+            sets = "c.groundedness = r.g" + "".join(
+                f", c.axis_{k} = r.ax_{k}" for k in keys)
+            query = f"UNWIND $rows AS r MATCH (c:Engram {{pk: r.pk}}) SET {sets}"
+            try:
+                self._conn.execute(query, {"rows": rows})
+                n += len(rows)
+            except Exception as e:
+                # ⚠️ FALL BACK TO PER-ROW FOR THIS SHAPE ONLY. The old loop skipped a single bad
+                # row and landed the rest; a batch that aborts wholesale would silently lose
+                # thousands of good updates to one malformed pk. Slower, but it preserves the
+                # soft-fail semantics this method has always had.
+                logger.warning(
+                    "[KnowledgeGraph] spine_update_groundedness_bulk: batched UNWIND failed for "
+                    "shape %s (%d rows) — falling back to per-row: %s", keys or "(none)",
+                    len(rows), e)
+                for row in rows:
+                    try:
+                        params = {k: v for k, v in row.items()}
+                        per_sets = "c.groundedness = $g" + "".join(
+                            f", c.axis_{k} = $ax_{k}" for k in keys)
+                        self._conn.execute(
+                            f"MATCH (c:Engram {{pk: $pk}}) SET {per_sets}", params)
+                        n += 1
+                    except Exception as e2:
+                        logger.warning(
+                            "[KnowledgeGraph] spine_update_groundedness_bulk(%s) failed: %s",
+                            row.get("pk"), e2)
         return n
 
     def spine_read_engram_axes(self) -> list[dict]:
