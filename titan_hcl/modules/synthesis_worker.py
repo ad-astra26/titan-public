@@ -1682,6 +1682,37 @@ class DeferredWiringRegistry:
                     name, self._attempts[name])
 
 
+def _writer_diag(store: Any) -> str:
+    """The writer's LABELLED op stats, rendered for the export-pass line.
+
+    🚨 **Why this exists.** `SynthesisWriter` has labelled every op since 2026-08-23
+    (`_op_stats: label -> [count, total_s, max_s]`), built because *"`max_op` alone told us an op
+    took 366 s and could not say WHICH"*. But `[V]` 2026-08-26 **nothing outside `writer.py` ever
+    called `stats()`** — its only readers were the queue-FULL and deadline-MISS paths. So the
+    instrument that names the culprit could only be read *after* an op had already blown a
+    deadline, and `BUG-WRITER-OPS-AVERAGE-10-SECONDS-20260823`'s open question — *"we know one op
+    takes 13 s and still cannot name it"* — had no way to be answered on a box that was merely slow.
+
+    ⚠️ **This is a different axis from `breakdown=`, and conflating them wastes a session.**
+    `breakdown` times the STEPS OF THE EXPORT PASS (`spine`, `fork`, `oracle`…). This names the
+    `@on_writer` METHOD that consumed the single writer thread. A pass can be slow because of either,
+    and only having both distinguishes them.
+
+    Soft-fails to `""`: the export pass is load-bearing and this diagnostic is not. An instrument
+    that can take down the thing it measures is worse than no instrument.
+    """
+    try:
+        st = store._writer.stats()
+        return (" writer=depth%s/peak%s mean_op=%.0fms max_op=%.1fs"
+                " top_total=[%s] top_max=[%s]" % (
+                    st.get("depth", "?"), st.get("peak_depth", "?"),
+                    float(st.get("service_mean_ms", 0.0) or 0.0),
+                    float(st.get("service_max_s", 0.0) or 0.0),
+                    st.get("top_by_total", "-"), st.get("top_by_max", "-")))
+    except Exception:  # noqa: BLE001 — never let the diagnostic break the pass
+        return ""
+
+
 def _export_loop(store: "ActivationStore",
                  bundle_store: "StandingBundleStore",
                  snapshot_path: str,
@@ -1804,8 +1835,9 @@ def _export_loop(store: "ActivationStore",
         # Per-step breakdown names the dominant GIL-holder (the diagnostic we need).
         if total_ms > RECOMPUTE_SLOW_WARN_MS or pass_count % 60 == 1:
             lvl = logger.warning if total_ms > RECOMPUTE_SLOW_WARN_MS else logger.info
-            lvl("[synthesis_worker] export pass #%d total=%dms bundles=%d breakdown=%s "
-                "(OFF hot path)", pass_count, total_ms, bundles, timings)
+            lvl("[synthesis_worker] export pass #%d total=%dms bundles=%d breakdown=%s"
+                "%s (OFF hot path)", pass_count, total_ms, bundles, timings,
+                _writer_diag(store))
         slept = time.monotonic() - t0
         stop_event.wait(max(interval_s - slept, 0.1))
 
