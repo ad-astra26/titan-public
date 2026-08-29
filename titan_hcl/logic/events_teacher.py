@@ -1053,6 +1053,14 @@ class EventsTeacherReader:
 # PERSISTENCE_BY_DESIGN: EventsTeacher._last_run_time (runtime schedule
 # tracking) + _follower_rotation_idx (rotation cursor) are ephemeral state
 # that resets on boot — no correctness impact from losing them.
+#: Character budget for the wide topic-search query. X API v2 recent-search allows 512 characters
+#: on standard access; this is held deliberately below that so a wrapper with a tighter limit still
+#: succeeds. It replaces a hardcoded `keywords[:6]` cap that silently dropped 2 of the Maker's 8
+#: curated topics while the actual query was only 95 characters long — a proxy constraint standing
+#: in for the real one, and discarding configuration to satisfy a limit that was never near.
+WIDE_QUERY_MAX_CHARS = 400
+
+
 class EventsTeacher:
     """Distills X timeline content into felt experience for Titans."""
 
@@ -1665,10 +1673,34 @@ class EventsTeacher:
         return f"{query} lang:en -is:retweet"
 
     def _compose_wide_query(self, config: dict) -> str:
-        """Build wide-net keyword search from Maker-curated [events_teacher]
-        wide_topic_keywords (comma-separated)."""
-        et_cfg = get_params("events_teacher")
-        raw = et_cfg.get(
+        """Build the wide-net keyword search from Maker-curated `wide_topic_keywords`.
+
+        🚨 Two defects closed here, both measured live 2026-08-29.
+
+        **1. The `config` argument was accepted and ignored.** This method read
+        `get_params("events_teacher")` — ambient global state — so a caller passing config believed
+        it was choosing the topics and was not. It also made the method untestable without patching
+        globals, which is how the pre-existing failure arose: a test supplied
+        `["#AI", "#emergence"]`, got the DEFAULTS back, and half-passed because `#AI` happens to be
+        the first default. *A test passing on a coincidence reads as "mostly working", which is
+        worse than a clean failure.* The caller's config now governs; `get_params` remains the
+        fallback for when nothing was passed, which is what production actually relies on.
+
+        **2. `keywords[:6]` silently discarded curated config.** `config.toml:1093` lists EIGHT
+        topics; `#cognition` and `#sentience` had never reached X. The resulting query is 95
+        characters against a 512-character API limit — the cap, commented "URL length safety", was a
+        PROXY for a character budget, and a wrong proxy throws away configuration for free. Budget by
+        the real constraint instead, and when something genuinely must be dropped, SAY SO: six
+        keywords vanished for months precisely because nothing logged it.
+        """
+        section = {}
+        if isinstance(config, dict):
+            sub = config.get("events_teacher")
+            if isinstance(sub, dict):
+                section = sub
+        if "wide_topic_keywords" not in section:
+            section = get_params("events_teacher") or {}
+        raw = section.get(
             "wide_topic_keywords",
             "#AI,#consciousness,#spiritual,#blockchain,#solana")
         if isinstance(raw, list):
@@ -1677,9 +1709,25 @@ class EventsTeacher:
             keywords = [k.strip() for k in str(raw).split(",") if k.strip()]
         if not keywords:
             return ""
-        # Cap 6 keywords (URL length safety)
-        query = " OR ".join(keywords[:6])
-        return f"{query} lang:en -is:retweet"
+
+        suffix = " lang:en -is:retweet"
+        budget = WIDE_QUERY_MAX_CHARS - len(suffix)
+        kept: list[str] = []
+        for kw in keywords:
+            candidate = " OR ".join(kept + [kw])
+            if len(candidate) > budget:
+                break
+            kept.append(kw)
+        if not kept:                       # a single keyword longer than the budget
+            kept = [keywords[0][:budget]]
+        if len(kept) < len(keywords):
+            logger.warning(
+                "[EventsTeacher] wide query trimmed: dropped %d of %d curated keyword(s) to fit "
+                "the %d-char budget — %s. Shorten wide_topic_keywords or raise "
+                "WIDE_QUERY_MAX_CHARS; they are NOT being searched.",
+                len(keywords) - len(kept), len(keywords), WIDE_QUERY_MAX_CHARS,
+                keywords[len(kept):])
+        return f"{' OR '.join(kept)}{suffix}"
 
     # ── Adaptive cycle orchestration (2026-04-30 Maker design) ─────────
 
