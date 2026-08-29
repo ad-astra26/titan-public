@@ -298,13 +298,18 @@ def test_the_report_is_capped_to_something_a_human_reads(tmp_path):
 
 
 def test_the_size_map_is_bounded_by_depth_not_by_tree_size():
-    """🚨 Measured live 2026-08-29: the first deployed run peaked at **1.2 GB RSS** walking
-    /tmp + $HOME, because the bottom-up pass retained a dict entry for EVERY directory on the box.
+    """The map may only retain what the reporting layer can still ask about.
 
-    That is a worse bug than the one it fixes. This is the 8 GB box that runs mainnet T1, and *a
-    naked build has already swapped it once*; a janitor that needs a gigabyte to tell you the disk is
-    full has become the pressure it was written to report. The rollup only ever reads to
-    `max_depth`, so deeper entries are dead weight the moment their parent has consumed them.
+    ⚠️ **This test was written for a reason that turned out to be false, and is kept for a true one.**
+    It was added because `systemctl show -p MemoryPeak` read **1.2 GB** and I called that RSS. It is
+    not: `MemoryPeak` is the CGROUP peak — anon + page cache + kernel slab. Measured properly the
+    process holds **19 MB** (`/usr/bin/time -v`), of which `anon` is 13 MB; the rest is dentry/inode
+    cache that walking millions of paths necessarily fills and the kernel reclaims on demand. There
+    was never a memory problem here.
+
+    The bound is still worth asserting on its own terms — an unbounded map grows with the box rather
+    than with the report, and that is a real (if latent) coupling. But the justification is
+    correctness, not a rescue from pressure that did not exist.
 
     Asserted on the map's SIZE rather than on process RSS: RSS drifts with the interpreter and would
     make this a flaky test that gets deleted, and the retention is the actual mechanism."""
