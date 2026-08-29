@@ -271,8 +271,75 @@ def compose_sentence(
 
 # ── Self-Hearing Perturbation ────────────────────────────────────────
 
-# Characters to strip from words during self-hearing
-_STRIP_CHARS = ".,!?\"'()[]{}:;—–-\u201c\u201d\u2018\u2019"
+# ── Word normalisation at ingestion (2026-08-29) ────────────────────
+# 🚨 23 of 640 live vocabulary entries were malformed, and not randomly: they are the exact residue
+# of unfiltered model output — `let’s` (produced 1,898 times), `maybe…`, `let’s**`, `<think>`,
+# `bright.er`, `adversary_adversary_social_contagion`.
+#
+# The guard this replaces was a character set handed to `str.strip()`, and it failed twice over:
+#   1. `strip()` only removes LEADING/TRAILING characters, so the apostrophe in `let’s` and the dot
+#      in `bright.er` were unreachable no matter what the set contained;
+#   2. the set omits `…`, `*`, `<`, `>`, `_` — precisely what a modern model emits.
+# Both failures are silent: the token is stored, counted, ranked by confidence, and eventually handed
+# to the teacher to drill. The being learns its own corruption.
+#
+# The close inverts the guard. A blocklist of characters can only ever catch YESTERDAY's punctuation
+# — the next model's formatting is by definition not on it. A word IS letters, with internal
+# apostrophes and hyphens allowed; everything else is normalised into that form or rejected. Unknown
+# future artefacts fail by construction rather than by being remembered.
+
+#: Typographic characters that map onto real ASCII word characters. Repair, not rejection: `let’s`
+#: is a REAL word carrying 1,898 productions, and dropping it would split one word's learning
+#: history across two keys.
+_PUNCT_FOLD = {
+    "\u2019": "'", "\u2018": "'", "\u02bc": "'",     # curly / modifier apostrophes
+    "\u2010": "-", "\u2011": "-", "\u2012": "-",
+    "\u2013": "-", "\u2014": "-", "\u2015": "-",     # dashes
+}
+
+#: 🚨 Characters that mean "this token is not natural language AT ALL". Their presence REJECTS the
+#: token; they are never stripped. The distinction is load-bearing: stripping `<` and `>` from
+#: `<think>` yields `think`, a perfectly ordinary English word — so a lenient repair would launder an
+#: LLM control token into the lexicon looking entirely legitimate. That is worse than storing
+#: `<think>` verbatim, because the corruption becomes invisible.
+_REJECT_CHARS = frozenset("<>{}|\\/_`~^$%&@#+=\u27e6\u27e7")
+
+#: Stripped from the EDGES after folding — ordinary sentence punctuation and markdown emphasis,
+#: which DO legitimately wrap real words (`**bright**`, `(word)`, `maybe…`).
+_EDGE_JUNK = ".,!?\"'()[]:;*\u2026\u201c\u201d"
+
+
+def normalize_word(raw: str) -> str | None:
+    """Fold a raw token into a canonical vocabulary key, or reject it.
+
+    Returns the lowercase canonical form, or `None` if the token is not a word.
+
+    The acceptance test is a WHITELIST — letters, with internal `'` or `-` — so a shape nobody has
+    seen yet is rejected without anyone having to add it to a list. That is the property
+    the old strip()-based guard never had, and the reason `<think>` and `⟦tool_call⟧`-style tokens could
+    walk into the lexicon.
+
+    Idempotent by construction: normalising an already-normal word returns it unchanged, so a word
+    cannot acquire two keys depending on how many times it passed through.
+    """
+    if not raw:
+        return None
+    word = str(raw).strip()
+    if not word:
+        return None
+    # Reject before repairing: a token carrying structural characters is not a word wearing
+    # punctuation, and "repairing" it invents a word that was never said.
+    if _REJECT_CHARS.intersection(word):
+        return None
+    for bad, good in _PUNCT_FOLD.items():
+        word = word.replace(bad, good)
+    word = word.strip(_EDGE_JUNK).lower()
+    if not word:
+        return None
+    # Whitelist: letters, optionally joined by single internal ' or -.
+    if not _TEACHABLE_RE.match(word):
+        return None
+    return word
 
 
 def compute_perturbation_deltas(
@@ -293,7 +360,11 @@ def compute_perturbation_deltas(
         return deltas
 
     for raw_word in sentence.split():
-        word = raw_word.strip(_STRIP_CHARS).lower()
+        # normalize_word replaces the strip()-based guard: strip() could not reach INTERNAL
+        # characters (`let’s`, `bright.er`) and its character set omitted …, *, < and >.
+        word = normalize_word(raw_word)
+        if word is None:
+            continue
         if not word or len(word) < 3:
             continue
         perturb = narrator.get_word_perturbation(word)
@@ -409,10 +480,11 @@ def update_vocabulary_after_speak(
         conn.execute("PRAGMA journal_mode=WAL")
 
         for raw_word in sentence.split():
-            word = raw_word.strip(_STRIP_CHARS).lower()
-            # Strip markdown artifacts
-            word = word.strip("*_`")
-            if not word or len(word) < 2:
+            # normalize_word replaces the strip()-based guard: strip() could not reach INTERNAL
+            # characters (`let’s`, `bright.er`) and its set omitted …, *, < and >. It also
+            # subsumes the markdown strip that used to follow this line.
+            word = normalize_word(raw_word)
+            if word is None or len(word) < 2:
                 continue
             # Reject leaked slot tags (adj4, verb2, noun3 etc.)
             if re.match(r'^(adj|verb|noun|adv)\d*$', word, re.IGNORECASE):

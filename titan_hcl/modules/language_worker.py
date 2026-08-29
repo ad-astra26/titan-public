@@ -2625,7 +2625,7 @@ def _handle_teacher_response(
     import json as _json
     import numpy as np
     from titan_hcl.logic.language_pipeline import (
-        classify_word_type, persist_teacher_session, _STRIP_CHARS,
+        classify_word_type, persist_teacher_session, normalize_word,
     )
 
     response = payload.get("response", "")
@@ -2940,13 +2940,15 @@ def _handle_teacher_response(
                 unknown_words = []
                 known_tensors = []
 
-                for raw_w in parsed["text"].lower().split():
-                    w = raw_w.strip(_STRIP_CHARS)
-                    w = w.replace("**", "").replace("__", "").replace("*", "").replace("`", "").replace("#", "")
-                    w = w.replace("\u2026", "").strip("_")
-                    if "\u2014" in w or "\u2013" in w or "\u201c" in w or "\u201d" in w:
-                        continue
-                    if not w or len(w) < 2:
+                for raw_w in parsed["text"].split():
+                    # Was a hand-rolled chain of .replace() calls — **, __, *, `, #, …, _, then
+                    # em/en dashes and smart quotes bolted on one at a time. That is the allowlist
+                    # treadmill: it can only ever remove the artefact that already bit us, and the
+                    # next model's formatting is by definition not on the list. `normalize_word`
+                    # inverts it — a word IS letters with internal ' or -, everything else is folded
+                    # into that or rejected.
+                    w = normalize_word(raw_w)
+                    if w is None or len(w) < 2:
                         continue
                     all_words.append(w)
 
