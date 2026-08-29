@@ -295,3 +295,44 @@ def test_the_report_is_capped_to_something_a_human_reads(tmp_path):
         _plant(tmp_path, f"d{i}/f.bin", 300_000 + i)
     r = _run_module("--roots", str(tmp_path), "--min-bytes", "100000", "--top", "5", "--json")
     assert len(json.loads(r.stdout)["unexplained"]) == 5, "the --top cap was ignored."
+
+
+def test_the_size_map_is_bounded_by_depth_not_by_tree_size():
+    """🚨 Measured live 2026-08-29: the first deployed run peaked at **1.2 GB RSS** walking
+    /tmp + $HOME, because the bottom-up pass retained a dict entry for EVERY directory on the box.
+
+    That is a worse bug than the one it fixes. This is the 8 GB box that runs mainnet T1, and *a
+    naked build has already swapped it once*; a janitor that needs a gigabyte to tell you the disk is
+    full has become the pressure it was written to report. The rollup only ever reads to
+    `max_depth`, so deeper entries are dead weight the moment their parent has consumed them.
+
+    Asserted on the map's SIZE rather than on process RSS: RSS drifts with the interpreter and would
+    make this a flaky test that gets deleted, and the retention is the actual mechanism."""
+    sys.path.insert(0, str(ROOT / "scripts"))
+    import disk_accountability
+
+    import tempfile
+    with tempfile.TemporaryDirectory() as td:
+        # 300 directories, all far below the reporting depth.
+        for i in range(100):
+            os.makedirs(os.path.join(td, f"a{i}", "b", "c", "d", "e"), exist_ok=True)
+            with open(os.path.join(td, f"a{i}", "b", "c", "d", "e", "f.bin"), "wb") as fh:
+                fh.write(b"x" * 128)
+
+        sizes = disk_accountability._size_map(td, os.stat(td).st_dev, max_depth=3)
+
+    # Assert the MECHANISM, not a magic number: nothing below the reporting horizon may be retained.
+    # (A first pass asserted `len(sizes) < 250` and failed at the correct value of 301 — root + the
+    # three levels the partition actually reads. A threshold picked by eye tests the threshold.)
+    root_depth = td.rstrip(os.sep).count(os.sep)
+    too_deep = [k for k in sizes if k.count(os.sep) - root_depth > 3]
+    assert not too_deep, (
+        f"{len(too_deep)} entries below the reporting horizon were retained, e.g. {too_deep[:3]}. "
+        f"Scaled to $HOME that is the 1.2 GB peak measured on the mainnet box — the monitor becoming "
+        f"the pressure it exists to report.")
+    assert len(sizes) == 301, (
+        f"expected root + 3 retained levels of a 100-wide tree = 301 entries, got {len(sizes)}.")
+    # And it must still be CORRECT: the shallow entries the partition actually reads survive.
+    assert sizes.get(os.path.join(td, "a0")) == 128, (
+        "pruning ate a size the reporting layer needs — a bounded map that reports wrong numbers is "
+        "worse than an unbounded one.")
