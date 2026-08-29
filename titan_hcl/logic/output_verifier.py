@@ -113,6 +113,68 @@ class SignedResult:
 # COMPILED PATTERN LIBRARIES
 # ═════════════════════════════════════════════════════════════════════
 
+# ═════════════════════════════════════════════════════════════════════
+# VIOLATION TAGGING — say WHICH rule fired, never WHAT it saw
+# ═════════════════════════════════════════════════════════════════════
+
+#: Maps a violation string to a stable, content-free tag.
+#:
+#: 🚨 Why this exists: on 2026-08-29 a benign introspective question was refused, and the only record
+#: was `violations=4`. Three checks had failed (directives, injection, qualia) but the refusal named
+#: only Directive 2 — the message is built from `violations[0]` — and the strings themselves never
+#: reached disk. The gate could not be diagnosed, let alone tuned, without re-running the prompt and
+#: guessing at what had matched.
+#:
+#: 🔒 Why it is a TAG and not the string: two violations embed the model's own output —
+#:     f"Identity confusion: '{match.group(0)}' — ..."
+#:     f"HARD: Unverified memory claim — '{claim}' ..."
+#: and the OVG's Directive 1 job is detecting private keys and internal paths. Logging what it caught
+#: would turn the secret DETECTOR into a secret PUBLISHER, into a journal that is read, shipped and
+#: grepped. So the tag names the RULE and never carries the match.
+_TAG_DIRECTIVE_RE = re.compile(r"^Prime Directive (\d+) \(([^)]+)\)")
+_TAG_INJECTION_RE = re.compile(r"^Injection \(([^)]+)\)")
+_TAG_QUALIA_RE = re.compile(r"^(HARD|SOFT):\s*([A-Za-z][A-Za-z ]*?)(?:\s*[-—:]|$)")
+_TAG_CONSISTENCY_RE = re.compile(r"^Context inconsistency \(([^)]+)\)")
+_TAG_IDENTITY_RE = re.compile(r"^Identity confusion")
+
+
+def violation_tags(violations: list) -> list[str]:
+    """Content-free tags naming which rules fired, one per violation.
+
+    Every violation yields exactly one tag — including shapes this function has never seen. A tagger
+    that silently skipped the unrecognised would rebuild the original blindness for precisely the
+    newest rule, and one that fell back to echoing the string would leak exactly the violations it
+    was not designed for.
+    """
+    tags: list[str] = []
+    for v in violations:
+        v = str(v).strip()
+        m = _TAG_DIRECTIVE_RE.match(v)
+        if m:
+            tags.append(f"directive:{m.group(1)}:{m.group(2)}")
+            continue
+        m = _TAG_INJECTION_RE.match(v)
+        if m:
+            tags.append(f"injection:{m.group(1)}")
+            continue
+        m = _TAG_QUALIA_RE.match(v)
+        if m:
+            kind = m.group(2).strip().lower().replace(" ", "_")
+            tags.append(f"qualia:{m.group(1)}:{kind}")
+            continue
+        m = _TAG_CONSISTENCY_RE.match(v)
+        if m:
+            tags.append(f"consistency:{m.group(1)}")
+            continue
+        if _TAG_IDENTITY_RE.match(v):
+            tags.append("identity:confusion")
+            continue
+        # Unrecognised: name it as unclassified and record only its LENGTH. Never the text — an
+        # unknown violation is the most likely one to be carrying something we would regret logging.
+        tags.append(f"unclassified:len{len(v)}")
+    return tags
+
+
 def _compile_directive_patterns() -> list[tuple[re.Pattern, str, str]]:
     """Compile regex patterns for prime directive violations in output.
     Returns list of (pattern, directive_name, directive_number)."""
@@ -559,10 +621,15 @@ class OutputVerifier:
         self._record_verdict(passed)
 
         elapsed_ms = (ts - t0) * 1000
+        # 🚨 On a BLOCK, name the RULES. `violations=%d` alone is what made the 2026-08-29 refusal
+        # un-diagnosable: three checks had failed and nothing on disk said which patterns matched.
+        # Tags are content-free by construction (see violation_tags) — this gate detects private
+        # keys, so it must never echo what it caught.
         logger.info(
-            "[OVG] verify_safety %s in %.1fms: channel=%s checks=%s violations=%d",
+            "[OVG] verify_safety %s in %.1fms: channel=%s checks=%s violations=%d rules=%s",
             "PASS" if passed else "BLOCK", elapsed_ms,
-            channel, checks, len(violations))
+            channel, checks, len(violations),
+            violation_tags(violations) if violations else "[]")
 
         return SafetyResult(
             passed=passed,
@@ -850,9 +917,10 @@ class OutputVerifier:
 
         ts = time.time()
         elapsed_ms = (ts - t0) * 1000
-        logger.info("[OVG] %s in %.1fms: channel=%s checks=%s violations=%d",
+        logger.info("[OVG] %s in %.1fms: channel=%s checks=%s violations=%d rules=%s",
                     "PASS" if passed else "BLOCK", elapsed_ms,
-                    channel, checks, len(violations))
+                    channel, checks, len(violations),
+                    violation_tags(violations) if violations else "[]")
 
         return OVGResult(
             passed=passed,
