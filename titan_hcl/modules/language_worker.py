@@ -268,7 +268,8 @@ def language_worker_main(recv_queue, send_queue, name: str, config: dict) -> Non
 
     # ── Initialize vocabulary cache from DB ──────────────────────────
     from titan_hcl.logic.language_pipeline import (
-        load_vocabulary, update_language_stats,
+        is_teachable_word, load_vocabulary, select_words_to_teach,
+        should_alert_teacher_silence, should_teach, update_language_stats,
     )
     data_dir = config.get("data_dir", "./data")
     db_path = os.path.join(data_dir, "inner_memory.db")
@@ -398,6 +399,53 @@ def language_worker_main(recv_queue, send_queue, name: str, config: dict) -> Non
         return {"compositions_since": 0, "last_fire_time": time.time(),
                 "queue": []}
 
+    def _starvation_refill(_db_path, _excluded, _log):
+        """Last-resort queue refill: the lowest-confidence teachable words, exclusion IGNORED.
+
+        This is the escape hatch for the state that actually occurred — queue empty, and the normal
+        consolidation refill returning nothing for 48 h because `_recently_consolidated` had
+        permanently blocklisted all 194 eligible words (it has no expiry despite its name, and the
+        candidate ordering is stable, so the neediest words are the first excluded).
+
+        Re-teaching a word is a small cost. Teaching NOTHING for two days is not, and that is the
+        outcome this replaces.
+        """
+        try:
+            import sqlite3 as _sv_sql
+            _db = _sv_sql.connect(_db_path, timeout=5.0)
+            _db.row_factory = _sv_sql.Row
+            _rows = _db.execute(
+                "SELECT word, confidence, times_encountered, word_type "
+                "FROM vocabulary WHERE confidence < 0.6 "
+                "ORDER BY confidence ASC, times_encountered DESC LIMIT 30"
+            ).fetchall()
+            _db.close()
+            _picked = select_words_to_teach(
+                [dict(r) for r in _rows], _excluded, starving=True, limit=3)
+            _items = [{
+                "sentence": _pw["word"],
+                "confidence": _pw.get("confidence", 0.0),
+                "level": 0,
+                "words_used": [_pw["word"]],
+                "template": "",
+                "source": "starvation",
+                "word_type": _pw.get("word_type"),
+            } for _pw in _picked]
+            if _items:
+                _log.warning(
+                    "[TEACHER:STARVATION] queue was empty past the liveness ceiling — "
+                    "refilled %d word(s) ignoring the exclusion set: %s",
+                    len(_items), [i["sentence"] for i in _items])
+            else:
+                _log.error(
+                    "[TEACHER:STARVATION] queue empty past the ceiling and the vocabulary "
+                    "yielded NO teachable word. This is not recoverable by retrying — the "
+                    "vocabulary itself needs looking at.")
+            return _items
+        except Exception as _sv_err:
+            _log.error("[TEACHER:STARVATION] refill failed: %s", _sv_err)
+            return []
+
     def _save_teacher_state(comp_since, last_fire, queue=None):
         try:
             tmp = teacher_state_path + ".tmp"
@@ -428,6 +476,12 @@ def language_worker_main(recv_queue, send_queue, name: str, config: dict) -> Non
     teacher_interval = lang_config.get("teacher_interval_compositions", 5)
     teacher_fallback_timeout = lang_config.get("teacher_fallback_timeout_s", 1800)  # 30 min
     teacher_silence_alert_threshold = lang_config.get("teacher_silence_alert_s", 7200)  # 2h
+    # 🚨 The hard liveness ceiling. Past this the teacher teaches UNCONDITIONALLY — empty queue,
+    # exhausted exclusion set, no compositions, does not matter. Measured 2026-08-29: the teacher
+    # sat silent for 195,060 s (54.2 h) because every exit was gated on a queue that nothing could
+    # refill. 4 h is deliberately far above the 30-minute fallback: this is not a second deadline,
+    # it is the invariant that the deadline was supposed to guarantee and did not.
+    teacher_starvation_ceiling = lang_config.get("teacher_starvation_ceiling_s", 14400)  # 4h
     teacher_silence_alerted = False  # rate-limited alert flag
     if teacher_compositions_since > 0 or teacher_last_fire_time > 0:
         logger.info(
@@ -702,17 +756,22 @@ def language_worker_main(recv_queue, send_queue, name: str, config: dict) -> Non
                 # alongside every stats broadcast. Removes locals()-based
                 # counter that didn't fire as expected. Fires every 30s.
                 _t_since = max(0.0, now - teacher_last_fire_time)
-                _t_should = teacher_queue and teacher_pending_since == 0 and (
-                    teacher_compositions_since >= teacher_interval
-                    or _t_since >= teacher_fallback_timeout
+                _t_should, _t_reason = should_teach(
+                    queue_len=len(teacher_queue),
+                    pending=teacher_pending_since > 0,
+                    compositions_since=teacher_compositions_since,
+                    interval=teacher_interval,
+                    time_since_last_teach=_t_since,
+                    fallback_timeout=teacher_fallback_timeout,
+                    starvation_ceiling=teacher_starvation_ceiling,
                 )
                 logger.info(
                     "[LanguageWorker] trigger_eval queue=%d pending_since=%.0fs "
-                    "comp=%d/%d since_teach=%.0fs fbk=%.0fs should=%s teacher=%s",
+                    "comp=%d/%d since_teach=%.0fs fbk=%.0fs ceil=%.0fs should=%s(%s) teacher=%s",
                     len(teacher_queue), teacher_pending_since,
                     teacher_compositions_since, teacher_interval,
-                    _t_since, teacher_fallback_timeout,
-                    bool(_t_should), persistent_teacher is not None,
+                    _t_since, teacher_fallback_timeout, teacher_starvation_ceiling,
+                    bool(_t_should), _t_reason, persistent_teacher is not None,
                 )
                 last_stats_broadcast = now
 
@@ -723,10 +782,21 @@ def language_worker_main(recv_queue, send_queue, name: str, config: dict) -> Non
             # ensures the teacher fires AT LEAST every teacher_fallback_timeout
             # (default 30 min) when there's a non-empty queue.
             time_since_last_teach = max(0.0, now - teacher_last_fire_time)
-            should_trigger = teacher_queue and teacher_pending_since == 0 and (
-                teacher_compositions_since >= teacher_interval
-                or time_since_last_teach >= teacher_fallback_timeout
+            should_trigger, _trigger_why = should_teach(
+                queue_len=len(teacher_queue),
+                pending=teacher_pending_since > 0,
+                compositions_since=teacher_compositions_since,
+                interval=teacher_interval,
+                time_since_last_teach=time_since_last_teach,
+                fallback_timeout=teacher_fallback_timeout,
+                starvation_ceiling=teacher_starvation_ceiling,
             )
+            # Starving with an empty queue is the state that produced 54 h of silence: every exit
+            # was gated on the queue, so nothing could refill it and nothing could teach. Refill
+            # HERE, ignoring the exclusion set, so the invariant has something to act on.
+            if should_trigger and not teacher_queue:
+                teacher_queue.extend(
+                    _starvation_refill(db_path, _recently_consolidated, logger))
             if should_trigger:
                 try:
                     _trigger_reason = ("count" if teacher_compositions_since >= teacher_interval
@@ -752,8 +822,12 @@ def language_worker_main(recv_queue, send_queue, name: str, config: dict) -> Non
             # Silence alert: warn if teacher hasn't fired in 2+ hours despite
             # having a non-empty queue (rate-limited to one alert per silence
             # period — clears once teacher fires successfully).
-            if (teacher_queue and time_since_last_teach >= teacher_silence_alert_threshold
-                    and not teacher_silence_alerted):
+            # 🚨 On TIME ALONE — never on the queue. The previous form was
+            # `teacher_queue and since >= threshold`, which shares the disqualifying condition of
+            # the trigger it watches, so it could not fire in the one state it exists to report.
+            if should_alert_teacher_silence(
+                    time_since_last_teach, teacher_silence_alert_threshold,
+                    teacher_silence_alerted):
                 logger.warning(
                     "[LanguageWorker] TEACHER SILENCE ALERT — no teaching for %.1fh, "
                     "queue=%d, comp_since=%d, interval=%d. Investigate why trigger conditions never met.",

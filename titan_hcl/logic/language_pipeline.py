@@ -813,6 +813,132 @@ def should_bootstrap(
 
 # ── Teacher Request Building ─────────────────────────────────────────
 
+# ── Teaching liveness (2026-08-29) ──────────────────────────────────
+# 🚨 These four helpers exist because the teacher went SILENT FOR 54 HOURS on T1 and nothing
+# noticed. The trigger, the time fallback, the bootstrap and the silence ALARM were four separate
+# expressions that all happened to be gated on `teacher_queue` being non-empty, so a single empty
+# list closed every exit at once — including the alarm, whose own message is "Investigate why
+# trigger conditions never met" and which could not fire in the state where they are never met.
+#
+# The close is deliberately a guaranteed-progress INVARIANT rather than a fifth gate: a fifth gate
+# can close too. Past `starvation_ceiling` the teacher teaches unconditionally, and the alarm is
+# decoupled from the queue entirely so it reports on TIME ALONE.
+#
+# They live here, next to `should_bootstrap`, and NOT inline in the worker, because the whole defect
+# was four inline copies of one decision drifting into agreeing by accident. One decision, one home,
+# testable without a running bus.
+
+# ASCII apostrophe and hyphen only. The typographic apostrophe U+2019 is deliberately NOT allowed:
+# `don't` is a word, `let’sing` is unnormalised model output, and the curly quote is the tell that
+# separates them. Both were in the live vocabulary.
+_TEACHABLE_RE = re.compile(r"^[A-Za-z]+(?:['-][A-Za-z]+)*$")
+
+
+def is_teachable_word(word: str) -> bool:
+    """Is this a word we should drill, or vocabulary corruption?
+
+    The live T1 vocabulary's LOWEST-confidence rows — exactly the ones the refill reaches first —
+    were `feeldeas`, `let'sing`, `feel...`, `feelt`. Teaching those trains the being on its own
+    corruption.
+
+    ⚠️ **Scope, stated because it is easy to over-trust:** this is a CHARACTER check. It rejects
+    ellipses, typographic quotes, digits, whitespace and empties. It CANNOT reject `feeldeas` or
+    `feelt` — those are character-legal and only a lexicon could catch them. They come from a broken
+    word-CREATION path, which is a separate defect with its own fix. A filter quietly widened into
+    guessing at semantics would start eating real words, and starving the teacher through a new door
+    while looking like hygiene is worse than not filtering at all.
+    """
+    if not word or not word.strip():
+        return False
+    return bool(_TEACHABLE_RE.match(word.strip()))
+
+
+def should_teach(
+    queue_len: int,
+    pending: bool,
+    compositions_since: int,
+    interval: int,
+    time_since_last_teach: float,
+    fallback_timeout: float,
+    starvation_ceiling: float,
+) -> tuple[bool, str]:
+    """Decide whether to fire a teaching session, and say WHY (the reason goes in the log).
+
+    Three ways to teach, in ascending order of desperation:
+
+    1. **compositions** — the healthy path: enough new compositions have accumulated.
+    2. **fallback** — the deadline: nothing has been taught in `fallback_timeout`. Note this is
+       evaluated on TIME, independently of the queue. The old code wrote
+       `teacher_queue and (comp >= interval or since >= fallback)`, and Python short-circuits, so an
+       empty queue meant the deadline was never even read. Measured consequence: 195,060 s of
+       silence against an 1,800 s guarantee.
+    3. **starvation** — the invariant: past `starvation_ceiling` we teach no matter what. An empty
+       queue is a reason to go FIND something to teach, never a reason to stop teaching.
+
+    `pending` still blocks all three, and that guard is load-bearing: it means a request is already
+    in flight, and firing again stacks duplicate LLM calls. The same worker's WORD_ASSOCIATION loop
+    issued 9,042 requests in six hours once its cadence guard failed — an ungated loop compounds fast.
+    """
+    if pending:
+        return False, "pending"
+    if time_since_last_teach >= starvation_ceiling:
+        return True, f"starvation({time_since_last_teach:.0f}s>={starvation_ceiling:.0f}s)"
+    if queue_len and compositions_since >= interval:
+        return True, f"compositions({compositions_since}>={interval})"
+    if time_since_last_teach >= fallback_timeout:
+        return True, f"fallback({time_since_last_teach:.0f}s>={fallback_timeout:.0f}s)"
+    return False, "quiet"
+
+
+def should_alert_teacher_silence(
+    time_since_last_teach: float,
+    threshold: float,
+    already_alerted: bool,
+) -> bool:
+    """Should we raise the TEACHER SILENCE alarm?
+
+    🚨 **On TIME ALONE.** The previous version was `teacher_queue and since >= threshold`, which
+    shares the disqualifying condition of the trigger it watches — so it was structurally incapable
+    of firing in the one state it exists to report. Silence became indistinguishable from health,
+    which is the whole reason 54 hours passed without anyone knowing.
+
+    `already_alerted` is edge-triggering, not a second gate: an alarm that repeats every second is
+    an alarm that gets muted, and a muted alarm is worse than none because it still looks like
+    protection.
+    """
+    return (not already_alerted) and time_since_last_teach >= threshold
+
+
+def select_words_to_teach(
+    candidates: list,
+    recently_consolidated: set,
+    starving: bool,
+    limit: int = 3,
+) -> list:
+    """Pick words to queue, filtering corruption — and never returning empty while starving.
+
+    `recently_consolidated` stops the teacher re-drilling one word forever (the failure mode
+    WORD_ASSOCIATION demonstrated 9,042 times on a single pair). But it has no expiry despite its
+    name, and the candidate ordering (`ORDER BY confidence ASC`) is STABLE, so the words that most
+    need teaching are the first ones added and then excluded permanently: 0 refill events in 48 h
+    against 194 eligible words.
+
+    So the exclusion is advisory, not absolute. While starving it is ignored outright — better to
+    re-teach a word than to teach nothing, and "nothing" is the state that actually occurred.
+    """
+    picked = []
+    for c in candidates:
+        word = c.get("word") if isinstance(c, dict) else None
+        if not word or not is_teachable_word(word):
+            continue
+        if not starving and word in recently_consolidated:
+            continue
+        picked.append(c)
+        if len(picked) >= limit:
+            break
+    return picked
+
+
 def build_teacher_request(
     teacher,
     teacher_queue: list,
