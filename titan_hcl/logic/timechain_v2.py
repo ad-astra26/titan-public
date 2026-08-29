@@ -3867,9 +3867,13 @@ class TimeChainOrchestrator:
 
         # 2) Everything critical from inner-trinity (local, fast)
         try:
-            r = httpx.get(f"{base}/v4/inner-trinity", timeout=5.0)
-            if r.status_code == 200:
-                d = r.json().get("data", {})
+            # /v4/inner-trinity 301-redirects; unfollowed, status_code was never 200 and every
+            # field below (vocab_size, productive_vocab, i_confidence, dream_cycles,
+            # meta_reasoning) silently stayed at its default.
+            from titan_hcl.utils.titan_api_client import get_json as _api_get
+            _tj = _api_get(f"{base}/v4/inner-trinity", timeout=5.0)
+            if _tj is not None:
+                d = _tj.get("data", {})
                 lang = d.get("language", {})
                 snapshot["vocab_size"] = lang.get("vocab_total", 0)
                 snapshot["productive_vocab"] = lang.get("vocab_producible", 0)

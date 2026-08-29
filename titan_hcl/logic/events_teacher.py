@@ -2344,16 +2344,20 @@ class EventsTeacher:
         result = WindowResult(window_number=self._window_count)
 
         # Rate check — use metabolic tier system (preferred) or raw SOL (fallback)
-        import httpx
+        import httpx  # noqa: F401  (still used by the llm-distill POST below)
+        from titan_hcl.utils.titan_api_client import get_json as _api_get
         metabolic_tier = None
         sol = 999
         try:
-            mresp = httpx.get(f"{api_base}/v4/metabolic-state", timeout=10)
-            if mresp.status_code == 200:
-                metabolic_tier = mresp.json().get("data", {})
+            # 🚨 This `else` branch was the LIVE path, not the fallback: /v4/metabolic-state
+            # 301-redirects, the bare call returned the envelope, status_code was never 200, and
+            # the metabolic TIER system silently stopped being consulted at all.
+            mdata = _api_get(f"{api_base}/v4/metabolic-state", timeout=10)
+            if mdata is not None:
+                metabolic_tier = mdata.get("data", {})
                 sol = metabolic_tier.get("sol_balance", 0) or 0
             else:
-                health = httpx.get(f"{api_base}/health", timeout=10).json()
+                health = _api_get(f"{api_base}/health", timeout=10) or {}
                 sol = health.get("data", {}).get("sol_balance", 0)
         except Exception:
             sol = 999
@@ -2386,13 +2390,15 @@ class EventsTeacher:
         # ring buffer regardless of gates_enforced. When enforced=True and
         # feature is closed at the current tier, we skip the window.
         try:
-            gresp = httpx.get(
+            # The comment below says this records the decision "regardless of gates_enforced".
+            # It had not recorded anything: the 301 meant status_code was never 200.
+            gjson = _api_get(
                 f"{api_base}/v4/metabolism/evaluate-gate",
                 params={"feature": "research", "caller": "EventsTeacher"},
                 timeout=5,
             )
-            if gresp.status_code == 200:
-                gdata = gresp.json().get("data", {})
+            if gjson is not None:
+                gdata = gjson.get("data", {})
                 if (not gdata.get("should_proceed", True)) and not _ignore_gate:
                     reason = f"metabolism_gate:{gdata.get('reason', 'closed')}"
                     result.skipped_reason = reason
@@ -2426,15 +2432,21 @@ class EventsTeacher:
         try:
             # Fetch Titan's current state
             try:
-                nm_resp = httpx.get(f"{api_base}/v4/neuromodulators", timeout=10).json()
-                titan_state = nm_resp.get("data", {})
+                nm_resp = _api_get(f"{api_base}/v4/neuromodulators", timeout=10)
+                if nm_resp is None:
+                    # Was: a bare httpx.get whose 301 body raised
+                    # "Expecting value: line 1 column 1" every single window.
+                    logger.warning("[EventsTeacher] Neuromod fetch returned nothing")
+                    titan_state = {}
+                else:
+                    titan_state = nm_resp.get("data", {})
             except Exception as e:
                 logger.warning("[EventsTeacher] Neuromod fetch failed: %s", e)
                 titan_state = {}
 
             # Vocab size for mode selection
             try:
-                trinity = httpx.get(f"{api_base}/v4/inner-trinity", timeout=10).json()
+                trinity = _api_get(f"{api_base}/v4/inner-trinity", timeout=10) or {}
                 vocab_size = trinity.get("data", {}).get("language", {}).get(
                     "vocabulary_size", 0) or 250
             except Exception:
@@ -2758,10 +2770,13 @@ class EventsTeacher:
                 if result.items_distilled > 0:
                     _et_quality = max(0.0, min(1.0,
                         result.events_stored / max(1, result.items_distilled)))
-                    import httpx
-                    httpx.post(
+                    # 308 -> /v6/cognition/meta-reasoning/event-reward. Unfollowed, the BODY was
+                    # never delivered and the caller saw an ordinary response object: this reward
+                    # has not been reaching meta-reasoning at all.
+                    from titan_hcl.utils.titan_api_client import post_json as _api_post
+                    _api_post(
                         f"{api_base}/v4/meta-reasoning/event-reward",
-                        json={
+                        {
                             "quality": _et_quality,
                             "window_number": result.window_number,
                             "titan_id": titan_id,

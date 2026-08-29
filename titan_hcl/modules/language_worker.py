@@ -271,6 +271,7 @@ def language_worker_main(recv_queue, send_queue, name: str, config: dict) -> Non
         is_teachable_word, load_vocabulary, select_words_to_teach,
         should_alert_teacher_silence, should_teach, update_language_stats,
     )
+    from titan_hcl.utils.periodic_gate import PeriodicGate
     data_dir = config.get("data_dir", "./data")
     db_path = os.path.join(data_dir, "inner_memory.db")
 
@@ -543,6 +544,8 @@ def language_worker_main(recv_queue, send_queue, name: str, config: dict) -> Non
 
     # Word consolidation state (Phase 5) — discovers words needing teaching
     _consolidation_last_check = 0.0
+    # WORD_ASSOCIATION discovery cadence — its own gate, deliberately not shared with consolidation.
+    _word_assoc_gate = PeriodicGate(600.0)
     _consolidation_interval = 600.0  # Check every 10 minutes
     _recently_consolidated = set()  # Avoid re-queuing same words
     _cached_concept_confs = {}  # MSL concept confidences (updated via SPEAK_RESULT)
@@ -1095,8 +1098,13 @@ def language_worker_main(recv_queue, send_queue, name: str, config: dict) -> Non
             # ── Phase 5a: WORD_ASSOCIATION discovery (every 10 min) ──────
             # Find word pairs with high co-occurrence but no typed association.
             # Sends META_LANGUAGE_REQUEST for meta-reasoning to type them.
-            if (now - _consolidation_last_check >= _consolidation_interval * 0.5
-                    and cgn and teacher_pending_since == 0):
+            # 🚨 Its OWN gate. This block used to read `_consolidation_last_check` — a timer owned
+            # and written by the consolidation block above — and never advance it, so for 300 s of
+            # every 600 s cycle the condition was permanently true and it fired on EVERY tick of a
+            # 1 Hz loop: 9,042 requests in six hours, all on the same word pair, until the meta
+            # service rate-limited 7,244 of them. PeriodicGate makes the check itself the advance,
+            # so this cannot silently recur here or anywhere else it is used.
+            if (_word_assoc_gate.due(now) and cgn and teacher_pending_since == 0):
                 try:
                     import sqlite3 as _wa_sql
                     _wa_db = _wa_sql.connect(db_path, timeout=5.0)
