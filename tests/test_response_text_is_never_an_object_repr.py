@@ -82,11 +82,20 @@ def test_the_system_prompt_can_NEVER_appear_in_the_reply():
         assert "sovereign AI entity" not in got and "messages=" not in got, got[:150]
 
 
-def test_reasoning_content_is_preferred_over_nothing():
-    """A reasoning model that produced only reasoning has said SOMETHING. Returning its reasoning is
-    better than an empty reply — but it must be the text, not the wrapper."""
-    got = extract_response_text(_RunOutput(content="", reasoning_content="I am steady today."))
-    assert got == "I am steady today."
+def test_raw_REASONING_is_not_served_as_the_reply():
+    """🚨 I got this wrong on the first attempt and production showed me. Preferring
+    `reasoning_content` over an empty reply seemed generous; deployed, it served the user:
+
+        "We need to respond in 1-2 short sentences (~40 words). Current tone: Curious (New User).
+         According to instructions: ... We'll answer with that. No halluc"
+
+    That is chain-of-thought — internal deliberation, cut off mid-word. The same principle that
+    rejected the object repr applies: an empty reply is HONEST, a disclosure is not, and reasoning is
+    a disclosure. It is also visibly not an answer, so serving it is worse than serving nothing:
+    downstream cannot tell a failed generation from a real reply."""
+    got = extract_response_text(
+        _RunOutput(content="", reasoning_content="We need to respond in 1-2 short sentences."))
+    assert got == "", f"raw reasoning was served as the reply: {got[:80]!r}"
 
 
 def test_a_totally_empty_run_yields_EMPTY_not_junk():

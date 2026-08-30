@@ -336,12 +336,14 @@ def extract_response_text(run_output) -> str:
         if text.strip():
             return text
 
-    # A reasoning model that produced only reasoning has still said something; prefer its words
-    # over nothing. Still the TEXT, never the wrapper.
-    reasoning = getattr(run_output, "reasoning_content", None)
-    if isinstance(reasoning, str) and reasoning.strip():
-        return reasoning
-
+    # 🚨 `reasoning_content` is deliberately NOT used. Serving it was my first attempt, and
+    # production showed it for what it is: the user received "We need to respond in 1-2 short
+    # sentences (~40 words). Current tone: Curious (New User) ... No halluc" — chain-of-thought, cut
+    # off mid-word. The same principle that rejects the object repr applies: an empty reply is
+    # honest, a disclosure is not, and internal deliberation is a disclosure.
+    #
+    # It is also structurally better to return nothing: an empty string lets the caller SEE that the
+    # generation failed, where reasoning text is indistinguishable from a genuine short reply.
     return ""
 
 
