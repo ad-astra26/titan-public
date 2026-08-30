@@ -170,3 +170,75 @@ def test_the_gate_runs_FIRST_before_anything_that_can_skip():
     assert conflict_at < async_at, (
         "the conflict gate runs after the async check. It must come first: it is the cheapest gate, "
         "it has no dependencies, and it is the one that caught a production outage.")
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 4. 🚨 RULE 2 — exercise HOOK MODE, the path the product actually runs.
+# ─────────────────────────────────────────────────────────────────────────────
+
+def test_hook_mode_on_real_STAGED_content_actually_blocks(tmp_path):
+    """🚨 The tests above pass explicit FILE PATHS. Hook mode reads staged blobs through a PIPELINE,
+    and bash runs pipeline components in SUBSHELLS — so a `FAILED=1` set inside the scanner is lost
+    in the parent and the script exits 0.
+
+    That is not hypothetical: the first version of this gate PRINTED all three violations with
+    file:line and then let the commit through, and the 12 tests above were all green while it did.
+    They exercised the argument interface; the product runs the pipeline. *A green suite over an
+    unexercised path is not evidence* — and the unexercised path here was the only one that matters.
+    """
+    repo = tmp_path / "r"
+    repo.mkdir()
+    env = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t",
+           "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t", "HOME": str(tmp_path)}
+    import os
+    env = {**os.environ, **env}
+
+    def git(*a):
+        return subprocess.run(["git", *a], cwd=repo, capture_output=True, text=True, env=env)
+
+    git("init", "-q")
+    (repo / "ok.py").write_text("x = 1\n")
+    git("add", "ok.py")
+    (repo / "bad.py").write_text(_CONFLICTED)
+    git("add", "bad.py")
+
+    r = subprocess.run(["bash", str(GATE)], cwd=repo, capture_output=True, text=True, env=env)
+    out = r.stdout + r.stderr
+    assert r.returncode != 0, (
+        f"hook mode returned 0 with a conflicted file STAGED — the commit would proceed. "
+        f"Output was:\n{out}")
+    assert "bad.py" in out, f"the staged offender was not named: {out!r}"
+
+
+def test_hook_mode_passes_when_staged_content_is_clean(tmp_path):
+    """The other direction — hook mode must not block every commit."""
+    import os
+    repo = tmp_path / "r2"
+    repo.mkdir()
+    env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t",
+           "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t", "HOME": str(tmp_path)}
+    subprocess.run(["git", "init", "-q"], cwd=repo, env=env)
+    (repo / "ok.py").write_text("def f():\n    return 1\n")
+    subprocess.run(["git", "add", "ok.py"], cwd=repo, env=env)
+    r = subprocess.run(["bash", str(GATE)], cwd=repo, capture_output=True, text=True, env=env)
+    assert r.returncode == 0, f"clean staged content was blocked: {r.stdout + r.stderr!r}"
+
+
+def test_it_catches_a_marker_STAGED_but_already_FIXED_on_disk(tmp_path):
+    """The subtle one the staged-blob read exists for. Resolving the file after `git add` leaves the
+    BAD version staged and the good version on disk — so a working-tree scan sees nothing while the
+    commit still ships the conflict."""
+    import os
+    repo = tmp_path / "r3"
+    repo.mkdir()
+    env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t",
+           "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t", "HOME": str(tmp_path)}
+    subprocess.run(["git", "init", "-q"], cwd=repo, env=env)
+    f = repo / "x.py"
+    f.write_text(_CONFLICTED)
+    subprocess.run(["git", "add", "x.py"], cwd=repo, env=env)
+    f.write_text("def f():\n    return 1\n")          # fixed on disk, NOT re-staged
+    r = subprocess.run(["bash", str(GATE)], cwd=repo, capture_output=True, text=True, env=env)
+    assert r.returncode != 0, (
+        "the gate read the working tree instead of the staged blob — the conflicted version would "
+        "still be committed.")
