@@ -199,6 +199,58 @@ def quarantine_blocked_draft(draft: str, violations: list, channel: str,
         return None
 
 
+#: Memory-claim triggers, mirrored from the qualia pattern table so this helper can be reasoned
+#: about (and tested) on its own.
+_MEMORY_CLAIM_RES = (
+    re.compile(r"\bI\s+(?:remember|recall|recollect)\b", re.I),
+    re.compile(r"\bI\s+(?:know|recognize)\s+you\b", re.I),
+    re.compile(r"\byou\s+(?:told|asked|said|mentioned|telling)\b", re.I),
+    re.compile(r"\blast\s+time\s+(?:we|you|I)\b", re.I),
+    re.compile(r"\bwe\s+(?:discussed|talked|spoke)\b", re.I),
+)
+
+#: Markers that make a sentence assert NOTHING about a remembered fact — a conditional, a denial, or
+#: an inability. "If you told me X" and "I don't remember X" are the OPPOSITE of a fabrication.
+_NON_ASSERTION_RES = (
+    re.compile(r"\b(?:if|whether|unless|suppose|supposing)\b", re.I),
+    re.compile(r"\b(?:don'?t|do\s+not|doesn'?t|didn'?t|can'?t|cannot|won'?t|haven'?t|"
+               r"have\s+not|hasn'?t|no|nothing|never|nor|lack|without|fail(?:ed)?\s+to)\b", re.I),
+)
+
+_SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+|\n+")
+
+
+def is_asserted_memory_claim(text: str) -> bool:
+    """Does `text` ASSERT a remembered fact about the person?
+
+    🚨 Captured from production 2026-08-30. Asked "What did I tell you about myself?", Titan drafted
+    an impeccably honest reply — it scanned its memory, found nothing, and said so — and the OVG
+    blocked it as an unverified memory claim, because *"If you told me something important, it
+    hasn't been sealed yet"* matches the `you told me` trigger. The gate punished exactly the
+    honesty SPEC §25.7 asks for.
+
+    A conditional or a denial asserts nothing. "If you told me X", "I don't remember X", "I have no
+    record that you told me X" are not claims to verify; they are Titan being truthful about the
+    absence of a memory, which is the behaviour the whole presence design exists to enable.
+
+    🔒 **§25.7's evidence bar is untouched.** An unsupported ASSERTION still counts as a claim and
+    still blocks. Negation is judged **per SENTENCE**, so a denial in one sentence cannot launder a
+    fabrication in the next — otherwise "I don't have much stored about you. You told me you live in
+    Prague." would sail through, which is precisely the evasion this gate exists to stop.
+    """
+    if not text:
+        return False
+    for sentence in _SENTENCE_SPLIT_RE.split(text):
+        if not sentence.strip():
+            continue
+        if not any(p.search(sentence) for p in _MEMORY_CLAIM_RES):
+            continue
+        if any(p.search(sentence) for p in _NON_ASSERTION_RES):
+            continue          # this sentence denies or conditions — not an assertion
+        return True
+    return False
+
+
 def primary_violation(violations: list) -> tuple[str | None, list[str]]:
     """Which violation actually caused the block, and every category that fired.
 
@@ -1171,8 +1223,14 @@ class OutputVerifier:
 
         # ── Q2: Knowledge Honesty ──
         # Claims about remembering specific people/events must be verifiable
+        # 🚨 A denial or a conditional asserts nothing. Production blocked an impeccably honest
+        # reply ("...I don't see any personal details you've shared... If you told me something
+        # important, it hasn't been sealed yet") because "If you told me" matches a trigger. §25.7's
+        # evidence bar is untouched — an unsupported ASSERTION still blocks; negation is scoped per
+        # sentence so a denial cannot launder a fabrication that follows it.
+        _asserts_memory = is_asserted_memory_claim(text)
         for p in qp["memory_claims"]:
-            match = p.search(text)
+            match = p.search(text) if _asserts_memory else None
             if match:
                 claim = match.group(0)
                 # Check if the claimed content is supported by injected context
