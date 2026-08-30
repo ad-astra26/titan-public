@@ -296,6 +296,55 @@ def _self_learning_enabled(plugin) -> bool:
         return False
 
 
+def extract_response_text(run_output) -> str:
+    """The model's reply text — never an object repr.
+
+    🚨 This replaces a catch-all `response_text = str(run_output)` that caused 16% of T1's chat
+    replies to be blocked, and the diagnosis took a quarantined draft to reach.
+
+    The chain: the tier resolved to `gpt-oss:20b`, a REASONING model; it spent its token budget on
+    `reasoning_content` (truncated mid-sentence) leaving `content=''`; the guard
+    `if hasattr(run_output, 'content') and run_output.content:` went FALSY on the empty string; and
+    the else branch stringified the whole agno object — **including
+    `messages=[Message(role='system', content='You are Titan, a sovereign AI entity ...')]`**.
+
+    The OVG then scanned Titan's own constitution and correctly reported
+    `injection:prompt_leakage` plus `directive:2`/`directive:5` (the directives text describes
+    prohibited content, so it trips those patterns by construction). The model had leaked nothing;
+    the wrong object was handed to the gate.
+
+    That text reached the user-facing reply path, the TimeChain payload, and the vocabulary
+    ingester — which is how `<|im_start|>user` and `glow.<|im_end|>` became dictionary entries.
+
+    **An empty reply is honest; an object repr is a disclosure.** So there is no catch-all: the
+    value is the content, else the reasoning text, else empty. A `str(obj)` fallback can only ever
+    produce a repr, and it is exactly the sort of defensive line that turns a missing value into a
+    prompt leak while looking harmless.
+    """
+    if run_output is None:
+        return ""
+    if isinstance(run_output, str):
+        return run_output
+
+    content = getattr(run_output, "content", None)
+    if isinstance(content, str) and content.strip():
+        return content
+    if content is not None and not isinstance(content, str):
+        # Structured content (e.g. a pydantic model) — its own str() is the model's output,
+        # not the agno wrapper's, so it carries no message history.
+        text = str(content)
+        if text.strip():
+            return text
+
+    # A reasoning model that produced only reasoning has still said something; prefer its words
+    # over nothing. Still the TEXT, never the wrapper.
+    reasoning = getattr(run_output, "reasoning_content", None)
+    if isinstance(reasoning, str) and reasoning.strip():
+        return reasoning
+
+    return ""
+
+
 def _oml_decide_debug_capture(policy, vec, action, prompt_text, cm_score, cm_action):
     """§24.12 LIVE-OVERRIDE-GAP diagnostic — capture the LIVE 30-D OuterFeatures
     vector + the per-action `policy.forward(vec)` scores on a real user turn, so
@@ -3530,13 +3579,8 @@ def create_post_hook(plugin):
         # Extract prompt and response from RunOutput
         try:
             # Response text from run_output.content
-            response_text = ""
-            if hasattr(run_output, 'content') and run_output.content:
-                response_text = str(run_output.content)
-            elif isinstance(run_output, str):
-                response_text = run_output
-            else:
-                response_text = str(run_output)
+            # NEVER `str(run_output)` — see extract_response_text().
+            response_text = extract_response_text(run_output)
 
             # Parse and execute any <function=...> tool calls in the response
             # (Venice/llama outputs these as text instead of proper tool_calls)
