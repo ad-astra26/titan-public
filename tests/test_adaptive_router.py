@@ -67,16 +67,47 @@ def test_revert_requires_dwell_and_confirmed_warm():
     assert r.choose(p, "heavy", in_flight=12, is_chat=True) == "ministral-3:14b"
     # even if load drops, min_dwell holds the fallback
     assert r.choose(p, "heavy", in_flight=0, is_chat=True) == "ministral-3:14b"
-    # with dwell satisfied but gemma still HOT (ema>exit) → still hold the fallback
+    # with dwell satisfied but gemma not confirmed warm → still hold the fallback
     r2 = AdaptiveRouter(_cfg(min_dwell_s=0.0))
     r2.choose(p, "heavy", in_flight=12, is_chat=True)        # switch to fallback
-    r2.monitor.record("gemma4:31b", 30.0)                    # gemma confirmed COLD
+    r2.monitor.record_warmth("gemma4:31b", 30.0)             # ping says gemma is COLD
     assert r2.choose(p, "heavy", in_flight=0, is_chat=True) == "ministral-3:14b"
-    # gemma now confirmed WARM (ema pulled well below exit) → revert allowed
+    # gemma now confirmed WARM by PING → revert allowed
     for _ in range(12):
-        r2.monitor.record("gemma4:31b", 2.0)
-    assert r2.monitor.ema("gemma4:31b") < 7.0, "gemma EMA must be confirmed-warm"
+        r2.monitor.record_warmth("gemma4:31b", 2.0)
+    assert r2.monitor.warmth("gemma4:31b") < 7.0, "gemma warmth must be confirmed"
     assert r2.choose(p, "heavy", in_flight=0, is_chat=True) == "gemma4:31b"
+
+
+def test_revert_is_gated_on_PING_WARMTH_not_chat_latency():
+    """🚨 R2.3 (2026-07-08) split WARMTH from the chat-latency EMA, and this test protects that
+    split — it had been silently testing the pre-R2.3 design ever since.
+
+    The distinction is the whole point: while offloaded, gemma serves NO chat turns, so its `_ema`
+    FREEZES at whatever value triggered the offload. Gating revert on that frozen number makes the
+    offload one-way — Titan would never come back to its managed model. Keepalive pings are tiny
+    (8 tokens) and keep flowing during offload, so warmth stays live and the revert decision can
+    actually change.
+
+    Feeding the EMA warm must therefore NOT be enough on its own. (The old test fed `record()` and
+    asserted on `ema()` while the gate reads `warmth()`, so it failed for a reason unrelated to the
+    behaviour it described — the product was correct and improved.)"""
+    p = _Provider()
+    r = AdaptiveRouter(_cfg(min_dwell_s=0.0))
+    assert r.choose(p, "heavy", in_flight=12, is_chat=True) == "ministral-3:14b"
+
+    # Chat-latency EMA says gemma is fast — but no PING has confirmed it is loaded.
+    for _ in range(12):
+        r.monitor.record("gemma4:31b", 1.0)
+    assert r.monitor.ema("gemma4:31b") < 7.0
+    assert r.choose(p, "heavy", in_flight=0, is_chat=True) == "ministral-3:14b", (
+        "reverted on chat-latency alone — that EMA is FROZEN during offload, so this would make "
+        "the offload one-way in production")
+
+    # A ping confirms warmth → revert is allowed.
+    for _ in range(12):
+        r.monitor.record_warmth("gemma4:31b", 1.0)
+    assert r.choose(p, "heavy", in_flight=0, is_chat=True) == "gemma4:31b"
 
 
 # ── 5. Composite reward — lower latency + higher quality → higher reward ───────

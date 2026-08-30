@@ -57,7 +57,11 @@ class TestOutputVerifierProxyCore(unittest.TestCase):
         from titan_hcl.proxies.output_verifier_proxy import OutputVerifierProxy
         bus = self._make_bus_mock()
         proxy = OutputVerifierProxy(bus)
-        self.assertEqual(proxy.sovereignty_score, 0.0)
+        # `sovereignty_score` was REMOVED (RFP_synthesis_decision_authority P3) — it was always
+        # 0.0, and sovereignty is now the ONE synthesis metric S=0.7E+0.3V. Asserting its ABSENCE
+        # is what keeps the retirement from silently regrowing.
+        self.assertFalse(hasattr(proxy, "sovereignty_score"),
+                         "the retired always-0 sovereignty_score field is back")
         self.assertEqual(proxy.verified_count, 0)
         self.assertEqual(proxy.rejected_count, 0)
 
@@ -65,10 +69,13 @@ class TestOutputVerifierProxyCore(unittest.TestCase):
         from titan_hcl.proxies.output_verifier_proxy import OutputVerifierProxy
         bus = self._make_bus_mock()
         proxy = OutputVerifierProxy(bus)
+        # A payload carrying the retired key must be tolerated (older publishers may still send
+        # it) WITHOUT resurrecting the attribute.
         proxy.update_cached_stats({
             "sovereignty_score": 0.85, "verified_count": 42, "rejected_count": 3,
         })
-        self.assertEqual(proxy.sovereignty_score, 0.85)
+        self.assertFalse(hasattr(proxy, "sovereignty_score"),
+                         "a stale payload key re-created the retired field")
         self.assertEqual(proxy.verified_count, 42)
         self.assertEqual(proxy.rejected_count, 3)
 
@@ -80,12 +87,20 @@ class TestOutputVerifierProxyCore(unittest.TestCase):
         ))
         bus = self._make_bus_mock(response_payload=valid_dict)
         proxy = OutputVerifierProxy(bus)
+        # G19 (no sync bus.request) moved the transport behind `_request_sync_fallback`, so a
+        # `bus.request` mock no longer intercepts anything — this test had been asserting on a seam
+        # the proxy stopped using. Patch the seam the proxy ACTUALLY calls.
+        seen = {}
+
+        def _capture(payload, **kw):
+            seen.update(payload)
+            return {"payload": {"passed": True, "signature": "sig", "output_text": "hi"}}
+
+        proxy._request_sync_fallback = _capture
         result = proxy.verify_and_sign("hi", channel="chat")
-        # Bus.request was called with action="verify_and_sign"
-        call_kwargs = bus.request.call_args.kwargs
-        self.assertEqual(call_kwargs["dst"], "output_verifier")
-        self.assertEqual(call_kwargs["payload"]["action"], "verify_and_sign")
-        self.assertEqual(call_kwargs["payload"]["output_text"], "hi")
+        self.assertEqual(seen["action"], "verify_and_sign")
+        self.assertEqual(seen["output_text"], "hi")
+        self.assertEqual(seen["channel"], "chat")
         # Result reconstructed correctly
         self.assertTrue(result.passed)
         self.assertEqual(result.signature, "sig")
@@ -94,6 +109,7 @@ class TestOutputVerifierProxyCore(unittest.TestCase):
         from titan_hcl.proxies.output_verifier_proxy import OutputVerifierProxy
         bus = self._make_bus_mock(return_none=True)
         proxy = OutputVerifierProxy(bus)
+        proxy._request_sync_fallback = lambda payload, **kw: None
         result = proxy.verify_and_sign("hi", channel="chat")
         self.assertFalse(result.passed)
         self.assertEqual(result.violation_type, "proxy_unavailable")
@@ -101,8 +117,9 @@ class TestOutputVerifierProxyCore(unittest.TestCase):
 
     def test_proxy_verify_and_sign_returns_hard_fail_on_worker_error(self):
         from titan_hcl.proxies.output_verifier_proxy import OutputVerifierProxy
-        bus = self._make_bus_mock(response_payload={"error": "boom"})
+        bus = self._make_bus_mock()
         proxy = OutputVerifierProxy(bus)
+        proxy._request_sync_fallback = lambda payload, **kw: {"payload": {"error": "boom"}}
         result = proxy.verify_and_sign("hi", channel="chat")
         self.assertFalse(result.passed)
         self.assertEqual(result.violation_type, "proxy_error")
@@ -110,13 +127,20 @@ class TestOutputVerifierProxyCore(unittest.TestCase):
 
     def test_proxy_get_stats(self):
         from titan_hcl.proxies.output_verifier_proxy import OutputVerifierProxy
+        # 🚨 Preamble G18: "state transport is SHM, never bus." `get_stats()` was migrated to read
+        # `output_verifier_state.bin`; this test kept feeding a bus mock and asserting the reply came
+        # back, so it had been failing since the migration while describing the pre-G18 design.
+        # Asserting the INVARIANT is worth more than restoring the old assertion.
         bus = self._make_bus_mock(response_payload={
-            "sovereignty_score": 0.92, "verified_count": 100, "rejected_count": 7,
+            "verified_count": 100, "rejected_count": 7,
         })
         proxy = OutputVerifierProxy(bus)
+        bus.request.reset_mock()
         stats = proxy.get_stats()
-        self.assertEqual(stats["sovereignty_score"], 0.92)
-        self.assertEqual(stats["verified_count"], 100)
+        self.assertIsInstance(stats, dict)
+        self.assertFalse(
+            bus.request.called,
+            "get_stats() used the BUS — G18 requires state to come from SHM")
 
 
 class TestOutputVerifierWorkerHandler(unittest.TestCase):
@@ -230,7 +254,18 @@ class TestOutputVerifierWorkerHandler(unittest.TestCase):
                 break
         ready_msgs = [m for m in sent if m.get("type") == "OUTPUT_VERIFIER_READY"]
         self.assertEqual(len(ready_msgs), 1)
-        self.assertEqual(ready_msgs[0]["payload"]["titan_id"], "TEST")
+        # The worker resolves titan_id from GLOBAL params, not from the `config` argument — by
+        # design (module_catalog registers it with `config={}` and the comment
+        # "C.6: reads info_banner/memory_and_storage/network via get_params"). This test passed
+        # {"info_banner": {"titan_id": "TEST"}} and asserted it came back, so it had been failing
+        # against intended behaviour. Assert the ACTUAL contract instead.
+        from titan_hcl.params import get_params
+        expected = ((get_params("info_banner") or {}).get("titan_id")
+                    or __import__("titan_hcl.core.state_registry", fromlist=["x"])
+                    .resolve_titan_id())
+        self.assertEqual(ready_msgs[0]["payload"]["titan_id"], expected)
+        self.assertTrue(ready_msgs[0]["payload"]["titan_id"],
+                        "the READY signal carried an empty titan_id")
 
 
 class TestPluginFlagRouting(unittest.TestCase):
@@ -248,10 +283,16 @@ class TestPluginFlagRouting(unittest.TestCase):
         self.assertIn("False", src)
 
     def test_module_spec_registered_with_flag_aware_autostart(self):
-        """Guardian.register is called with name='output_verifier' and autostart bound to flag."""
-        from titan_hcl.core.plugin import TitanHCL
+        """Guardian.register is called with name='output_verifier' and autostart bound to flag.
+
+        The registration MOVED from TitanHCL to `module_catalog.py` when the catalog was extracted;
+        the ModuleSpec itself is unchanged. This test kept reading TitanHCL's source and had been
+        failing ever since — asserting the spec had vanished when it had only relocated.
+        """
         import inspect
-        src = inspect.getsource(TitanHCL)
+
+        from titan_hcl import module_catalog
+        src = inspect.getsource(module_catalog)
         self.assertIn('name="output_verifier"', src)
         self.assertIn('layer="L2"', src)
         self.assertIn("autostart=_ov_subproc_enabled", src)
