@@ -224,7 +224,8 @@ async def _route_model_for_tier(agent, worker_plugin, prompt_text: str):
             _heav = _compute_session_heaviness(worker_plugin, model_class)
             target_id = _ar.choose(provider, model_class,
                                    in_flight=int(_AGNO_IN_FLIGHT["n"]), is_chat=True,
-                                   heaviness=_heav)
+                                   heaviness=_heav,
+                                   max_tokens=getattr(result.tier, "max_tokens", None))
             try:
                 worker_plugin._current_turn_heaviness = _heav
             except Exception:
@@ -405,9 +406,13 @@ def _adaptive_model_override(worker_plugin, tier):
             return None
         heaviness = _compute_session_heaviness(
             worker_plugin, getattr(tier, "model_class", ""))
+        # max_tokens is the tier's OUTPUT budget. The router needs it: a reasoning model spends
+        # that budget on reasoning and returns empty content — measured 2/2 empty at the greeting
+        # tier's max_tokens=100, which is what produced blank replies the OVG then blocked.
         chosen = router.choose(provider, getattr(tier, "model_class", None),
                                in_flight=int(_AGNO_IN_FLIGHT["n"]), is_chat=True,
-                               heaviness=heaviness)
+                               heaviness=heaviness,
+                               max_tokens=getattr(tier, "max_tokens", None))
         # B.2 + §7.C — record the concrete served model + the turn's heaviness
         # (request-scoped) so the PostHook's TURN_REASONING_RECORD carries the model
         # (quality attribution) and the completion-feedback reuses the SAME heaviness

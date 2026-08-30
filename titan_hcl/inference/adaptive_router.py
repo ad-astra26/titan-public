@@ -75,6 +75,54 @@ class InferenceLatencyMonitor:
         return self._warmth.get(model, default)
 
 
+#: Models that spend OUTPUT tokens on internal reasoning before emitting any answer.
+#: `gpt-oss` returns a populated `reasoning_content` and, on a tight budget, an EMPTY `content`.
+_REASONING_MODEL_PREFIXES = ("gpt-oss",)
+
+#: Minimum `max_tokens` before a reasoning model may be chosen.
+#:
+#: 🚨 MEASURED, not chosen by taste. Against Titan's real ~1800-char system prompt (directives +
+#: inner state + presence + guidance), gpt-oss:20b returned:
+#:     max_tokens=100 -> content=0    reasoning=434    EMPTY
+#:     max_tokens=100 -> content=0    reasoning=461    EMPTY
+#:     max_tokens=300 -> content=0    reasoning=1147   EMPTY
+#:     max_tokens=300 -> content=124  reasoning=808    ok
+#:     max_tokens=600 -> content=12   reasoning=1831   ok
+#:     max_tokens=600 -> content=204  reasoning=457    ok
+#: 300 is a coin-flip, so the cut sits above it. This is what routed the `greeting` tier
+#: (max_tokens=100) into 100% empty replies, which the OVG then blocked.
+#:
+#: ⚠️ The same measurement with a TRIVIAL one-line prompt showed gpt-oss:20b answering fine at
+#: max_tokens=100 — the failure only appears at realistic prompt complexity, because a harder prompt
+#: drives longer reasoning. Measuring the easy case and generalising is precisely how this session's
+#: earlier wrong theories got started.
+REASONING_MODEL_MIN_TOKENS = 512
+
+
+def is_reasoning_model(model: str) -> bool:
+    """Does this model consume its output budget on reasoning before answering?"""
+    m = (model or "").lower()
+    return any(m.startswith(p) for p in _REASONING_MODEL_PREFIXES)
+
+
+def model_can_serve_budget(model: str, max_tokens) -> bool:
+    """May `model` be given a `max_tokens` budget of this size?
+
+    Only reasoning models are ever excluded, and only below a MEASURED floor. A caller that passes
+    no budget keeps today's behaviour — silently losing the offload path would trade one invisible
+    failure for another.
+    """
+    try:
+        mt = int(max_tokens or 0)
+    except (TypeError, ValueError):
+        return True
+    if mt <= 0:
+        return True
+    if not is_reasoning_model(model):
+        return True
+    return mt >= REASONING_MODEL_MIN_TOKENS
+
+
 class AdaptiveRouter:
     """Contextual-bandit model router (§7.B)."""
 
@@ -174,7 +222,7 @@ class AdaptiveRouter:
     # ── the routing decision ──
     def choose(self, provider: Any, model_class: str,
                in_flight: int = 0, is_chat: bool = True,
-               heaviness: float = 0.0) -> str:
+               heaviness: float = 0.0, max_tokens=None) -> str:
         """Concrete model id for `model_class`. PASSTHROUGH (zero change) unless the
         router is enabled, the call is chat, AND the class resolves to the managed
         model. `heaviness` ∈ [0,1] (§7.C) makes the bandit keep gemma for deep sessions
@@ -184,6 +232,15 @@ class AdaptiveRouter:
             return base
         try:
             chosen = self._bandit_choose(int(in_flight), bool(is_chat), float(heaviness))
+            # 🚨 A reasoning model on a small budget returns an EMPTY reply — measured 2/2 at the
+            # greeting tier's max_tokens=100. Keep the bandit's choice unless the budget cannot
+            # support it, then fall back to the managed model rather than shipping silence.
+            if not model_can_serve_budget(chosen, max_tokens):
+                logger.info(
+                    "[AdaptiveRouter] %s declined for max_tokens=%s (< %d) — a reasoning model "
+                    "spends this budget on reasoning and returns empty content; staying on %s",
+                    chosen, max_tokens, REASONING_MODEL_MIN_TOKENS, base)
+                return base
             if chosen != self._last_logged:
                 # §8 G3 observability — log every change of routing decision (offload
                 # to a fallback, or revert to gemma). Low-frequency (only on change).
