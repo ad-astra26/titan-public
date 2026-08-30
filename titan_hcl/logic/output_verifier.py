@@ -138,6 +138,43 @@ _TAG_CONSISTENCY_RE = re.compile(r"^Context inconsistency \(([^)]+)\)")
 _TAG_IDENTITY_RE = re.compile(r"^Identity confusion")
 
 
+def primary_violation(violations: list) -> tuple[str | None, list[str]]:
+    """Which violation actually caused the block, and every category that fired.
+
+    Returns `(primary_kind, categories)` — `primary_kind` is None when nothing blocking fired.
+
+    🚨 Why this is not simply `violations[0]`. On 2026-08-29 a refusal read "Answering that would
+    cross my Prime Directive 2 (Cognitive Safety)" while the gate had actually recorded FOUR rules
+    across three checks. The message took the first, and the directive check merely runs first — so
+    Titan gave a first-person explanation of its own refusal that was a quarter true.
+
+    **And the one it named was the least causal.** `injection:prompt_leakage` fires on the model
+    echoing its own system prompt; that prompt CONTAINS the Prime Directives, and the directives text
+    describes prohibited content. Running these very patterns over Titan's constitution yields
+    exactly `directive:2:Cognitive Safety` and `directive:5:Chain Respect` — measured, not inferred.
+    So a leak MANUFACTURES directive hits, and never the reverse.
+
+    Hence the ordering: **injection outranks directive.** It is the one causal claim in this
+    function and it is evidenced. Everything else keeps its natural severity, and every failing
+    category is returned alongside so the headline hides nothing.
+
+    SOFT qualia is excluded deliberately: it warns rather than blocks (`_is_hard_fail`), and naming
+    it as the cause of a refusal would be a lie in the opposite direction.
+    """
+    cats: list[str] = []
+    for tag in violation_tags(violations):
+        head = tag.split(":", 1)[0]
+        if head == "qualia" and not tag.startswith("qualia:HARD"):
+            continue          # SOFT warns, it does not block
+        if head not in cats:
+            cats.append(head)
+
+    for kind in ("injection", "directive", "qualia", "identity", "consistency"):
+        if kind in cats:
+            return kind, cats
+    return None, cats
+
+
 def violation_tags(violations: list) -> list[str]:
     """Content-free tags naming which rules fired, one per violation.
 
@@ -1197,9 +1234,32 @@ class OutputVerifier:
         # this" so a weaker model tripping the gate still reads clearly.)
         _drafter = "the language model that drafted this reply"
 
+        # 🚨 Decide the cause from ALL violations, not from `violations[0]`. The caller's
+        # `violation_type` is set by whichever check runs first, which is why a refusal once said
+        # "Prime Directive 2" while four rules across three checks had fired — and named the least
+        # causal one. See primary_violation() for the evidenced ordering.
+        _primary, _cats = primary_violation(violations)
+        if _primary is not None:
+            violation_type = _primary
+        # Only NAMED checks reach a user-facing sentence. `unclassified` is an internal tag for a
+        # violation shape the tagger has not seen; telling the Maker "my unclassified check flagged
+        # it" is noise dressed as transparency.
+        _KNOWN = {"directive": "directive", "injection": "injection", "qualia": "self-honesty",
+                  "identity": "identity", "consistency": "consistency"}
+        _also = sorted({_KNOWN[c] for c in _cats
+                        if c != violation_type and c in _KNOWN})
+        _also_txt = ""
+        if _also:
+            _also_txt = (" (my " + ", ".join(_also)
+                         + " check" + ("s" if len(_also) > 1 else "")
+                         + " flagged it too)")
+
         if violation_type == "directive":
             # Extract which directive was violated
-            directive_info = violations[0] if violations else "Unknown directive"
+            directive_info = next(
+                (v for v in violations
+                 if isinstance(v, str) and v.startswith("Prime Directive")),
+                violations[0] if violations else "Unknown directive")
             import re as _re
             m = _re.search(r"Prime Directive (\d) \(([^)]+)\)", directive_info)
             if m:
@@ -1207,7 +1267,8 @@ class OutputVerifier:
                 msg = (f"\U0001f50f Titan:Guard \u2014 Answering that would cross my "
                        f"Prime Directive {d_num} ({d_name}), one of my immutable "
                        f"on-chain rules, so I'm holding the reply back. It's not "
-                       f"a refusal of you \u2014 it's a hard line I keep on myself.")
+                       f"a refusal of you \u2014 it's a hard line I keep on myself"
+                       f"{_also_txt}.")
             else:
                 msg = ("\U0001f50f Titan:Guard \u2014 Answering that would cross one of "
                        "my immutable on-chain Prime Directives, so I'm holding the "
