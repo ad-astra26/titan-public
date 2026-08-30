@@ -138,6 +138,67 @@ _TAG_CONSISTENCY_RE = re.compile(r"^Context inconsistency \(([^)]+)\)")
 _TAG_IDENTITY_RE = re.compile(r"^Identity confusion")
 
 
+#: Where blocked drafts are preserved. Under `data/` (gitignored, owner-only), never the journal.
+DEFAULT_QUARANTINE_DIR = "data/ovg_blocked"
+
+#: How many blocked drafts to keep. This box hit 100% disk on 2026-08-29; an unbounded diagnostic is
+#: a disk-filler with good intentions, and this one is written by the component that fires most often
+#: under load. 50 is enough to characterise a pattern and small enough to never matter.
+DEFAULT_QUARANTINE_KEEP = 50
+
+
+def quarantine_blocked_draft(draft: str, violations: list, channel: str,
+                             out_dir: str | None = None,
+                             keep: int = DEFAULT_QUARANTINE_KEEP) -> str | None:
+    """Preserve a blocked draft locally so the block can be diagnosed. Returns the path, or None.
+
+    🚨 **Why.** 16% of chat replies are blocked, and Phase 1's rule tags were enough to overturn the
+    diagnosis of the first one — but the tag is where the trail ends, because the draft is discarded.
+    Eighteen real model samples across three prompt configurations failed to reproduce the leak
+    offline; the production prompt differs in ways that cannot be reconstructed from outside. Without
+    the actual text, every next step is a guess, and this session has already paid twice for guessing
+    from something plausible sitting nearby.
+
+    🔒 **Handling.** Owner-only (0600), local file, never the journal — the journal is read, shipped
+    and grepped, and this gate's Directive 1 job is detecting private keys, so a captured draft may
+    contain precisely what must not spread. Capped and pruned newest-first.
+
+    **It can never break the gate.** Every failure path returns None. A diagnostic that can raise
+    into the verification path is a diagnostic that takes down the thing it observes.
+    """
+    try:
+        import json as _json
+        import os as _os
+        import time as _time
+
+        d = out_dir or DEFAULT_QUARANTINE_DIR
+        _os.makedirs(d, mode=0o700, exist_ok=True)
+        path = _os.path.join(d, f"block_{_time.time():.6f}.json")
+        payload = {
+            "ts": _time.time(),
+            "channel": channel,
+            "rules": violation_tags(violations),
+            "draft": draft,
+        }
+        fd = _os.open(path, _os.O_WRONLY | _os.O_CREAT | _os.O_TRUNC, 0o600)
+        with _os.fdopen(fd, "w", encoding="utf-8") as fh:
+            _json.dump(payload, fh, indent=1, default=str)
+
+        # Prune oldest. Sorted by name == sorted by timestamp (the filename carries it).
+        try:
+            entries = sorted(f for f in _os.listdir(d) if f.startswith("block_"))
+            for old in entries[:max(0, len(entries) - keep)]:
+                try:
+                    _os.unlink(_os.path.join(d, old))
+                except OSError:
+                    pass
+        except OSError:
+            pass
+        return path
+    except Exception:
+        return None
+
+
 def primary_violation(violations: list) -> tuple[str | None, list[str]]:
     """Which violation actually caused the block, and every category that fired.
 
@@ -658,7 +719,13 @@ class OutputVerifier:
         self._record_verdict(passed)
 
         elapsed_ms = (ts - t0) * 1000
-        # 🚨 On a BLOCK, name the RULES. `violations=%d` alone is what made the 2026-08-29 refusal
+        # 🚨 On a BLOCK, preserve the DRAFT locally so the block can be diagnosed at all. The rule
+        # tags below say WHICH rule fired; only the draft says why. Owner-only file, never the
+        # journal. Cannot raise — quarantine_blocked_draft swallows every failure.
+        if not passed:
+            quarantine_blocked_draft(output_text, violations, channel)
+
+        # Name the RULES in the log. `violations=%d` alone is what made the 2026-08-29 refusal
         # un-diagnosable: three checks had failed and nothing on disk said which patterns matched.
         # Tags are content-free by construction (see violation_tags) — this gate detects private
         # keys, so it must never echo what it caught.
