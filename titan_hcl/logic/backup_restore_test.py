@@ -42,6 +42,8 @@ import logging
 import os
 import shutil
 import tempfile
+
+from titan_hcl.logic.backup_scratch import new_scratch_dir
 import time
 from dataclasses import dataclass, field
 from typing import Awaitable, Callable, Optional
@@ -133,7 +135,7 @@ async def run_weekly_restore_test(
     # Scratch dir
     owns_scratch = False
     if scratch_dir is None:
-        scratch_dir = tempfile.mkdtemp(prefix=f"titan_restore_test_{titan_id}_")
+        scratch_dir = new_scratch_dir("titan_restore_test", titan_id)
         owns_scratch = True
     else:
         os.makedirs(scratch_dir, exist_ok=True)

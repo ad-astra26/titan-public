@@ -44,6 +44,8 @@ import asyncio
 import logging
 import os
 import tempfile
+
+from titan_hcl.logic.backup_scratch import new_scratch_dir
 import time
 from dataclasses import dataclass, field
 from typing import Awaitable, Callable, Iterable, Optional
@@ -513,7 +515,7 @@ async def run_unified_event(
     out = EventShipResult(status="failed")
     owns_scratch = False
     if scratch_dir is None:
-        scratch_dir = tempfile.mkdtemp(prefix=f"titan_backup_event_{titan_id}_")
+        scratch_dir = new_scratch_dir("titan_backup_event", titan_id)
         owns_scratch = True
 
     try:
@@ -800,7 +802,7 @@ def build_unified_event(
     NO upload, NO manifest mutation, NO chain write.
     """
     if scratch_dir is None:
-        scratch_dir = tempfile.mkdtemp(prefix=f"titan_backup_stage_{titan_id}_")
+        scratch_dir = new_scratch_dir("titan_backup_stage", titan_id)
     else:
         os.makedirs(scratch_dir, exist_ok=True)
 

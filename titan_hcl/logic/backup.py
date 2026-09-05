@@ -17,6 +17,8 @@ import logging
 import os
 import tarfile
 import time
+
+from titan_hcl.logic.backup_scratch import new_scratch_dir
 from contextlib import suppress
 import threading
 from datetime import datetime, timezone
@@ -117,6 +119,20 @@ class RebirthBackup:
                 FakeChainProvider). Lazily built by `_ensure_chain()` if None.
         """
         config = config or {}
+        # Reclaim scratch dirs orphaned by a kill that ran no cleanup. Every clean exit path
+        # already releases its own (BUG-BACKUP-RSS-FLAP-AND-TMP-STAGING-LEAK), but no `finally`
+        # survives SIGKILL/OOM — and until now the only sweeper was an external cron, which is
+        # compensation rather than ownership. Boot is the one moment this Titan provably has no
+        # backup in flight. Never raises.
+        try:
+            from titan_hcl.logic.backup_scratch import sweep_orphans as _sweep_orphans
+            _reclaimed = _sweep_orphans(titan_id)
+            if _reclaimed:
+                logger.warning(
+                    "[Backup] boot sweep reclaimed %.1f MB of orphaned scratch left by a "
+                    "previous kill", _reclaimed / (1024 * 1024))
+        except Exception as _e:  # noqa: BLE001
+            logger.warning("[Backup] boot scratch sweep skipped: %s", _e)
         self.network = network_client
         self.current_snapshot_hash = None
         self._titan_id = titan_id
@@ -2280,7 +2296,7 @@ class RebirthBackup:
             logger.info("[Backup] §24.12 restore-test: no events yet — skipped")
             return False
 
-        scratch = tempfile.mkdtemp(prefix=f"titan_restore_test_{self._titan_id}_")
+        scratch = new_scratch_dir("titan_restore_test", self._titan_id)
         fetch = self._build_decrypting_fetch(manifest)
         mfetch = memo_fetch or self._build_memo_fetch()
 
@@ -2590,8 +2606,7 @@ class RebirthBackup:
         _owns_scratch = scratch_dir is None
         if scratch_dir is None:
             import tempfile
-            scratch_dir = tempfile.mkdtemp(
-                prefix=f"titan_backup_stage_{self._titan_id}_")
+            scratch_dir = new_scratch_dir("titan_backup_stage", self._titan_id)
         else:
             os.makedirs(scratch_dir, exist_ok=True)
         _kw = {"titan_id": self._titan_id, "chain_provider": None}
