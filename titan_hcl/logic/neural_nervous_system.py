@@ -17,6 +17,7 @@ import logging
 import math
 import os
 import json
+import tempfile
 import threading
 import time
 
@@ -162,6 +163,12 @@ class NeuralNervousSystem:
         self._reward_log_path = os.path.join(self.data_dir, "reward_log.jsonl")
         self._reward_log_lines = 0
         self._reward_log_max_lines = 50000
+        # 🔑 Trim BELOW the cap, not TO it. Trimming to exactly `max` leaves the very next
+        # append one line over, which re-triggers a full read+rewrite — the cap alone gives a
+        # rewrite PER EVENT (measured: 10 rewrites for 10 events). The gap is the hysteresis
+        # that makes truncation amortised instead of continuous.
+        self._reward_log_trim_fraction = 0.9
+        self._reward_log_lock = threading.Lock()
         self._reward_log_enabled = True
         # F6 (PROFILING.md): persistent line-buffered append handle — opening
         # the audit log per reward event (firehose cadence) was ~4.6% of
@@ -888,7 +895,15 @@ class NeuralNervousSystem:
                          key="logic.neural_nervous_system.reward_log_append_failed", throttle=100)
 
     def _truncate_reward_log(self) -> None:
-        """Keep only the last `_reward_log_max_lines` lines of the audit log."""
+        """Trim the audit log to `_reward_log_max_lines * _reward_log_trim_fraction`.
+
+        Serialised: the read-modify-replace below is not atomic on its own, and two
+        concurrent passes previously collided on a shared temp filename.
+        """
+        with self._reward_log_lock:
+            self._truncate_reward_log_locked()
+
+    def _truncate_reward_log_locked(self) -> None:
         try:
             # Flush + close the persistent append handle so readlines() sees all
             # buffered entries and os.replace() is clean; it reopens lazily on
@@ -901,15 +916,39 @@ class NeuralNervousSystem:
                     pass
                 self._reward_log_fh = None
             if not os.path.exists(self._reward_log_path):
+                self._reward_log_lines = 0
                 return
             with open(self._reward_log_path) as f:
                 lines = f.readlines()
+            # Re-anchor the counter to REALITY on every pass. It previously only ever moved
+            # inside the branch below, so once it drifted above the cap it stayed there and
+            # every later append re-entered this function — reading and rewriting the whole
+            # 50k-line log per reward event.
+            self._reward_log_lines = len(lines)
             if len(lines) > self._reward_log_max_lines:
-                kept = lines[-self._reward_log_max_lines:]
-                tmp = self._reward_log_path + ".tmp"
-                with open(tmp, "w") as f:
-                    f.writelines(kept)
-                os.replace(tmp, self._reward_log_path)
+                keep = max(1, int(self._reward_log_max_lines
+                                  * self._reward_log_trim_fraction))
+                kept = lines[-keep:]
+                # A UNIQUE temp in the same directory. The old fixed
+                # `reward_log.jsonl.tmp` was shared by every caller, so two overlapping
+                # truncations raced: the first os.replace consumed the temp and the second
+                # got `FileNotFoundError: ...tmp -> ...jsonl` — the live count=1300 error.
+                # os.replace stays atomic; only the collision goes away.
+                fd, tmp = tempfile.mkstemp(
+                    dir=os.path.dirname(self._reward_log_path) or ".",
+                    prefix=".reward_log.", suffix=".tmp")
+                try:
+                    with os.fdopen(fd, "w") as f:
+                        f.writelines(kept)
+                    os.replace(tmp, self._reward_log_path)
+                except BaseException:
+                    # Never leak the temp on any failure path — a truncation that leaks its
+                    # own temp file is a disk leak inside the disk-hygiene story.
+                    try:
+                        os.unlink(tmp)
+                    except OSError:
+                        pass
+                    raise
                 self._reward_log_lines = len(kept)
         except Exception as e:
             swallow_warn('[NeuralNS] reward log truncate failed', e,
