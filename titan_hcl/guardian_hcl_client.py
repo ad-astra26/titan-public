@@ -48,6 +48,7 @@ from titan_hcl.bus import (
     MODULE_SHUTDOWN,
     MODULE_START_REQUEST,
     MODULE_STOP_REQUEST,
+    MODULE_NAME_ALL,
     SUPERVISION_CHILD_DOWN,
     SUPERVISION_CHILD_RESTARTED,
     make_msg,
@@ -313,7 +314,7 @@ class GuardianHCLClient:
         """
         self._bus.publish(make_msg(
             MODULE_STOP_REQUEST, src="titan_hcl", dst="guardian_hcl_lifecycle",
-            payload={"name": "__all__", "reason": reason},
+            payload={"name": MODULE_NAME_ALL, "reason": reason},
         ))
 
     def start_all(self) -> None:

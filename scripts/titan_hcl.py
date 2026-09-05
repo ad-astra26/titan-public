@@ -285,7 +285,7 @@ def _start_lifecycle_subscriber(bus, orchestrator, stop_event):
     from queue import Empty
     from titan_hcl.bus import (
         MODULE_START_REQUEST, MODULE_STOP_REQUEST, MODULE_RESTART_REQUEST,
-        MODULE_RELOAD_REQUEST, BUS_WORKER_ADOPT_REQUEST,
+        MODULE_RELOAD_REQUEST, BUS_WORKER_ADOPT_REQUEST, MODULE_NAME_ALL,
     )
     log = _logging.getLogger(__name__)
     # D-SPEC-151: titan_hcl (the real Orchestrator) is the EXECUTOR for ALL
@@ -323,7 +323,20 @@ def _start_lifecycle_subscriber(bus, orchestrator, stop_event):
                 if mtype == MODULE_START_REQUEST:
                     orchestrator.start(name)
                 elif mtype == MODULE_STOP_REQUEST:
-                    orchestrator.stop(name, reason=payload.get("reason", "requested"))
+                    if name == MODULE_NAME_ALL:
+                        # `GuardianHCLClient.stop_all()` addresses every module with this
+                        # sentinel. It had NO consumer: it fell through to the single-module
+                        # stop() below, which returns silently for an unknown name — so the
+                        # kernel's disk-EMERGENCY shutdown, its shutdown path, and the
+                        # post-shadow-swap stop all did nothing, quietly. (2026-09-05)
+                        stopped = orchestrator.stop_all(
+                            reason=payload.get("reason", "requested"))
+                        log.warning(
+                            "[titan_hcl] stop_all requested (%s) — %s module(s) drained",
+                            payload.get("reason", "requested"), stopped)
+                    else:
+                        orchestrator.stop(
+                            name, reason=payload.get("reason", "requested"))
                 elif mtype == MODULE_RESTART_REQUEST:
                     # Use restart_ASYNC (not restart_module): it dedups via
                     # _restarts_in_flight (drops duplicate requests while a

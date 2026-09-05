@@ -544,6 +544,15 @@ MODULE_RELOAD_ACK = "MODULE_RELOAD_ACK"
 # Guardian.{start, stop, restart_module} on receipt.
 MODULE_START_REQUEST = "MODULE_START_REQUEST"
 MODULE_STOP_REQUEST = "MODULE_STOP_REQUEST"
+
+#: The `name` payload value meaning "every module", used by `GuardianHCLClient.stop_all()`.
+#: 🚨 It lives HERE, as one definition, because it previously existed only as a string literal
+#: at the PRODUCER (`guardian_hcl_client.py`) with no consumer anywhere — `Orchestrator.stop()`
+#: looked it up as an ordinary module name, found nothing, and returned silently. That made the
+#: disk-EMERGENCY shutdown, the kernel shutdown path and the post-shadow-swap stop into no-ops
+#: for months, with no log line. A load-bearing fact with one home cannot drift out of sync with
+#: itself; two spellings is a bug waiting.
+MODULE_NAME_ALL = "__all__"
 MODULE_RESTART_REQUEST = "MODULE_RESTART_REQUEST"
 EPOCH_TICK = "EPOCH_TICK"
 
