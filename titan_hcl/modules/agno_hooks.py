@@ -507,6 +507,11 @@ def _outer_policy_decide(plugin, readout, requires_tool, prompt_text, prompt_vec
 # unchanged (Phase 1 trains it directly at the oracle verdict).
 _NONVERIFIABLE_ACTIONS = frozenset({"direct", "research", "IDK"})
 
+#: Set once when `_emit_nonverifiable_decision` finds `plugin.bus is None`. A module-level
+#: latch rather than a throttle: the condition is constructional, so it is one fact per
+#: process, and repeating it would only add noise to the log it needs to stand out in.
+_B1_BUS_NONE_WARNED = False
+
 # RFP §7.B (B.4) — OUR-logic progress phases (safe string metadata; NOT OVG- or
 # PreHook-gated — they are our own codebase strings). Agno streams them live as the
 # turn progresses; the source/timing is OURS (the decided action), not agno's
@@ -559,9 +564,32 @@ def _emit_nonverifiable_decision(plugin, features, action, prompt_text, user_id)
         from titan_hcl.bus import make_msg as _mk
         from titan_hcl.synthesis.outer_meta_policy import OUTER_ACTIONS
         if OUTER_ACTIONS[int(action)] not in _NONVERIFIABLE_ACTIONS:
-            return None  # verifiable lane → Phase 1 handles the reward
+            # EXPECTED and frequent — the verifiable lane (`tool`/`skill_delegate`) trains
+            # directly at the oracle verdict (Phase 1). Deliberately NOT a warning: it would
+            # fire on a large share of turns, become noise, get muted, and take the
+            # bus-is-None line below down with it. Quiet, but no longer unattributable.
+            logger.debug("[PreHook][B.1] verifiable lane (%s) — Phase 1 owns this reward",
+                         OUTER_ACTIONS[int(action)])
+            return None
         _bus = getattr(plugin, "bus", None)
         if _bus is None:
+            # 🚨 This return logged NOTHING AT ALL, and it is the one that matters. In the
+            # agno subprocess `plugin.bus` can legitimately be absent, and when it is, this
+            # function silently produces no reasoning_id — so TURN_REASONING_RECORD never
+            # rides, and the Maker-fact gate stays dead — while every upstream check still
+            # logs success. BUG-MAKER-FACT-EXTRACTOR-GATE-DEAD was undiagnosable for two
+            # months partly because of this: "no B.1 FAILED was logged" was read as evidence
+            # the path was healthy, when the silent return is equally consistent with it.
+            # Logged ONCE per process on purpose — `bus is None` is a property of how this
+            # process was constructed, not a per-turn event, so a throttle would only delay
+            # the same single fact.
+            global _B1_BUS_NONE_WARNED
+            if not _B1_BUS_NONE_WARNED:
+                _B1_BUS_NONE_WARNED = True
+                logger.warning(
+                    "[PreHook][B.1] plugin.bus is None in this process — NO reasoning_id "
+                    "will be produced for any non-verifiable turn, so TURN_REASONING_RECORD "
+                    "and the Maker-fact gate are dead here. This message appears once.")
             return None
         try:
             from titan_hcl.synthesis.goal_class import goal_class as _gc_fn
