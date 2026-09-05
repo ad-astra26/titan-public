@@ -36,6 +36,8 @@ import time
 from enum import Enum
 from typing import Callable, Optional
 
+from titan_hcl.core.disk_reserve import DiskReserve
+
 logger = logging.getLogger(__name__)
 
 
@@ -60,6 +62,11 @@ DEFAULT_THRESHOLDS = {
     "critical_exit": int(2.2 * _GB),
     "emergency_exit": int(0.55 * _GB),
 }
+
+#: Consecutive HEALTHY polls required before a released reserve is re-armed. At the default
+#: 60 s poll that is 5 minutes of sustained health — long enough that a disk oscillating around
+#: the threshold cannot burn the reserve on every swing.
+_REARM_HEALTHY_POLLS = 5
 
 # Poll interval in seconds. Frequent enough to catch fast disk fill under
 # backup/meditation workloads; infrequent enough to be negligible cost.
@@ -90,12 +97,15 @@ class DiskHealthMonitor:
         shutdown_fn: Optional[Callable[[str], None]] = None,
         thresholds: Optional[dict] = None,
         poll_interval_s: float = DEFAULT_POLL_INTERVAL_S,
+        reserve: Optional[DiskReserve] = None,
     ):
         self._path = path
         self._publish_fn = publish_fn
         self._shutdown_fn = shutdown_fn
         self._thresholds = thresholds or DEFAULT_THRESHOLDS
         self._poll_interval_s = poll_interval_s
+        self._reserve = reserve
+        self._healthy_polls = 0
 
         self._state = DiskState.HEALTHY
         self._last_free_bytes = 0
@@ -153,12 +163,7 @@ class DiskHealthMonitor:
         )
         while not self._stop_event.is_set():
             try:
-                usage = shutil.disk_usage(self._path)
-                self._last_free_bytes = usage.free
-                new_state = self._compute_state(usage.free)
-                if new_state != self._state:
-                    self._transition(self._state, new_state, usage.free)
-                    self._state = new_state
+                self._poll_once()
             except Exception as e:
                 # Never let the monitor itself crash. Log and retry next tick.
                 logger.warning("[DiskHealth] poll error: %s", e)
@@ -166,6 +171,72 @@ class DiskHealthMonitor:
             # Wait with cancellation awareness
             self._stop_event.wait(self._poll_interval_s)
         logger.info("[DiskHealth] monitor stopped")
+
+
+    def _poll_once(self):
+        """One observation → at most one state transition. The loop's whole body.
+
+        🔑 **Ordering is the entire fix.** The reserve is released BEFORE the state that would
+        trigger `shutdown_fn` is adopted, and free space is then re-read from the filesystem —
+        so the shutdown decision is made against the disk as it *is after* the release, not as
+        it was before. Releasing after deciding would free the space and stop mainnet anyway,
+        which is the incident with extra steps.
+        """
+        usage = shutil.disk_usage(self._path)
+        free = usage.free
+        new_state = self._compute_state(free)
+
+        if (
+            new_state == DiskState.EMERGENCY
+            and self._state != DiskState.EMERGENCY
+            and self._reserve is not None
+            and self._reserve.is_armed()
+        ):
+            freed = self._reserve.release()
+            free = shutil.disk_usage(self._path).free
+            new_state = self._compute_state(free)
+            logger.error(
+                "[DiskHealth] EMERGENCY absorbed — released %.2f GB of reserve, free is now "
+                "%.2f GB, state resolves to %s. T1 is running on borrowed space: reclaim disk "
+                "NOW, the reserve will not re-arm until the filesystem is healthy again.",
+                freed / _GB, free / _GB, new_state.value,
+            )
+
+        self._last_free_bytes = free
+        if new_state != self._state:
+            self._transition(self._state, new_state, free)
+            self._state = new_state
+
+        self._maybe_rearm(new_state, free)
+
+    def _maybe_rearm(self, state: DiskState, free_bytes: int):
+        """Re-arm only from sustained health, and only if arming keeps us healthy.
+
+        Both guards are load-bearing and were written against a real failure mode: immediately
+        after a release, free space is *by definition* the reserve's own bytes. Re-arming on
+        that reading would consume exactly what was just handed back and re-enter EMERGENCY on
+        the following poll — a flap that would burn the reserve repeatedly while looking, in
+        the log, like the mechanism working.
+        """
+        if self._reserve is None:
+            return
+        if state != DiskState.HEALTHY:
+            self._healthy_polls = 0
+            return
+
+        self._healthy_polls += 1
+        if self._reserve.is_armed():
+            return
+        if self._healthy_polls < _REARM_HEALTHY_POLLS:
+            return
+        # After arming we must still be clear of WARNING — not merely non-emergency.
+        if free_bytes - self._reserve.size_bytes < self._thresholds["warning_enter"]:
+            return
+        if self._reserve.arm():
+            logger.warning(
+                "[DiskHealth] reserve re-armed after %d healthy polls (free was %.2f GB)",
+                self._healthy_polls, free_bytes / _GB,
+            )
 
     def _transition(self, old: DiskState, new: DiskState, free_bytes: int):
         """Handle a state transition: log, publish bus event, invoke shutdown
@@ -222,6 +293,8 @@ class DiskHealthMonitor:
             "free_bytes": self._last_free_bytes,
             "free_gb": round(self._last_free_bytes / _GB, 3),
             "path": self._path,
+            # The observable that distinguishes "protected" from "believed protected".
+            "reserve": self._reserve.snapshot() if self._reserve is not None else None,
         }
 
 

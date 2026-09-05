@@ -579,10 +579,33 @@ class TitanKernel:
             except Exception as e:
                 logger.error("[TitanKernel] shutdown stop_all error: %s", e)
 
+        # The reserve T1 keeps for itself. Lives OUTSIDE the repo and outside data/
+        # deliberately: under data/ it would be packed into every backup tarball (5 GB of
+        # zeros, uploaded to Arweave), and inside the repo it would reach the fleet by git.
+        # ~/.titan is on the same filesystem as the repo, which is what makes its blocks the
+        # same blocks the monitor is watching — a reserve on another mount reserves nothing
+        # for this disk.
+        from titan_hcl.core.disk_reserve import DiskReserve
+
+        _disk_reserve = DiskReserve(
+            path=os.path.join(
+                os.path.expanduser("~/.titan"), f"disk_reserve_{self._titan_id}.bin"
+            ),
+        )
+        try:
+            if not _disk_reserve.arm():
+                logger.warning(
+                    "[TitanKernel] disk reserve NOT armed — this box has no capacity held "
+                    "back for T1; a full disk will stop mainnet as it did 2026-09-05"
+                )
+        except Exception as e:
+            logger.warning("[TitanKernel] disk reserve arm error: %s", e)
+
         self.disk_health = DiskHealthMonitor(
             path=os.getcwd(),
             publish_fn=_disk_publish,
             shutdown_fn=_disk_shutdown,
+            reserve=_disk_reserve,
         )
         self.disk_health.start()
 
