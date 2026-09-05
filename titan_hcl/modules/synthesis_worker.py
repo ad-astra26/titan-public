@@ -1703,11 +1703,31 @@ def _writer_diag(store: Any) -> str:
     """
     try:
         st = store._writer.stats()
+        # `rejected` / `abandoned_ran` / `abandoned_skipped` / `timeouts` were computed by
+        # stats() and rendered NOWHERE — so "is the bound biting?" and "are ops being
+        # abandoned and redone?" had no answer on a merely-slow box, only on one that had
+        # already blown a deadline. They are the three numbers that decide
+        # BUG-SYNTHESIS-WRITER-QUEUE-STARVATION and BUG-SPINE-EXPORT, whose closing
+        # conditions are both live-only reads of this very line. Printing a number that is
+        # already being computed is the cheapest observability there is.
+        # Rendered only when non-zero: a line of permanent `rej0 ab0 to0` trains the reader
+        # to skip it, and then it is decoration.
+        _pressure = ""
+        for _k, _tag in (("rejected", "rej"), ("abandoned_ran", "ab_ran"),
+                         ("abandoned_skipped", "ab_skip"), ("timeouts", "to")):
+            _v = st.get(_k, 0) or 0
+            if _v:
+                _pressure += " %s=%s" % (_tag, _v)
+        _lanes = ""
+        if st.get("depth_bulk") or st.get("depth_interactive"):
+            _lanes = " lanes=i%s/b%s" % (st.get("depth_interactive", "?"),
+                                         st.get("depth_bulk", "?"))
         return (" writer=depth%s/peak%s mean_op=%.0fms max_op=%.1fs"
-                " top_total=[%s] top_max=[%s]" % (
+                "%s%s top_total=[%s] top_max=[%s]" % (
                     st.get("depth", "?"), st.get("peak_depth", "?"),
                     float(st.get("service_mean_ms", 0.0) or 0.0),
                     float(st.get("service_max_s", 0.0) or 0.0),
+                    _lanes, _pressure,
                     st.get("top_by_total", "-"), st.get("top_by_max", "-")))
     except Exception:  # noqa: BLE001 — never let the diagnostic break the pass
         return ""
