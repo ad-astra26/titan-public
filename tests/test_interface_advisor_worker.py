@@ -38,7 +38,7 @@ from titan_hcl._phase_c_constants import (
 )
 from titan_hcl.bus import (
     IMPULSE_RECEIVED,
-    MODULE_READY,
+    MODULE_HEARTBEAT,
     MODULE_SHUTDOWN,
     RATE_LIMIT,
     make_msg,
@@ -65,9 +65,20 @@ from titan_hcl.modules.interface_advisor_worker import (
 
 
 @pytest.fixture
-def titan_id(tmp_path) -> str:
-    """Per-test titan_id; SHM root cleaned up after test."""
+def titan_id(tmp_path, monkeypatch) -> str:
+    """Per-test titan_id; SHM root cleaned up after test.
+
+    TITAN_ID is exported because that is how the product supplies it: guardian
+    spawns every worker with it in the environment, and NO worker passes
+    `titan_id=` to `ModuleStateWriter` (checked across all of titan_hcl/modules
+    — the env is the canonical source by design). Without it the worker's own
+    `interface_advisor_state.bin` lands under the config-derived root while its
+    Phase 11 module-state slot lands under the ambient one, and the worker logs
+    "slot=booted" either way.
+    """
     tid = f"T_TEST_{int(time.time() * 1e6) % 1_000_000}"
+    monkeypatch.setenv("TITAN_ID", tid)
+    monkeypatch.delenv("TITAN_SHM_ROOT", raising=False)
     yield tid
     shutil.rmtree(Path(f"/dev/shm/titan_{tid}"), ignore_errors=True)
 
@@ -308,16 +319,33 @@ class _WorkerHarness:
         if self.exc is not None:
             raise self.exc
 
-    def wait_for_ready(self, timeout: float = 5.0) -> dict:
+    def wait_for_ready(self, timeout: float = 5.0) -> str:
+        """Block until the worker's SHM state slot reads `booted`.
+
+        ⚠️ This used to wait for a MODULE_READY bus event. Phase 11 §11.I.2
+        replaced that with an SHM slot transition `starting → booted` — readiness
+        is STATE, and G18 says state readout is SHM, not a bus event. The worker
+        boots fine and heartbeats; it simply never emits the retired event, so the
+        harness sat for 5 s and reported the worker dead in five tests at once.
+
+        Reading the slot is also the stronger check: it is what titan_hcl's 1 Hz
+        poll actually consults to decide this module is up.
+        """
+        from titan_hcl.core.module_state import ModuleStateReader
+        reader = ModuleStateReader(module_name=self.name, titan_id=self.titan_id)
         deadline = time.time() + timeout
+        last = None
         while time.time() < deadline:
-            try:
-                msg = self.send.get(timeout=0.2)
-            except queue.Empty:
-                continue
-            if msg.get("type") == MODULE_READY:
-                return msg
-        pytest.fail(f"MODULE_READY not observed in {timeout}s")
+            entry = reader.read()
+            last = getattr(entry, "state", None) if entry is not None else None
+            if last == "booted":
+                return last
+            if self.exc is not None:
+                pytest.fail(f"worker raised during boot: {self.exc!r}")
+            time.sleep(0.05)
+        pytest.fail(
+            f"module state slot never reached 'booted' in {timeout}s "
+            f"(last read: {last!r})")
 
     def drain_for(self, seconds: float) -> list[dict]:
         out: list[dict] = []
@@ -334,15 +362,18 @@ class _WorkerHarness:
 # ── Worker boot lifecycle ──────────────────────────────────────────
 
 
-def test_worker_boots_and_emits_module_ready(titan_id):
+def test_worker_boots_to_the_booted_state_slot(titan_id):
+    """Phase 11 §11.I.2 — boot completion is the SHM slot, not a bus event."""
     h = _WorkerHarness(titan_id)
     h.start()
     try:
-        ready = h.wait_for_ready(timeout=5.0)
-        payload = ready.get("payload", {})
-        assert payload.get("module") == "interface_advisor_worker"
-        assert payload.get("version") == "1.8.5"
-        assert payload.get("spec_ref") == "D-SPEC-59"
+        assert h.wait_for_ready(timeout=5.0) == "booted"
+        # The heartbeat must be flowing too — a slot that says booted while the
+        # worker is wedged is the false-green this pair exists to prevent.
+        assert any(m.get("type") == MODULE_HEARTBEAT
+                   for m in h.drain_for(1.5)), (
+            "no MODULE_HEARTBEAT after boot — the slot says booted but nothing "
+            "is running behind it")
     finally:
         h.shutdown()
 
