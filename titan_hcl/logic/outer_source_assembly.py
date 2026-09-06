@@ -396,7 +396,7 @@ def assemble_outer_sources(keys: Iterable[str], ctx: OuterSourceContext) -> dict
                 out["meta_reasoning_stats"] = mr
             if "meta_cgn_stats" in want:
                 mcgn = mr.get("meta_cgn") or {}
-                # Project to ONLY the 8 fields the tensors consume (keeps the
+                # Project to ONLY the fields the tensors consume (keeps the
                 # sensor_cache_outer_*.bin payload small — the full block is large).
                 out["meta_cgn_stats"] = {
                     k: mcgn[k] for k in (
@@ -406,6 +406,21 @@ def assemble_outer_sources(keys: Iterable[str], ctx: OuterSourceContext) -> dict
                         "primitives_total", "primitives_grounded",
                     ) if k in mcgn
                 }
+                # SPEC §23.9 haov — CHIT[5] (0.2) · CHIT[13] (0.4) · ANANDA[5]
+                # (0.3) · ANANDA[9] read `meta_cgn.haov.verified_rules` out of
+                # sensor_cache_outer_spirit.bin (titan-outer-spirit-rs
+                # tick_loop.rs::haov_verified_rules). The allowlist above did not
+                # contain `haov` at ALL, so those dims read 0 no matter what the
+                # publisher put in the slot — a second, independent cut on the
+                # same path. Projected to the two counts, never the `details`
+                # pool (one entry per hypothesis vs an 8 KiB slot budget).
+                _haov = mcgn.get("haov")
+                if isinstance(_haov, dict):
+                    out["meta_cgn_stats"]["haov"] = {
+                        k: _haov[k] for k in (
+                            "verified_rules", "verified_rules_high_conf",
+                        ) if k in _haov
+                    }
 
     # ── SHM: expression_translator_stats (expression_state slot) ─────
     if "expression_translator_stats" in want:

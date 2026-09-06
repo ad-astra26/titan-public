@@ -107,10 +107,35 @@ class MetaReasoningStatePublisher(BaseStatePublisher):
         failsafe = audit.get("failsafe", {}) or {}
         if not isinstance(failsafe, dict):
             failsafe = {}
+        # 🚨 These key names must match what `MetaCGN.get_failsafe_status()` EMITS.
+        # Until 2026-09-06 this read `last_check_ts` and `recent_failures`, neither of
+        # which the producer has ever emitted — so both were structurally 0 on every
+        # endpoint, and an operator checking a Maker-locked CRITICAL safety invariant
+        # (SPEC §4.7) read a confident, permanent "all clear" from a watchdog that may
+        # have tripped. The trip logic itself was never affected: it reads internal
+        # state, so the invariant HELD — what was broken was the ability to see it.
+        #
+        # `recent_failures` is kept as the slot's schema name (readers depend on it) and
+        # is now sourced from `window_size`, the producer's rolling failure window —
+        # semantically exactly "failures recorded recently".
+        #
+        # `last_check_ts` is GONE rather than remapped: nothing computes it, because the
+        # failsafe is evaluated per-failure, not on a periodic check. Publishing a real
+        # `last_failure_ts` is honest; mapping a phantom key onto an adjacent number
+        # would preserve the shape while keeping the lie.
         failsafe_payload = {
             "status": str(failsafe.get("status", "unknown") or "unknown"),
-            "last_check_ts": float(failsafe.get("last_check_ts", 0.0) or 0.0),
-            "recent_failures": int(failsafe.get("recent_failures", 0) or 0),
+            "recent_failures": int(failsafe.get("window_size", 0) or 0),
+            "total_failures": int(failsafe.get("total_failures", 0) or 0),
+            "failsafe_trip_count": int(failsafe.get("failsafe_trip_count", 0) or 0),
+            "cooldown_remaining": int(failsafe.get("cooldown_remaining", 0) or 0),
+            "disabled_reason": str(failsafe.get("disabled_reason", "") or ""),
+            "unique_signatures_in_window": int(
+                failsafe.get("unique_signatures_in_window", 0) or 0),
+            "severity_sum_in_window": int(failsafe.get("severity_sum_in_window", 0) or 0),
+            "severity_trip_threshold": int(
+                failsafe.get("severity_trip_threshold", 0) or 0),
+            "last_failure_ts": float(failsafe.get("last_failure_ts", 0.0) or 0.0),
         }
         # Nested under meta_cgn to match MetaCGNConsumer.get_stats() native
         # shape + dashboard /v4/meta-cgn/failsafe-status drill path
@@ -124,11 +149,25 @@ class MetaReasoningStatePublisher(BaseStatePublisher):
             },
             "primitives_well_sampled": int(
                 mcgn.get("primitives_well_sampled", 0) or 0),
+            # SPEC §23.9 — `verified_rules` (+ `_high_conf`) are the SPEC-NAMED
+            # fields four outer-spirit dims weight: CHIT[5] situation_recognition
+            # (0.2) · CHIT[13] causal_attribution (0.4) · ANANDA[5]
+            # information_accuracy (0.3) · ANANDA[9] discovery_value. The producer
+            # (`MetaCGNConsumer.get_haov_stats`) has computed them all along; this
+            # block published ONLY `by_status.confirmed`, so every one of those
+            # readers took its default 0 — the dims were structurally blind to
+            # every hypothesis HAOV has ever confirmed.
+            # `details` (one entry per hypothesis) is deliberately NOT forwarded:
+            # the spirit sensor cache has an 8 KiB budget.
             "haov": {
                 "by_status": {
                     "confirmed": int(
                         mcgn_haov_by_status.get("confirmed", 0) or 0),
                 },
+                "verified_rules": int(
+                    mcgn_haov.get("verified_rules", 0) or 0),
+                "verified_rules_high_conf": int(
+                    mcgn_haov.get("verified_rules_high_conf", 0) or 0),
             },
             "updates_applied": int(mcgn.get("updates_applied", 0) or 0),
             "ready_to_graduate": bool(
@@ -158,7 +197,23 @@ class MetaReasoningStatePublisher(BaseStatePublisher):
                                "knowledge_responses_received", "usage_gini",
                                "eureka_accelerated_updates",
                                "eureka_accelerated_per_hour",
-                               "primitives_total", "primitives_grounded"):
+                               "primitives_total", "primitives_grounded",
+                               # ── A3 knowledge-aggregator DIAGNOSTICS (2026-09-06) ──
+                               # Not dim inputs — four small ints that answer, in ONE
+                               # read, why `knowledge_responses_received` is 0 while
+                               # CGN_KNOWLEDGE_RESP flows on the bus. meta_cgn already
+                               # counted all three miss paths and documents the decision
+                               # procedure in place (`resp_seen_by_handler >
+                               # responses_received` ⇒ the aggregator is missing matches;
+                               # `== 0` with requests > 0 ⇒ the break is UPSTREAM) — but
+                               # this allowlist dropped them, so the counters existed,
+                               # the interpretation existed, and the number still could
+                               # not be seen. Negligible payload cost; keeps
+                               # sensor_cache_outer_*.bin small as the comment intends.
+                               "kr_resp_seen_by_handler",
+                               "kr_aggregator_miss_no_rid",
+                               "kr_aggregator_miss_rid_unknown",
+                               "kr_aggregator_miss_finalized"):
                         if _k in _rich:
                             meta_cgn_payload[_k] = _rich[_k]
         except Exception:
