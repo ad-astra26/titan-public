@@ -357,6 +357,16 @@ pub static SPECS: phf::Map<&'static str, BusMsgSpec> = phf_map! {
         name: "ENGAGEMENT_SNAPSHOT_TAKEN", priority: Priority::P3, coalesce_by: None,
         ttl_ms: None, catalog: Catalog::Observatory,
     },
+    // Added 2026-09-06 — the SAME drift the v1.9.5 backport above fixed, one
+    // message later: Python MSG_SPECS has carried this since the Affective §7.C
+    // carve (agno knowledge-cache reuse → synthesis chain_reuse) and the Rust
+    // phf_map did not, so the broker served DEFAULT_SPEC (P2, no coalesce) for a
+    // P3 telemetry event — it was NOT droppable under load, on the busiest lane.
+    // Caught by the same parity test that caught the first drift.
+    "KNOWLEDGE_REUSE_HIT" => BusMsgSpec {
+        name: "KNOWLEDGE_REUSE_HIT", priority: Priority::P3, coalesce_by: None,
+        ttl_ms: None, catalog: Catalog::Observatory,
+    },
 
     // ── §8.8 Drift bridges (D13/D14/D15) — DELETED in C-S8 ──
     // Legacy names share the same priority/catalog as canonical so subscribers
@@ -524,7 +534,14 @@ pub static SPECS: phf::Map<&'static str, BusMsgSpec> = phf_map! {
 /// P0.6-C / D-SPEC-132 (2026-05-26): 2 trinity polarity-homeostat corrective
 /// events (EXTREME_IMBALANCE_DETECTED + CORRECTIVE_NUDGE) per PLAN §6.6.
 /// 85 + 2 = 87.
-pub const SPECS_COUNT_V0_1_0: usize = 45 + 5 + 8 + 25 + 2 + 2;
+///
+/// 2026-09-06: 1 more backport — KNOWLEDGE_REUSE_HIT (Affective §7.C, agno
+/// knowledge-cache reuse → synthesis chain_reuse). Registered in Python
+/// MSG_SPECS at P3 and absent here, so the broker served DEFAULT_SPEC (P2, no
+/// coalesce): a telemetry event that was NOT droppable under load. Same drift
+/// class as the v1.9.5 backport above, caught by the same parity test.
+/// 87 + 1 = 88.
+pub const SPECS_COUNT_V0_1_0: usize = 45 + 5 + 8 + 25 + 2 + 2 + 1;
 
 /// Default spec for any message type not explicitly listed (per Python
 /// `bus_specs.DEFAULT_SPEC`). Canonical name `<default>`, priority P2,

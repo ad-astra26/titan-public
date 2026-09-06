@@ -47,33 +47,31 @@ class TestShmWriterGating:
     Python writers MUST NOT run in that mode (SeqLock double-writer race).
     """
 
-    def test_trinity_shm_writer_call_is_gated(self):
-        """_start_trinity_shm_writer call is wrapped in l0_rust check."""
-        src = _read_source("titan_hcl/core/kernel.py")
-        # Find the boot() method's section near _start_trinity_shm_writer().
-        # Pattern: an l0_rust_enabled guard immediately preceding the call.
-        m = re.search(
-            r'l0_rust_enabled["\'],?\s*False\s*\)[\s\S]{0,400}?'
-            r'self\._start_trinity_shm_writer\(\)',
-            src,
-        )
-        assert m is not None, (
-            "kernel.boot() must gate self._start_trinity_shm_writer() "
-            "behind a microkernel.l0_rust_enabled check (Phase C C-S7 Gap 4)"
-        )
+    def test_the_python_trinity_and_topology_writers_do_not_EXIST(self):
+        """Stronger than the gate: the dead writers are DELETED, not guarded.
 
-    def test_topology_shm_writer_call_is_gated(self):
-        """_start_topology_shm_writer call is wrapped in l0_rust check."""
+        These two tests used to require an `l0_rust_enabled` guard immediately
+        before `_start_trinity_shm_writer()` / `_start_topology_shm_writer()`.
+        SPEC §14 has since ratified `microkernel.l0_rust_enabled` as
+        **permanently true** ("the legacy Python-L0 false path is dead"), and
+        `kernel.py` states in-comment that these writers "only ever ran on the
+        dead l0_rust=false path" — so they were removed, and a test demanding a
+        guard around a call that no longer exists failed as though the SAFETY had
+        been lost when in fact the hazard had.
+
+        The invariant that matters is unchanged and is asserted directly: no
+        Python writer may exist for slots a Rust daemon owns as SeqLock
+        single-writer (titan-unified-spirit-rs → trinity_state.bin,
+        titan-trinity-rs → topology_30d.bin). A second writer is a torn-read
+        race, and absence is a stronger guarantee than a conditional.
+        """
         src = _read_source("titan_hcl/core/kernel.py")
-        m = re.search(
-            r'l0_rust_enabled["\'],?\s*False\s*\)[\s\S]{0,400}?'
-            r'self\._start_topology_shm_writer\(\)',
-            src,
-        )
-        assert m is not None, (
-            "kernel.boot() must gate self._start_topology_shm_writer() "
-            "behind a microkernel.l0_rust_enabled check (Phase C C-S7 Gap 5)"
-        )
+        for dead in ("def _start_trinity_shm_writer",
+                     "def _start_topology_shm_writer"):
+            assert dead not in src, (
+                f"{dead} is BACK in kernel.py — a Python writer for a slot the "
+                f"Rust daemon owns as single-writer is a SeqLock double-writer "
+                f"race, no matter what guards it")
 
     def test_spirit_shm_writer_logs_l0_rust_state(self):
         """_start_spirit_shm_writer (no-op breadcrumb) surfaces l0_rust state.
@@ -311,20 +309,24 @@ class TestShadowSwapBlockedUnderL0Rust:
         )
         assert m is not None, "shadow_swap_orchestrate not found"
         body = m.group(0)
-        # The l0_rust check must be present and produce an error outcome.
-        l0_check = re.search(
-            r'l0_rust_enabled["\'],?\s*False\s*\)',
-            body,
-        )
-        assert l0_check is not None, (
-            "shadow_swap_orchestrate must check microkernel.l0_rust_enabled "
-            "(Phase C C-S7 Gap 8)"
-        )
-        # And must return failure_reason = l0_rust_enabled_shadow_swap_unsupported
+        # The refusal is now UNCONDITIONAL, not conditional on the flag: SPEC §14
+        # ratifies l0_rust_enabled as permanently true, so "refuse when the flag
+        # is on" collapses to "refuse". Rust kernel-rs still has no BUS_HANDOFF,
+        # so the B.1/B.2.1 protocol cannot complete; operators upgrade via
+        # systemd restart. Requiring the flag LOOKUP here would now be requiring
+        # dead code.
         assert "l0_rust_enabled_shadow_swap_unsupported" in body, (
             "shadow_swap_orchestrate must return a clear failure_reason "
-            "when l0_rust=true (operator must understand why blocked)"
+            "(operator must understand why the swap is blocked)"
         )
+        _refusal = body.find("l0_rust_enabled_shadow_swap_unsupported")
+        # Match the CODE form, not the word: the method's own docstring says
+        # "Refuses if microkernel.shadow_swap_enabled=false", which is prose.
+        _flag = body.find('.get("shadow_swap_enabled"')
+        assert _flag < 0 or _refusal < _flag, (
+            "the unconditional refusal must come BEFORE any shadow_swap_enabled "
+            "flag check — otherwise enabling the flag reaches a protocol whose "
+            "Rust counterpart does not exist")
 
     def test_l0_rust_check_precedes_shadow_swap_flag_check(self):
         """The l0_rust check must come BEFORE the shadow_swap_enabled flag
@@ -772,32 +774,44 @@ class TestBusSpecsSupervisionParity:
 # ─── Default-off byte-identical guarantee ──────────────────────────────
 
 
-class TestDefaultOffPathPreserved:
-    """microkernel.l0_rust_enabled defaults to False; default path must
-    remain byte-identical to pre-C-S7 behavior."""
+class TestL0RustIsPermanentlyOn:
+    """SPEC §14 — `microkernel.l0_rust_enabled` is **permanently `true`**.
 
-    def test_config_default_is_false(self):
-        """config.toml ships l0_rust_enabled = false."""
+    This class was `TestDefaultOffPathPreserved` and asserted the opposite: that
+    `config.toml` ships `false` and that every kernel lookup defaults to `False`
+    so "a config without the key still picks the legacy path". SPEC §14 has since
+    ratified that the Rust kernel-rs microkernel is "the canonical, only
+    architecture going forward (the legacy Python-L0 false path is dead)" and the
+    per-Titan `~/.titan/microkernel_<id>.toml` override is retired.
+
+    A default of `False` is now the dangerous value, not the safe one: it selects
+    a path that no longer ships a consciousness host (spirit_worker_main was
+    retired in D-SPEC-116, no shim), so a config missing the key would boot a
+    Titan with no L3 cognition rather than fall back to anything.
+
+    ⚠️ `SPEC_titan_architecture.md:1268` still lists the key as "(Phase C flag —
+    false default)", contradicting §14's ratification eleven hundred lines later.
+    Flagged, not silently edited — a SPEC is amended to record a ratified
+    decision, and reconciling those two lines is the Maker's call.
+    """
+
+    def test_config_default_is_true(self):
+        """config.toml ships l0_rust_enabled = true (SPEC §14)."""
         src = _read_source("titan_hcl/config.toml")
-        m = re.search(r'^l0_rust_enabled\s*=\s*false\s*$', src, re.MULTILINE)
+        m = re.search(r'^l0_rust_enabled\s*=\s*true\s*$', src, re.MULTILINE)
         assert m is not None, (
-            "config.toml must default l0_rust_enabled = false "
-            "(SPEC §3.0 Running-Titans Safety Rule)"
-        )
+            "config.toml must ship l0_rust_enabled = true — SPEC §14 ratifies it "
+            "as permanently true; false selects a path with no consciousness host")
 
-    def test_kernel_gates_use_get_with_false_default(self):
-        """All kernel.py l0_rust gates default to False on missing key —
-        guarantees that a config without the key still picks the legacy path."""
-        src = _read_source("titan_hcl/core/kernel.py")
-        # Every l0_rust_enabled lookup must specify False as the default.
-        # Extract every lookup and verify.
-        lookups = re.findall(
-            r'\.get\(\s*["\']l0_rust_enabled["\'],?\s*([^)]+)\)',
-            src,
-        )
-        assert lookups, "Expected l0_rust_enabled lookups in kernel.py"
-        for default in lookups:
-            default_clean = default.strip().rstrip(',').strip()
-            assert default_clean == "False", (
-                f"l0_rust_enabled lookup must default to False, got: {default!r}"
-            )
+    def test_the_dead_false_path_host_is_gone(self):
+        """No-shim: the l0_rust=false consciousness host must not come back.
+
+        `spirit_worker_main` was the false-path host and was retired in
+        D-SPEC-116. Its return would recreate a second, competing L3 cognition
+        owner alongside cognitive_worker.
+        """
+        from pathlib import Path
+        repo = Path(__file__).parent.parent
+        assert not (repo / "titan_hcl" / "modules" / "spirit_worker.py").exists(), (
+            "spirit_worker.py is back — the retired l0_rust=false consciousness "
+            "host would compete with cognitive_worker for the L3 engines")
