@@ -229,7 +229,7 @@ class PostDispatchOrchestrator:
 
     # ── Context build from SHM ──────────────────────────────────────────
 
-    def _build_post_context(self, *, full_config: dict,
+    def _build_post_context(self, *,
                             catalysts: list) -> PostContext | None:
         """Assemble a PostContext from canonical Rust L0+L1 SHM slots.
 
@@ -475,7 +475,7 @@ class PostDispatchOrchestrator:
 
     # ── F-phase pre-post + outcome emission ──
 
-    def _meta_pre_post(self, full_config: dict,
+    def _meta_pre_post(self,
                       catalyst_type: str) -> str:
         """Pre-post F-phase meta consultation (rFP §16.1 Session 1 dry-run).
         Same shape as spirit_worker:8140-8182 — fire-and-forget request
@@ -559,7 +559,7 @@ class PostDispatchOrchestrator:
         except Exception:
             return False
 
-    def _process_delegate_queue(self, *, full_config: dict,
+    def _process_delegate_queue(self, *,
                                 pop_on_failure: bool) -> str | None:
         """Try to post the head of the delegate queue.
 
@@ -896,11 +896,19 @@ class PostDispatchOrchestrator:
                     f"Recharge soon — the fleet auto-hibernates at {hib_floor:,}.",
                     "social_x.credit_low", 21600.0)
 
-    def _run_mention_cycle(self, *, full_config: dict,
-                           grounded_words: list, neuromods: dict,
+    def _run_mention_cycle(self, *, grounded_words: list, neuromods: dict,
                            emotion: str, now: float) -> int:
         """30-min-cooldown mention discovery + reply loop. Mirrors
-        spirit_worker:8303-8390. Returns number of replies posted."""
+        spirit_worker:8303-8390. Returns number of replies posted.
+
+        ⚠️ Config comes from `get_params()` (INV-CFG-7: config IS SHM state),
+        never from a passed dict. This method USED to take `full_config` and,
+        after the migration, kept accepting it while reading nothing from it —
+        an inert parameter that looks load-bearing. Four unit tests configured
+        the cooldown through it and silently exercised the ambient config
+        instead; a fifth stayed GREEN over a path the single-owner gate had
+        already short-circuited. The parameter is deleted so that mistake is a
+        TypeError rather than a no-op."""
         sx_cfg = get_params("social_x") or {}
         replies_cfg = sx_cfg.get("replies") or {}
         # INV-XEFF (2026-06-18): the 3 Titans share ONE @your_x_handle account, so
@@ -1076,7 +1084,7 @@ class PostDispatchOrchestrator:
 
     # ── TIMECHAIN_COMMIT emission on successful post ──
 
-    def _emit_timechain_commit(self, result, full_config: dict) -> None:
+    def _emit_timechain_commit(self, result) -> None:
         """Fork an episodic-thought TimeChain entry for a successful post.
         Mirrors spirit_worker:8224-8240 verbatim. Best-effort; never
         raises."""
@@ -1164,8 +1172,15 @@ class PostDispatchOrchestrator:
              didn't already.
           9. Mention discovery + reply cycle (30-min cooldown).
         """
+        # Config AVAILABILITY gate, and only that. Every method below reads
+        # `get_params(<section>)` itself (INV-CFG-7: config IS SHM state), so
+        # threading the merged dict through them was inert — and worse than
+        # inert: five methods ACCEPTED a `full_config=` they never read, so a
+        # caller (including four unit tests) could configure them and change
+        # nothing at all. The parameter is gone; this call stays because a tick
+        # must not run when config cannot be loaded at all.
         try:
-            full_config = load_titan_params()
+            load_titan_params()
         except Exception as _err:
             logger.warning(
                 "[PostDispatch] config load failed — skipping tick: %s",
@@ -1186,7 +1201,7 @@ class PostDispatchOrchestrator:
         catalysts = self._drain_meter_catalysts()
 
         ctx = self._build_post_context(
-            full_config=full_config, catalysts=catalysts)
+            catalysts=catalysts)
         if ctx is None:
             return  # config load failed earlier; abort tick
 
@@ -1199,7 +1214,7 @@ class PostDispatchOrchestrator:
         delegate_posted = False
         if delegate_first:
             status = self._process_delegate_queue(
-                full_config=full_config, pop_on_failure=False)
+                pop_on_failure=False)
             delegate_posted = status in ("verified", "posted")
 
         # ── T1 own post path ──
@@ -1208,7 +1223,7 @@ class PostDispatchOrchestrator:
             bool(c.get("force_ungrounded")) for c in catalysts)
         if not delegate_posted:
             catalyst_type = catalysts[0].get("type", "") if catalysts else ""
-            req_id = self._meta_pre_post(full_config, catalyst_type)
+            req_id = self._meta_pre_post(catalyst_type)
             try:
                 # Phase 3 Chunk ω-bis (D-SPEC-88, 2026-05-18) — two-call shape.
                 err, desc = self._gateway.prepare_post(
@@ -1271,7 +1286,7 @@ class PostDispatchOrchestrator:
                 # signal, the nudge is left as a follow-up — mention/
                 # post telemetry already feeds mind_worker via
                 # X_POST_PUBLISHED (chunk 9F).
-                self._emit_timechain_commit(result, full_config)
+                self._emit_timechain_commit(result)
             elif result is not None and result.status == "unverified":
                 # Soft-failed but the tweet likely landed (twitterapi.io couldn't
                 # parse its own response). NOT a failure — the row is S_UNVERIFIED
@@ -1298,12 +1313,11 @@ class PostDispatchOrchestrator:
         # ── Delegate-second rotation (only if rotation didn't already) ──
         if not delegate_posted and not delegate_first:
             self._process_delegate_queue(
-                full_config=full_config, pop_on_failure=False)
+                pop_on_failure=False)
 
         # ── Mention discovery + reply cycle (30-min cooldown) ──
         if social_window:
             self._run_mention_cycle(
-                full_config=full_config,
                 grounded_words=ctx.grounded_words,
                 neuromods=ctx.neuromods,
                 emotion=ctx.emotion,

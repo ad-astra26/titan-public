@@ -175,7 +175,11 @@ def test_build_post_context_populates_fields_from_shm():
     spirit_supplemental_state.bin coordinator subdict aggregation.
     """
     orch, _, _, _ = _mk()
-    full_config = {
+    # `_build_post_context` reads get_params(), not a passed dict (INV-CFG-7).
+    # Handing it a `full_config=` used to compile and configure NOTHING — this
+    # assertion then compared against whatever the BOX's real twitter_social
+    # section held, and printed a live auth token into the failure output.
+    cfg = {
         "twitter_social": {
             "auth_session": "sess", "webshare_static_url": "px",
         },
@@ -237,9 +241,8 @@ def test_build_post_context_populates_fields_from_shm():
     }
 
     with patch.object(orch, "_fetch_creative_works_samples",
-                      return_value=[]):
-        ctx = orch._build_post_context(
-            full_config=full_config, catalysts=[{"type": "eureka"}])
+                      return_value=[]), _with_params(cfg):
+        ctx = orch._build_post_context(catalysts=[{"type": "eureka"}])
     assert ctx is not None
     assert ctx.titan_id == "T_TEST"
     assert ctx.session == "sess"
@@ -281,8 +284,7 @@ def test_build_post_context_tolerates_empty_shm():
     # _stub_bank already configured every read_* to return None.
     with patch.object(orch, "_fetch_creative_works_samples",
                       return_value=[]):
-        ctx = orch._build_post_context(
-            full_config={}, catalysts=[])
+        ctx = orch._build_post_context(catalysts=[])
     assert ctx is not None
     assert ctx.emotion == "wonder"  # default
     assert ctx.epoch == 0
@@ -355,10 +357,7 @@ def test_process_delegate_queue_pops_on_verified(tmp_path,
         json.dump(queue_data, f)
     gw = _FakeGateway(post_result_status="verified")
     orch, _, _, _ = _mk(gateway=gw)
-    status = orch._process_delegate_queue(
-        full_config={
-            "twitter_social": {}, "inference": {}, "stealth_sage": {}},
-        pop_on_failure=False)
+    status = orch._process_delegate_queue(pop_on_failure=False)
     assert status in ("verified", "posted")
     with open("data/social_delegate_queue.json") as f:
         remaining = json.load(f)
@@ -375,10 +374,7 @@ def test_process_delegate_queue_keeps_on_rate_limit(tmp_path,
         json.dump([entry], f)
     gw = _FakeGateway(post_result_status="too_soon")
     orch, _, _, _ = _mk(gateway=gw)
-    orch._process_delegate_queue(
-        full_config={
-            "twitter_social": {}, "inference": {}, "stealth_sage": {}},
-        pop_on_failure=False)
+    orch._process_delegate_queue(pop_on_failure=False)
     with open("data/social_delegate_queue.json") as f:
         remaining = json.load(f)
     assert len(remaining) == 1
@@ -390,40 +386,68 @@ def test_process_delegate_queue_empty_returns_none(tmp_path,
     monkeypatch.chdir(tmp_path)
     orch, _, _, _ = _mk()
     # No queue file exists.
-    assert orch._process_delegate_queue(
-        full_config={
-            "twitter_social": {}, "inference": {}, "stealth_sage": {}},
-        pop_on_failure=False) is None
+    assert orch._process_delegate_queue(pop_on_failure=False) is None
 
 
 # ── Mention cycle cooldown ─────────────────────────────────────────
 
 
+def _params_for(cfg: dict):
+    """Serve `cfg` through the channel the product ACTUALLY reads.
+
+    `_run_mention_cycle` takes its config from `get_params()` (INV-CFG-7 —
+    config IS SHM state), not from any passed dict. These tests used to hand it
+    a `full_config=` argument the method ignored, so they configured nothing and
+    ran against whatever ambient config the box had.
+
+    `engagement_fleet` is pinned to this orchestrator's own titan_id on purpose:
+    the INV-XEFF single-owner gate returns 0 immediately unless THIS box owns the
+    shared @account poll, and with the default ["T1","T2","T3"] roster T_TEST
+    never does. That gate is what turned four of these tests red and left
+    `test_mention_cycle_respects_cooldown` GREEN over a path it never entered.
+    """
+    def _get(section: str):
+        return cfg.get(section) or {}
+    return _get
+
+
+def _with_params(cfg: dict):
+    return patch("titan_hcl.logic.social_worker_post_dispatch.get_params",
+                 side_effect=_params_for(cfg))
+
+
 def test_mention_cycle_respects_cooldown():
     """Two calls within 30 minutes — only the first triggers
     discover_mentions."""
-    gw = _FakeGateway()
+    # A DISCOVERED mention on the first poll keeps the empty-streak at 0, so the
+    # interval under test really is the base 1800 s. With an empty first poll the
+    # adaptive backoff (on by default) widens it to 3600 and the third call is
+    # gated — which is what the old `assert r3 >= 0` was quietly tolerating.
+    _m = [{"tweet_id": "m0", "titan_id": "T1", "text": "hi",
+           "author_handle": "a", "relevance_score": 0.5}]
+    gw = _SeqMentionGateway([_m, [], []])   # counts ACTUAL polls
     orch, _, _, _ = _mk(gateway=gw)
     cfg = {
         "twitter_social": {}, "inference": {}, "stealth_sage": {},
-        "social_x": {"replies": {
-            "mention_check_cooldown_seconds": 1800.0,
-            "max_replies_per_cycle": 3,
-        }},
+        "social_x": {
+            "engagement_fleet": ["T_TEST"],
+            "replies": {
+                "mention_check_cooldown_seconds": 1800.0,
+                "max_replies_per_cycle": 3,
+            }},
     }
     now0 = 1_000_000.0
-    r1 = orch._run_mention_cycle(
-        full_config=cfg, grounded_words=[], neuromods={},
-        emotion="wonder", now=now0)
-    r2 = orch._run_mention_cycle(
-        full_config=cfg, grounded_words=[], neuromods={},
-        emotion="wonder", now=now0 + 100)  # within cooldown
-    r3 = orch._run_mention_cycle(
-        full_config=cfg, grounded_words=[], neuromods={},
-        emotion="wonder", now=now0 + 2000)  # past cooldown
-    assert r1 >= 0  # discover_mentions ran
-    assert r2 == 0  # cooldown gate
-    assert r3 >= 0  # discover_mentions ran again
+    with _with_params(cfg):
+        orch._run_mention_cycle(grounded_words=[], neuromods={},
+                                emotion="wonder", now=now0)
+        assert gw._i == 1, "the first call must actually poll"
+        r2 = orch._run_mention_cycle(grounded_words=[], neuromods={},
+                                     emotion="wonder", now=now0 + 100)
+        assert r2 == 0        # cooldown gate
+        assert gw._i == 1, "the gated call must NOT poll"
+        orch._run_mention_cycle(grounded_words=[], neuromods={},
+                                emotion="wonder", now=now0 + 2000)
+    assert gw._i == 2, "past the cooldown the poll must run again"
 
 
 # ── C2 (INV-XEFF-4): adaptive mention-poll backoff ────────────────────
@@ -446,13 +470,44 @@ class _SeqMentionGateway(_FakeGateway):
 def _backoff_cfg(enabled: bool = True) -> dict:
     return {
         "twitter_social": {}, "inference": {}, "stealth_sage": {},
-        "social_x": {"replies": {
-            "mention_check_cooldown_seconds": 1800.0,
-            "mention_backoff_cap_seconds": 7200.0,
-            "mention_backoff_enabled": enabled,
-            "max_replies_per_cycle": 3,
-        }},
+        "social_x": {
+            "engagement_fleet": ["T_TEST"],   # this box owns the shared-inbox poll
+            "replies": {
+                "mention_check_cooldown_seconds": 1800.0,
+                "mention_backoff_cap_seconds": 7200.0,
+                "mention_backoff_enabled": enabled,
+                "max_replies_per_cycle": 3,
+            }},
     }
+
+
+def test_non_owner_box_never_polls_the_shared_inbox():
+    """INV-XEFF single-owner gate — and the reason it needed its own test.
+
+    The 3 Titans share ONE @your_x_handle account, so 3 independent mention polls
+    buy 3× the paid reads of the SAME inbox. Exactly one box may poll.
+
+    This gate had NO test, and its silence is what made the four backoff tests
+    above misleading: with the default ["T1","T2","T3"] roster, T_TEST owns
+    nothing, so `_run_mention_cycle` returned 0 on line one and every assertion
+    downstream was measuring an untaken path. Disabling the gate in the product
+    broke nothing — which is the definition of an unguarded invariant.
+    """
+    gw = _SeqMentionGateway([[{"tweet_id": "m", "titan_id": "T1", "text": "hi",
+                               "author_handle": "a", "relevance_score": 0.5}]])
+    orch, _, _, _ = _mk(gateway=gw)
+    cfg = _backoff_cfg()
+    cfg["social_x"]["engagement_fleet"] = ["T1", "T2", "T3"]  # T_TEST owns nothing
+    with _with_params(cfg):
+        r = orch._run_mention_cycle(grounded_words=[], neuromods={},
+                                    emotion="wonder", now=1_000_000.0)
+    assert r == 0
+    assert gw._i == 0, (
+        "a box that does not own the shared account must not spend a paid "
+        "mention read — 3 boxes polling one inbox is 3x the cost for one result")
+    assert orch._mention_empty_streak == 0, (
+        "a poll that never happened must not widen the backoff — otherwise the "
+        "owner's cadence is skewed by boxes that never look")
 
 
 def test_mention_backoff_widens_on_empty_streak():
@@ -462,17 +517,18 @@ def test_mention_backoff_widens_on_empty_streak():
     orch, _, _, _ = _mk(gateway=gw)
     cfg = _backoff_cfg()
     now0 = 1_000_000.0
-    orch._run_mention_cycle(full_config=cfg, grounded_words=[], neuromods={},
-                            emotion="wonder", now=now0)        # fires → streak 1
-    assert orch._mention_empty_streak == 1
-    # +1800 would fire under the base, but effective is now 3600 → gated
-    r = orch._run_mention_cycle(full_config=cfg, grounded_words=[],
-                                neuromods={}, emotion="wonder", now=now0 + 1800)
-    assert r == 0
-    assert orch._mention_empty_streak == 1     # gated → discover not called
-    # +3600 → past the widened interval → fires → streak 2
-    orch._run_mention_cycle(full_config=cfg, grounded_words=[], neuromods={},
-                            emotion="wonder", now=now0 + 3600)
+    with _with_params(cfg):
+        orch._run_mention_cycle(grounded_words=[], neuromods={},
+                                emotion="wonder", now=now0)     # fires → streak 1
+        assert orch._mention_empty_streak == 1
+        # +1800 would fire under the base, but effective is now 3600 → gated
+        r = orch._run_mention_cycle(grounded_words=[], neuromods={},
+                                    emotion="wonder", now=now0 + 1800)
+        assert r == 0
+        assert orch._mention_empty_streak == 1   # gated → discover not called
+        # +3600 → past the widened interval → fires → streak 2
+        orch._run_mention_cycle(grounded_words=[], neuromods={},
+                                emotion="wonder", now=now0 + 3600)
     assert orch._mention_empty_streak == 2
 
 
@@ -484,14 +540,15 @@ def test_mention_backoff_resets_on_discovery():
     orch, _, _, _ = _mk(gateway=gw)
     cfg = _backoff_cfg()
     now0 = 1_000_000.0
-    orch._run_mention_cycle(full_config=cfg, grounded_words=[], neuromods={},
-                            emotion="wonder", now=now0)            # streak 1
-    orch._run_mention_cycle(full_config=cfg, grounded_words=[], neuromods={},
-                            emotion="wonder", now=now0 + 3600)     # streak 2
-    assert orch._mention_empty_streak == 2
-    # streak 2 → effective min(1800*4, 7200)=7200; poll past it finds a mention
-    orch._run_mention_cycle(full_config=cfg, grounded_words=[], neuromods={},
-                            emotion="wonder", now=now0 + 3600 + 7200)
+    with _with_params(cfg):
+        orch._run_mention_cycle(grounded_words=[], neuromods={},
+                                emotion="wonder", now=now0)          # streak 1
+        orch._run_mention_cycle(grounded_words=[], neuromods={},
+                                emotion="wonder", now=now0 + 3600)   # streak 2
+        assert orch._mention_empty_streak == 2
+        # streak 2 → effective min(1800*4, 7200)=7200; poll past it finds a mention
+        orch._run_mention_cycle(grounded_words=[], neuromods={},
+                                emotion="wonder", now=now0 + 3600 + 7200)
     assert orch._mention_empty_streak == 0
 
 
@@ -503,14 +560,16 @@ def test_mention_backoff_capped():
     now0 = 1_000_000.0
     orch._mention_empty_streak = 8          # 1800*2^8 ≫ cap → clamps to 7200
     orch._last_mention_check_ts = now0
-    r_gated = orch._run_mention_cycle(full_config=cfg, grounded_words=[],
-                                      neuromods={}, emotion="wonder",
-                                      now=now0 + 7000)   # < cap
-    assert r_gated == 0
-    r_fire = orch._run_mention_cycle(full_config=cfg, grounded_words=[],
-                                     neuromods={}, emotion="wonder",
-                                     now=now0 + 7300)    # ≥ cap → fires
-    assert r_fire >= 0
+    with _with_params(cfg):
+        r_gated = orch._run_mention_cycle(grounded_words=[], neuromods={},
+                                          emotion="wonder",
+                                          now=now0 + 7000)   # < cap
+        assert r_gated == 0
+        assert gw._i == 0, "below the cap nothing may poll"
+        orch._run_mention_cycle(grounded_words=[], neuromods={},
+                                emotion="wonder",
+                                now=now0 + 7300)             # ≥ cap → fires
+    assert gw._i == 1, "past the cap the poll must actually run"
     assert orch._mention_empty_streak == 9   # incremented (still empty), bounded
 
 
@@ -522,10 +581,11 @@ def test_mention_backoff_disabled_uses_base():
     now0 = 1_000_000.0
     orch._mention_empty_streak = 5           # would widen if backoff were on
     orch._last_mention_check_ts = now0
-    r = orch._run_mention_cycle(full_config=cfg, grounded_words=[],
-                                neuromods={}, emotion="wonder",
+    with _with_params(cfg):
+        orch._run_mention_cycle(grounded_words=[], neuromods={},
+                                emotion="wonder",
                                 now=now0 + 1800)   # exactly the base → fires
-    assert r >= 0
+    assert gw._i == 1, "with backoff disabled the base interval must fire"
     assert orch._mention_empty_streak == 6   # poll happened (empty) → +1
 
 
@@ -547,7 +607,7 @@ def test_emit_timechain_commit_payload_shape():
         "modulators": {"DA": {"level": 0.7}},
     }
     orch._shm_bank.read_chi.return_value = {"total": 0.66}
-    orch._emit_timechain_commit(result, full_config={})
+    orch._emit_timechain_commit(result)
     msg = sq.get_nowait()
     assert msg["type"] == bus.TIMECHAIN_COMMIT
     assert msg["dst"] == "timechain"
@@ -578,7 +638,7 @@ def test_meta_pre_post_tracks_request_id():
             "build_social_meta_context_30d",
             return_value={"ctx": "vec"}):
         req_id = orch._meta_pre_post(
-            full_config={}, catalyst_type="eureka")
+            catalyst_type="eureka")
     assert req_id == "req_abc"
     assert "req_abc" in orch._meta_pending
 
@@ -619,7 +679,7 @@ def test_run_tick_verified_clears_catalysts_and_emits_timechain(
                      return_value=[]), \
         patch(
             "titan_hcl.logic.social_worker_post_dispatch."
-            "load_titan_config",
+            "load_titan_params",
             return_value={
                 "twitter_social": {}, "inference": {},
                 "stealth_sage": {}}), \
@@ -657,7 +717,7 @@ def test_run_tick_too_soon_keeps_catalysts(monkeypatch, tmp_path):
                      return_value=[]), \
         patch(
             "titan_hcl.logic.social_worker_post_dispatch."
-            "load_titan_config",
+            "load_titan_params",
             return_value={
                 "twitter_social": {}, "inference": {},
                 "stealth_sage": {}}), \
@@ -685,7 +745,7 @@ def test_run_tick_handles_gateway_post_exception(monkeypatch, tmp_path):
                      return_value=[]), \
         patch(
             "titan_hcl.logic.social_worker_post_dispatch."
-            "load_titan_config",
+            "load_titan_params",
             return_value={
                 "twitter_social": {}, "inference": {},
                 "stealth_sage": {}}), \
@@ -705,7 +765,7 @@ def test_run_tick_skips_when_config_load_fails(monkeypatch):
     orch, _, _, _ = _mk(gateway=gw)
     with patch(
             "titan_hcl.logic.social_worker_post_dispatch."
-            "load_titan_config",
+            "load_titan_params",
             side_effect=RuntimeError("config broken")):
         orch.run_tick()
     assert gw.post_calls == []
