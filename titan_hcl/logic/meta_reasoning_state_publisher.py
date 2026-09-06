@@ -158,7 +158,7 @@ class MetaReasoningStatePublisher(BaseStatePublisher):
             # readers took its default 0 — the dims were structurally blind to
             # every hypothesis HAOV has ever confirmed.
             # `details` (one entry per hypothesis) is deliberately NOT forwarded:
-            # the spirit sensor cache has an 8 KiB budget.
+            # the spirit sensor cache budget is 64 KiB (measured payload 10,952 B on 2026-09-06).
             "haov": {
                 "by_status": {
                     "confirmed": int(

@@ -27,7 +27,7 @@ the failsafe telemetry and the knowledge miss counters — the fifth in this arc
 and the first with **two** cuts on one path.
 
 ⚠️ Bounded on purpose: ``get_haov_stats()["details"]`` carries one entry per
-hypothesis and must NOT be forwarded — the spirit sensor cache has an 8 KiB budget.
+hypothesis and must NOT be forwarded — the spirit sensor cache budget is 64 KiB (measured payload 10,952 B on 2026-09-06).
 """
 import types
 
@@ -141,7 +141,7 @@ def test_verified_rules_survives_the_sensor_cache_projection():
 
 
 def test_the_projection_stays_bounded():
-    """The negative: the spirit sensor cache budget is 8 KiB — forward two ints, not the pool."""
+    """The negative: the spirit sensor cache budget is 64 KiB — forward two ints, not the pool."""
     haov = _assembled_meta_cgn_stats().get("haov") or {}
     assert "details" not in haov
     stats = _assembled_meta_cgn_stats()

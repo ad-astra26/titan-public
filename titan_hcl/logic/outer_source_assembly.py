@@ -413,7 +413,7 @@ def assemble_outer_sources(keys: Iterable[str], ctx: OuterSourceContext) -> dict
                 # contain `haov` at ALL, so those dims read 0 no matter what the
                 # publisher put in the slot — a second, independent cut on the
                 # same path. Projected to the two counts, never the `details`
-                # pool (one entry per hypothesis vs an 8 KiB slot budget).
+                # pool (one entry per hypothesis vs a 64 KiB slot budget).
                 _haov = mcgn.get("haov")
                 if isinstance(_haov, dict):
                     out["meta_cgn_stats"]["haov"] = {

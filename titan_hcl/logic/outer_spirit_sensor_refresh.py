@@ -25,7 +25,7 @@ semantics / Flag-gating sections. This module differs only in:
     stale threshold (15s). Load-safe: _gather_outer_sources reads
     in-process + bus-cached stats; _heavy_stats_refresher owns DB/RPC.
   - SLOT_NAME = "sensor_cache_outer_spirit"
-  - MAX_PAYLOAD_BYTES = OUTER_SENSOR_CACHE_SPIRIT_MAX_BYTES (8192)
+  - MAX_PAYLOAD_BYTES = OUTER_SENSOR_CACHE_SPIRIT_MAX_BYTES (65536)
   - SOURCE_KEYS = canonical RAW upstream key set provided by
     ``TitanHCL._gather_outer_sources``. The Rust outer-spirit daemon
     runs the ``_collect_extended`` preprocessing internally (port at
@@ -88,7 +88,9 @@ logger = logging.getLogger(__name__)
 # ── Constants (SPEC-bound) ──────────────────────────────────────────
 
 REFRESH_PERIOD_S: float = OUTER_SPIRIT_TICK_BASE_S  # 5.0 (D-SPEC-100)
-MAX_PAYLOAD_BYTES: int = OUTER_SENSOR_CACHE_SPIRIT_MAX_BYTES  # 8192
+MAX_PAYLOAD_BYTES: int = OUTER_SENSOR_CACHE_SPIRIT_MAX_BYTES  # 65536 (was
+#: annotated 8192 here and in the module docstring — both stale since the
+#: constant was raised; measured payload 2026-09-06 on T1: 10,952 bytes.)
 SLOT_NAME: str = "sensor_cache_outer_spirit"
 SCHEMA_VERSION: int = 1
 _WARN_THROTTLE_EVERY: int = 60
