@@ -13,7 +13,7 @@ Run: python -m pytest tests/test_observatory_worker.py -v -p no:anchorpy
 """
 from __future__ import annotations
 
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 from titan_hcl.bus import (
     BIG_PULSE,
@@ -149,7 +149,16 @@ def test_snapshot_records_all_four_with_shm_values():
     bank = _make_shm_bank()
     obs_db = MagicMock()
 
-    ow._build_and_record_snapshot(bank, obs_db)
+    # `sovereignty_pct` is the canonical S = 0.7·E + 0.3·V, read from the
+    # synthesis metrics snapshot via sovereignty_readout (INV-SDA-3). It used to
+    # be `chi_total * 100`, which surfaced χ-coherence under the sovereignty
+    # label — a second, competing definition that the home "Sovereignty Horizon"
+    # then plotted. This test asserted 53.9 = the χ 0.539 fixture × 100, i.e. it
+    # asserted exactly the defect that change removed, and went red reading the
+    # honest 0.0 that an absent metrics file produces.
+    with patch("titan_hcl.synthesis.sovereignty_readout."
+               "read_rolling_sovereignty", return_value={"s": 0.712}):
+        ow._build_and_record_snapshot(bank, obs_db)
 
     # Trinity snapshot uses compose_trinity body/mind/spirit tensors.
     obs_db.record_trinity_snapshot.assert_called_once()
@@ -173,7 +182,11 @@ def test_snapshot_records_all_four_with_shm_values():
     v_kw = obs_db.record_vital_snapshot.call_args.kwargs
     assert v_kw["mood_label"] == "DA"
     assert v_kw["mood_score"] == 0.7
-    assert round(v_kw["sovereignty_pct"], 1) == 53.9
+    assert round(v_kw["sovereignty_pct"], 1) == 71.2, (
+        "sovereignty_pct must carry the canonical S from sovereignty_readout")
+    assert round(v_kw["sovereignty_pct"], 1) != 53.9, (
+        "53.9 is the χ fixture (0.539) × 100 — reading χ under the sovereignty "
+        "label is the regression INV-SDA-3 closed")
     assert v_kw["sol_balance"] == 12.3
     assert v_kw["persistent_count"] == 143230
     assert v_kw["energy_state"] == "HIGH"

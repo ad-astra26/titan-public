@@ -113,20 +113,42 @@ class TestDivineBusBlackboard:
         assert bus.blackboard is not None
         assert isinstance(bus.blackboard, SharedBlackboard)
 
-    def test_backward_compatible_queue_routing(self):
-        """State messages still go to queues (dual-write)."""
+    def test_migrated_trinity_state_writes_the_blackboard_and_no_queue(self):
+        """G18 — a migrated trinity STATE type reaches the blackboard, NOT a queue.
+
+        This test previously asserted the opposite ("state messages still go to
+        queues (dual-write)"). RFP_g18 §7.D / D-SPEC-162 (2026-06-22) put
+        BODY_STATE / MIND_STATE / SPIRIT_STATE into `_STATE_NO_BROADCAST_TYPES`:
+        their consumers read SHM, so the dst="all" fan-out is skipped ENTIRELY
+        and only the latest-value blackboard write is kept. Asserting the removed
+        half made a deliberate G18 migration look like a routing bug.
+        """
         bus = DivineBus(maxsize=100)
         q = bus.subscribe("consumer")
         msg = {"type": BODY_STATE, "src": "body", "dst": "all",
-               "ts": time.time(), "payload": {"tensor": [0.5]*5}}
+               "ts": time.time(), "payload": {"tensor": [0.5] * 5}}
         bus.publish(msg)
-        # Should be on blackboard AND queue
         bb_data, _ = bus.blackboard.read("body_BODY_STATE")
-        assert bb_data is not None
-        # Queue should also have it
+        assert bb_data is not None, "the latest-value blackboard write is KEPT"
         from queue import Empty
-        try:
-            q_msg = q.get_nowait()
-            assert q_msg["type"] == BODY_STATE
-        except Empty:
-            pytest.fail("State message should also be on queue (dual-write)")
+        with pytest.raises(Empty):
+            q.get_nowait()
+
+    def test_unmigrated_state_type_still_dual_writes(self):
+        """The dual-write is not gone — it is gone for the MIGRATED types only.
+
+        OUTER_TRINITY_STATE is a STATE_MSG_TYPE in neither suppression set
+        (`_STATE_NO_BROADCAST_TYPES` nor the high-rate `_HIGH_RATE_BROADCAST_TYPES`
+        flood cap — SPHERE_PULSE is in the latter and would NOT arrive), so it must
+        still reach both surfaces. Without this the suite would go green on a
+        change that dropped every queue delivery, not just the three migrated ones.
+        """
+        from titan_hcl.bus import OUTER_TRINITY_STATE
+        bus = DivineBus(maxsize=100)
+        q = bus.subscribe("consumer")
+        msg = {"type": OUTER_TRINITY_STATE, "src": "body", "dst": "all",
+               "ts": time.time(), "payload": {"phase": 0.5}}
+        bus.publish(msg)
+        bb_data, _ = bus.blackboard.read("body_OUTER_TRINITY_STATE")
+        assert bb_data is not None
+        assert q.get_nowait()["type"] == OUTER_TRINITY_STATE

@@ -106,16 +106,18 @@ def test_start_no_swap_proceeds_immediately():
     fake.is_shadow_swap_active.return_value = False
     g._kernel_ref = fake
     g.register(ModuleSpec(name="m1", entry_fn=_noop_entry, layer="L3", autostart=False))
-    # We don't actually want to start the module (it'd fork a process).
-    # Just verify the interlock path: is_shadow_swap_active was checked,
-    # wait_for_swap_completion was NOT called.
-    with pytest.MonkeyPatch.context() as mp:
-        mp.setattr(g, "_module_lock", MagicMock())  # short-circuit lock
-        mp.setattr(g._modules.get("m1"), "spec", MagicMock())  # kill spec to early-return
-        try:
-            g.start("m1")
-        except Exception:
-            pass  # we only care about the interlock invocation
+    # ⚠️ This used to replace `info.spec` with a MagicMock "to early-return".
+    # A newer guard reads `getattr(spec, "kernel_supervised", False)` (SPEC
+    # §11.B.4 INV-PROC-5, refusing to spawn the kernel-supervised L3 api), and on
+    # a MagicMock every attribute is truthy — so start() refused and returned
+    # BEFORE the interlock, and the test failed claiming the interlock was gone.
+    # A mock used as a shortcut answers every question yes, including questions
+    # added after the shortcut was written. Drive the real spec, as the
+    # during-swap sibling below already does.
+    try:
+        g.start("m1")
+    except Exception:
+        pass  # we only care about the interlock invocation
     fake.is_shadow_swap_active.assert_called_once()
     fake.wait_for_swap_completion.assert_not_called()
 

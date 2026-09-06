@@ -203,7 +203,7 @@ def test_owned_globs_stay_in_sync_with_the_sweep():
 
 def test_a_container_is_split_into_the_children_that_actually_grew(tmp_path):
     """🚨 Measured on the real box before this rule existed: the top line of the report was
-    `55.69 GB /home/youruser/projects` — true, useless, and sitting above every row a human could
+    `55.69 GB ~/projects` — true, useless, and sitting above every row a human could
     act on.
 
     "Your projects directory is large" is not a finding; *which* project grew is. A survey that stops
