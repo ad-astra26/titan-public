@@ -3,7 +3,7 @@ for the three subscribers migrated in commit ef7c3ba7 (2026-04-29):
 
   - rl_proxy_stats  → {SAGE_STATS}
   - v4_bridge       → V4_EVENT_TYPES (7 types)
-  - guardian        → {MODULE_HEARTBEAT, MODULE_READY, MODULE_SHUTDOWN,
+  - guardian        → {MODULE_HEARTBEAT, MODULE_SHUTDOWN,
                        BUS_WORKER_ADOPT_REQUEST}
 
 These tests are regression gates — if anyone changes the consumer-side
@@ -13,6 +13,8 @@ call (or vice versa), the test fails. Per memory rule
 not just human discipline.
 """
 from __future__ import annotations
+
+from pathlib import Path
 
 from titan_hcl.bus import (
     BODY_STATE,
@@ -61,29 +63,34 @@ def test_v4_bridge_filter_matches_V4_EVENT_TYPES_constant():
     V4_EVENT_TYPES = {
         SPHERE_PULSE, BIG_PULSE, GREAT_PULSE, DREAM_STATE_CHANGED,
         "NEUROMOD_UPDATE", "HORMONE_FIRED", "EXPRESSION_FIRED",
+        # DREAM_INBOX_REPLAY was added to the canonical set and this copy never
+        # learned it — real drift, and the FIRST thing the rewritten single-source
+        # assertion below caught. The old literal-grep guard could not have: it was
+        # looking for a string in a file the set had already left.
+        "DREAM_INBOX_REPLAY",
     }
     bus.subscribe("v4_bridge", types=V4_EVENT_TYPES)
     flt = bus.get_broadcast_filter("v4_bridge")
     assert flt == frozenset(V4_EVENT_TYPES), (
         f"v4_bridge filter drift: expected {V4_EVENT_TYPES}, got {flt}.")
-    # Drift-detection assertion: the consumer-side check must list
-    # exactly the same types. Verify by reading the source.
-    import inspect
-    from titan_hcl.core.plugin import TitanHCL
-    # The bridge function is async-defined inside another async function —
-    # we can't easily inspect it. Instead, read the source file and check
-    # the V4_EVENT_TYPES literal set is exactly these 7 entries.
-    src = inspect.getsource(TitanHCL)
-    assert "V4_EVENT_TYPES = {SPHERE_PULSE, BIG_PULSE, GREAT_PULSE, DREAM_STATE_CHANGED" in src, (
-        "V4_EVENT_TYPES literal in core/plugin.py drifted — update both "
-        "this test AND the V4_EVENT_TYPES set at the subscribe site.")
-
-
-# ── guardian ─────────────────────────────────────────────────────────
-
+    # Drift-detection, rewritten 2026-09-06. This used to grep core/plugin.py for a
+    # LITERAL `V4_EVENT_TYPES = {SPHERE_PULSE, ...}`. That literal no longer exists there:
+    # the set moved to modules/observatory_worker.py:110 and module_catalog IMPORTS it
+    # (:1538) so both sides reference ONE source. The drift this test existed to catch is
+    # therefore impossible by construction — so it now pins the thing that makes it
+    # impossible (the single source + the import) instead of a string that moved.
+    from titan_hcl.modules.observatory_worker import V4_EVENT_TYPES as _CANON
+    assert set(_CANON) == set(V4_EVENT_TYPES), (
+        "the canonical V4_EVENT_TYPES in observatory_worker drifted from the set this "
+        f"test pins: canon={set(_CANON)} vs test={set(V4_EVENT_TYPES)}")
+    _catalog_src = (Path(__file__).resolve().parents[1]
+                    / "titan_hcl" / "module_catalog.py").read_text()
+    assert "V4_EVENT_TYPES as _OBSERVATORY_V4_EVENT_TYPES" in _catalog_src, (
+        "module_catalog no longer IMPORTS the canonical V4_EVENT_TYPES — if it has gone "
+        "back to a local copy, the two-sources drift this test guards is live again")
 
 def test_guardian_filter_matches_lifecycle_msg_handlers():
-    """Guardian declares types=[MODULE_HEARTBEAT, MODULE_READY,
+    """Guardian declares types=[MODULE_HEARTBEAT,
     MODULE_SHUTDOWN, BUS_WORKER_ADOPT_REQUEST, BUS_PEER_DIED,
     MODULE_RELOAD_REQUEST] at subscribe time. These are the msg_types its
     `_process_guardian_messages` consumer handles + targeted (lifecycle) —
@@ -100,8 +107,11 @@ def test_guardian_filter_matches_lifecycle_msg_handlers():
     from titan_hcl.guardian_hcl import Guardian
     guardian = Guardian(bus)
     flt = bus.get_broadcast_filter("guardian")
+    # MODULE_READY dropped: its bus path was DELETED by D-SPEC-141 / v1.65.0
+    # (orchestrator/core.py:2037 says so in place) — readiness is SHM state per G18,
+    # so guardian no longer subscribes it. This expectation outlived that decision.
     expected = frozenset({
-        MODULE_HEARTBEAT, MODULE_READY, MODULE_SHUTDOWN,
+        MODULE_HEARTBEAT, MODULE_SHUTDOWN,
         BUS_WORKER_ADOPT_REQUEST, BUS_PEER_DIED, MODULE_RELOAD_REQUEST,
     })
     assert flt == expected, (
@@ -231,7 +241,10 @@ def test_state_register_filter_matches_process_bus_message_chain():
     bus = DivineBus()
     from titan_hcl.logic.state_register import StateRegister
     sr = StateRegister()
-    sr.start(bus, snapshot_interval=999.0)  # large interval = no snapshot fires
+    # `snapshot_interval` was REMOVED from OuterState.start by D-SPEC-116 Phase D: the
+    # periodic STATE_SNAPSHOT publisher was retired because it only ever published to the
+    # (now-deleted) spirit_worker. Same decision that retired "spirit" from LAYER_CANON.
+    sr.start(bus)
     try:
         flt = bus.get_broadcast_filter("state_register")
         expected = frozenset({
