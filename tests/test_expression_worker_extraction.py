@@ -27,19 +27,35 @@ if str(REPO_ROOT) not in sys.path:
 SPEC_PATH = REPO_ROOT / "titan-docs" / "specs" / "SPEC_titan_architecture.md"
 
 
+def _spec_family_text() -> str:
+    """Every SPEC module, concatenated.
+
+    ⚠️ These assertions all read `SPEC_titan_architecture.md` alone and went red
+    without any contract changing. The SPEC is deliberately split into modules as
+    it grows: the changelog moved to `SPEC_changelog.md`, the §9.B worker blocks
+    to `SPEC_subscriber_hierarchy_matrix.md`, and the §21 decision log to
+    `SPEC_decision_log.md`. A test pinned to one filename reads a routine
+    extraction as a lost invariant, and the invariant is that the fact is IN THE
+    SPEC — the family is the unit.
+    """
+    files = sorted((REPO_ROOT / "titan-docs" / "specs").glob("*.md"))
+    assert len(files) > 3, "SPEC family not found"
+    return "\n".join(f.read_text(encoding="utf-8") for f in files)
+
+
 def test_spec_version_bumped_to_1_7_4():
     """v1.7.4 PATCH shipped expression_worker per D-SPEC-53. The bump must
     remain in the SPEC Changelog as historical evidence even after subsequent
     bumps update the frontmatter (test refactored 2026-05-15 during v1.8.2
     §4.I dream_state_worker carve — frontmatter check became too narrow once
     SPEC_VERSION advanced past 1.7.4)."""
-    text = SPEC_PATH.read_text()
+    text = _spec_family_text()
     assert "v1.7.4 (PATCH)" in text, (
         "SPEC Changelog must carry v1.7.4 (PATCH) row per D-SPEC-53")
 
 
 def test_spec_changelog_has_v1_7_4_row():
-    text = SPEC_PATH.read_text()
+    text = _spec_family_text()
     assert "v1.7.4 (PATCH)" in text, (
         "SPEC Changelog must carry a v1.7.4 (PATCH) row per "
         "feedback_spec_changelog_mandatory.md")
@@ -47,20 +63,20 @@ def test_spec_changelog_has_v1_7_4_row():
 
 
 def test_spec_section_1_glossary_has_expression_worker_row():
-    text = SPEC_PATH.read_text()
+    text = _spec_family_text()
     assert "| **expression_worker** | (none — new in v1.7.4)" in text, (
         "§1 Glossary must carry an expression_worker row")
 
 
 def test_spec_section_9b_has_expression_worker_block():
-    text = SPEC_PATH.read_text()
+    text = _spec_family_text()
     assert "#### expression_worker (Python L2 module" in text, (
         "§9.B must contain a dedicated expression_worker block")
     assert "D-SPEC-53" in text
 
 
 def test_spec_section_21_has_dspec_53_entry():
-    text = SPEC_PATH.read_text()
+    text = _spec_family_text()
     assert "**D-SPEC-53" in text, "§21 Decision Log must contain D-SPEC-53"
     # Maker Q1/Q2/Q3 decisions captured inline per
     # feedback_spec_changes_need_maker_greenlight_first.md
@@ -72,7 +88,7 @@ def test_spec_section_21_has_dspec_53_entry():
 def test_spec_cognitive_worker_owns_list_no_longer_lists_expression_manager():
     """cognitive_worker §1 glossary + §9.B Owns list must reflect the
     extraction (ExpressionManager moved out)."""
-    text = SPEC_PATH.read_text()
+    text = _spec_family_text()
     # Glossary row (line ~303) explicitly notes the removal.
     assert ("ExpressionManager removed in v1.7.4" in text), (
         "cognitive_worker glossary row must annotate the removal")

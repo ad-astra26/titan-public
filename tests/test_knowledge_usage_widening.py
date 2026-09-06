@@ -215,39 +215,55 @@ def test_social_x_gateway_emit_knowledge_usage_bus_exception_swallowed():
     # No raise → test passes
 
 
-# ── spirit_worker:8770 dst routing regression guard ──────────────────
+# ── CGN_KNOWLEDGE_USAGE dst routing regression guard (tree-wide) ─────
 
-def test_spirit_worker_knowledge_usage_dst_is_knowledge():
-    """Regression guard: AST-check that every CGN_KNOWLEDGE_USAGE emit in
-    spirit_worker uses dst="knowledge" (not `str(winner.source)` which
-    silently drops via the bus).
+def test_every_knowledge_usage_emit_targets_the_knowledge_module():
+    """Regression guard: a CGN_KNOWLEDGE_USAGE emit with the wrong `dst`
+    silently DROPS at the bus (`feedback_bus_dst_must_have_subscriber`) — the
+    original defect used `str(winner.source)`.
+
+    ⚠️ This used to AST-parse `titan_hcl/modules/spirit_worker.py` by name. That
+    file was deleted with the worker's retirement (D-SPEC-116), so the guard
+    died with a FileNotFoundError — while the emits it was guarding had simply
+    MOVED to the workers that inherited those flows. Naming one file is how a
+    guard silently stops covering the thing it exists for; the population is
+    "every module that emits this message", so walk the tree.
     """
     import ast
     import pathlib
     root = pathlib.Path(__file__).parent.parent
-    source = (root / "titan_hcl" / "modules" / "spirit_worker.py").read_text()
-    tree = ast.parse(source)
-    bad = []
-    for node in ast.walk(tree):
-        if not isinstance(node, ast.Call):
+    bad: list[tuple[str, int, str]] = []
+    scanned = 0
+    for path in sorted((root / "titan_hcl").rglob("*.py")):
+        text = path.read_text(encoding="utf-8")
+        if "CGN_KNOWLEDGE_USAGE" not in text:
             continue
-        # Find _send_msg(..., "CGN_KNOWLEDGE_USAGE", ..., dst_expr, ...)
-        func = getattr(node.func, "id", None) or getattr(node.func, "attr", None)
-        if func != "_send_msg":
-            continue
-        if len(node.args) < 4:
-            continue
-        msg_type_arg = node.args[1]
-        if not (isinstance(msg_type_arg, ast.Constant)
-                and msg_type_arg.value == "CGN_KNOWLEDGE_USAGE"):
-            continue
-        dst_arg = node.args[3]
-        # dst must be a literal string == "knowledge"
-        if not (isinstance(dst_arg, ast.Constant)
-                and dst_arg.value == "knowledge"):
-            bad.append((node.lineno, ast.unparse(dst_arg)))
+        scanned += 1
+        for node in ast.walk(ast.parse(text)):
+            if not isinstance(node, ast.Call):
+                continue
+            func = (getattr(node.func, "id", None)
+                    or getattr(node.func, "attr", None))
+            # Both emit shapes in the tree: _send_msg(src, type, payload, dst)
+            # and make_msg(type, src, dst, payload).
+            if func == "_send_msg" and len(node.args) >= 4:
+                type_arg, dst_arg = node.args[1], node.args[3]
+            elif func == "make_msg" and len(node.args) >= 3:
+                type_arg, dst_arg = node.args[0], node.args[2]
+            else:
+                continue
+            names = {getattr(type_arg, "value", None),
+                     getattr(type_arg, "id", None),
+                     getattr(type_arg, "attr", None)}
+            if "CGN_KNOWLEDGE_USAGE" not in names:
+                continue
+            if not (isinstance(dst_arg, ast.Constant)
+                    and dst_arg.value == "knowledge"):
+                bad.append((str(path.relative_to(root)), node.lineno,
+                            ast.unparse(dst_arg)))
+    assert scanned > 0, (
+        "no module mentions CGN_KNOWLEDGE_USAGE — the guard is scanning nothing")
     assert not bad, (
-        f"Found CGN_KNOWLEDGE_USAGE emits with non-'knowledge' dst: {bad}. "
-        f"Per feedback_bus_dst_must_have_subscriber.md, dst must be the "
-        f"consumer module name — \"knowledge\" in this case — else "
-        f"DivineBus silently drops the message.")
+        f"CGN_KNOWLEDGE_USAGE emits with a non-'knowledge' dst: {bad}. "
+        f"dst must be the REGISTERED consumer module name, else DivineBus "
+        f"silently drops the message.")

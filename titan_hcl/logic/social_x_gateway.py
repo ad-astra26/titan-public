@@ -3473,9 +3473,15 @@ class SocialXGateway:
         if bus is None or not topic:
             return
         try:
-            from titan_hcl.bus import make_msg
+            # 🚨 `bus` here is the CALLER'S bus — `social_worker_post_dispatch`
+            # passes `bus=self._bus_publish`, a plain callable. Reading the
+            # message-type constant off THAT (`bus.CGN_KNOWLEDGE_USAGE`) raises
+            # AttributeError on a function object, the except below swallows it,
+            # and the emission silently never happened. The constant belongs to
+            # the MODULE; the parameter shadows its name.
+            from titan_hcl.bus import CGN_KNOWLEDGE_USAGE, make_msg
             msg = make_msg(
-                bus.CGN_KNOWLEDGE_USAGE, "social_x_gateway", "knowledge", {
+                CGN_KNOWLEDGE_USAGE, "social_x_gateway", "knowledge", {
                     "topic": topic,
                     "reward": float(reward),
                     "consumer": consumer,
@@ -3516,9 +3522,12 @@ class SocialXGateway:
                 continue
             self._grounding_cooldown[topic] = now
             try:
-                from titan_hcl.bus import make_msg
+                # Same shadowing as _emit_knowledge_usage above: `bus` is the
+                # caller's publish callable, not the module. Every X-path
+                # CGN_KNOWLEDGE_REQ has been swallowed by the except below.
+                from titan_hcl.bus import CGN_KNOWLEDGE_REQ, make_msg
                 msg = make_msg(
-                    bus.CGN_KNOWLEDGE_REQ, "social_x_gateway", "knowledge", {
+                    CGN_KNOWLEDGE_REQ, "social_x_gateway", "knowledge", {
                         "topic": topic,
                         "requestor": "x_grounding_gate",
                         "urgency": 0.4,  # slightly > chat (0.3) — public stakes

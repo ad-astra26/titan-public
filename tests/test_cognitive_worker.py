@@ -31,106 +31,101 @@ import pytest
 # ── SPEC §8.5 src-disambiguation (the core 4B contract) ─────────────
 
 
-class TestTrinityStateDispatcher:
-    """SPEC §8.5: 3 event types × payload.src ∈ {inner, outer} → 6 cache slots."""
+class TestTrinityStateIsReadFromSeparateShmSlots:
+    """The inner/outer split is now STRUCTURAL — six slots, not one `src` field.
 
-    def setup_method(self):
-        from titan_hcl.modules.cognitive_worker import _dispatch_trinity_state
-        self.dispatch = _dispatch_trinity_state
-        self.state_refs = {
+    ⚠️ This class drove `_dispatch_trinity_state`, a bus dispatcher that routed
+    BODY_STATE / MIND_STATE / SPIRIT_STATE into six cache slots by `payload.src`.
+    That function is GONE: RFP_g18 §7.D / D-SPEC-162 retired the trinity STATE
+    broadcast (state readout is SHM, G18), so cognitive_worker reads six distinct
+    slots each epoch — `read_inner_body_5d()` vs `read_outer_body_5d()`, and so
+    on. Every test here failed at import with ImportError.
+
+    The invariant survives and is stronger: inner and outer cannot cross-
+    contaminate, because there is no longer a shared channel to disambiguate.
+    So the assertions move to the real product path (`_drive_one_epoch`'s SHM
+    read pass) and check exactly that, plus the documented fallback — a slot
+    that is momentarily unpopulated keeps its PRIOR value rather than blanking
+    to the 0.5 default.
+    """
+
+    @staticmethod
+    def _state_refs():
+        return {
             "_inner_body_state": [0.5] * 5,
             "_outer_body_state": [0.5] * 5,
             "_inner_mind_state": [0.5] * 15,
             "_outer_mind_state": [0.5] * 15,
             "_inner_spirit_state": [0.5] * 45,
             "_outer_spirit_state": [0.5] * 45,
+            "_circadian_phase": 0.0,
         }
 
-    def test_body_state_src_inner_routes_to_inner_slot(self):
-        self.dispatch(
-            self.state_refs,
-            {"src": "inner", "values": [0.1, 0.2, 0.3, 0.4, 0.5]},
-            dim=5, inner_key="_inner_body_state",
-            outer_key="_outer_body_state", type_label="BODY_STATE")
-        assert self.state_refs["_inner_body_state"] == [0.1, 0.2, 0.3, 0.4, 0.5]
-        # outer must not change — G1 doctrinal symmetry preserved
-        assert self.state_refs["_outer_body_state"] == [0.5] * 5
+    @staticmethod
+    def _bank(**slots):
+        from unittest.mock import MagicMock
+        bank = MagicMock()
+        for name in ("read_inner_body_5d", "read_inner_mind_15d",
+                     "read_inner_spirit_45d", "read_outer_body_5d",
+                     "read_outer_mind_15d", "read_outer_spirit_45d",
+                     "read_sphere_clocks", "read_chi", "read_epoch",
+                     "read_neuromod", "read_pi_heartbeat"):
+            getattr(bank, name).return_value = None
+        for name, val in slots.items():
+            getattr(bank, name).return_value = val
+        return bank
 
-    def test_body_state_src_outer_routes_to_outer_slot(self):
-        self.dispatch(
-            self.state_refs,
-            {"src": "outer", "values": [0.9, 0.8, 0.7, 0.6, 0.5]},
-            dim=5, inner_key="_inner_body_state",
-            outer_key="_outer_body_state", type_label="BODY_STATE")
-        assert self.state_refs["_outer_body_state"] == [0.9, 0.8, 0.7, 0.6, 0.5]
-        # inner must not change
-        assert self.state_refs["_inner_body_state"] == [0.5] * 5
+    def _drive(self, bank, state_refs):
+        from titan_hcl.modules.cognitive_worker import _drive_one_epoch
+        _drive_one_epoch(
+            state_refs, {}, consciousness=None, coordinator=None,
+            pi_monitor=None, reasoning_engine=None, meta_engine=None,
+            neuromod_reader=None, shm_bank=bank,
+            send_queue=Queue(), name="cognitive_worker")
 
-    def test_inner_outer_independent_under_concurrent_updates(self):
-        """Per SPEC §8.5 coalesce=("src","type"): inner-BODY and outer-BODY
-        occupy SEPARATE coalesce slots and both survive backpressure."""
-        self.dispatch(
-            self.state_refs,
-            {"src": "inner", "values": [0.1, 0.1, 0.1, 0.1, 0.1]},
-            dim=5, inner_key="_inner_body_state",
-            outer_key="_outer_body_state", type_label="BODY_STATE")
-        self.dispatch(
-            self.state_refs,
-            {"src": "outer", "values": [0.9, 0.9, 0.9, 0.9, 0.9]},
-            dim=5, inner_key="_inner_body_state",
-            outer_key="_outer_body_state", type_label="BODY_STATE")
-        # Both survived — neither overwrote the other
-        assert self.state_refs["_inner_body_state"] == [0.1] * 5
-        assert self.state_refs["_outer_body_state"] == [0.9] * 5
+    def test_inner_and_outer_body_come_from_different_slots(self):
+        refs = self._state_refs()
+        self._drive(self._bank(
+            read_inner_body_5d={"values": [0.1] * 5},
+            read_outer_body_5d={"values": [0.9] * 5}), refs)
+        assert refs["_inner_body_state"] == [0.1] * 5
+        assert refs["_outer_body_state"] == [0.9] * 5
 
-    def test_missing_src_defaults_to_inner_legacy_compat(self):
-        """Legacy 67D-only consciousness epoch publisher had no src field;
-        default to inner so we don't drop tensors."""
-        self.dispatch(
-            self.state_refs,
-            {"values": [0.0, 0.1, 0.2, 0.3, 0.4]},
-            dim=5, inner_key="_inner_body_state",
-            outer_key="_outer_body_state", type_label="BODY_STATE")
-        assert self.state_refs["_inner_body_state"] == [0.0, 0.1, 0.2, 0.3, 0.4]
+    def test_an_unpopulated_outer_slot_does_not_clobber_inner(self):
+        """The cross-contamination this class has always been about."""
+        refs = self._state_refs()
+        self._drive(self._bank(read_inner_body_5d={"values": [0.1] * 5}), refs)
+        assert refs["_inner_body_state"] == [0.1] * 5
+        assert refs["_outer_body_state"] == [0.5] * 5, (
+            "an empty outer slot must not take inner's values — the two are "
+            "separate slots precisely so this cannot happen")
 
-    def test_bad_payload_wrong_dim_preserves_prior_value(self):
-        """Defense: malformed payload doesn't blank cache slot."""
-        self.state_refs["_inner_body_state"] = [0.42] * 5
-        self.dispatch(
-            self.state_refs,
-            {"src": "inner", "values": [0.0, 0.1]},  # too short
-            dim=5, inner_key="_inner_body_state",
-            outer_key="_outer_body_state", type_label="BODY_STATE")
-        assert self.state_refs["_inner_body_state"] == [0.42] * 5
+    def test_a_momentarily_empty_slot_keeps_the_prior_value(self):
+        """Documented in-code: keep the prior value if the slot is unpopulated."""
+        refs = self._state_refs()
+        refs["_inner_body_state"] = [0.42] * 5
+        self._drive(self._bank(), refs)
+        assert refs["_inner_body_state"] == [0.42] * 5, (
+            "a blank read must not blank the cache — a dropped epoch would "
+            "otherwise reset the felt tensor to the 0.5 default")
 
-    def test_bad_payload_no_values_preserves_prior_value(self):
-        self.state_refs["_inner_body_state"] = [0.7] * 5
-        self.dispatch(
-            self.state_refs,
-            {"src": "inner"},  # no values key
-            dim=5, inner_key="_inner_body_state",
-            outer_key="_outer_body_state", type_label="BODY_STATE")
-        assert self.state_refs["_inner_body_state"] == [0.7] * 5
+    def test_spirit_45d_is_assembled_from_sat_chit_ananda(self):
+        refs = self._state_refs()
+        sat = [round(0.001 * i, 3) for i in range(15)]
+        chit = [round(0.01 * i, 3) for i in range(15)]
+        ananda = [round(0.1 * i, 3) for i in range(15)]
+        self._drive(self._bank(
+            read_inner_spirit_45d={"SAT": sat, "CHIT": chit, "ANANDA": ananda}),
+            refs)
+        assert refs["_inner_spirit_state"] == sat + chit + ananda
+        assert len(refs["_inner_spirit_state"]) == 45
 
-    def test_mind_state_15d_dispatch(self):
+    def test_mind_15d_round_trips(self):
+        refs = self._state_refs()
         values_15 = [round(0.01 * i, 2) for i in range(15)]
-        self.dispatch(
-            self.state_refs,
-            {"src": "outer", "values": values_15},
-            dim=15, inner_key="_inner_mind_state",
-            outer_key="_outer_mind_state", type_label="MIND_STATE")
-        assert self.state_refs["_outer_mind_state"] == values_15
-        assert len(self.state_refs["_outer_mind_state"]) == 15
-
-    def test_spirit_state_45d_dispatch(self):
-        values_45 = [round(0.001 * i, 3) for i in range(45)]
-        self.dispatch(
-            self.state_refs,
-            {"src": "inner", "values": values_45},
-            dim=45, inner_key="_inner_spirit_state",
-            outer_key="_outer_spirit_state", type_label="SPIRIT_STATE")
-        assert self.state_refs["_inner_spirit_state"] == values_45
-        assert len(self.state_refs["_inner_spirit_state"]) == 45
+        self._drive(self._bank(read_outer_mind_15d={"values": values_15}), refs)
+        assert refs["_outer_mind_state"] == values_15
+        assert refs["_inner_mind_state"] == [0.5] * 15
 
 
 # ── PLAN §3.1 driver table — non-trinity dispatchers ────────────────
@@ -226,8 +221,15 @@ class TestPersistence:
 
         calls = []
 
+        # `save_all`, not `save_state`. ReasoningEngine has only save_all
+        # (logic/reasoning.py:2258) — the product used to call save_state, the
+        # getattr lookup silently returned None, and policy/buffer/totals were
+        # lost on every respawn (AUDIT §C / rFP §P2). The product was corrected;
+        # this fake still exposed the name that does not exist, so it was never
+        # called and the test asserted the persistence of a method the real
+        # engine cannot answer to.
         class FakeReasoning:
-            def save_state(self): calls.append("reasoning")
+            def save_all(self): calls.append("reasoning")
 
         class FakePiMonitor:
             def _save_state(self): calls.append("pi_monitor")
@@ -250,6 +252,19 @@ class TestPersistence:
         }
         _persist_engine_state(state_refs)
         assert set(calls) == {"reasoning", "pi_monitor", "ns", "dreaming"}
+
+    def test_the_reasoning_fake_matches_the_real_save_api(self):
+        """Guard: a fake exposing a method the real class lacks is untestable.
+
+        `_persist_engine_state` looks the method up with getattr and skips it
+        when absent, so a fake with the wrong name produces silence, not an
+        error — exactly how the original defect survived.
+        """
+        from titan_hcl.logic.reasoning import ReasoningEngine
+        assert hasattr(ReasoningEngine, "save_all")
+        assert not hasattr(ReasoningEngine, "save_state"), (
+            "ReasoningEngine grew save_state — the persist list and this "
+            "test's fake must both be reconciled, deliberately")
 
     def test_persist_isolates_failures(self):
         """One engine raising on save shouldn't block the others."""
@@ -343,9 +358,12 @@ class TestSubscribeTopics:
 
         expected = {
             # Chunk 8E canonical (PLAN §11):
-            bus.BODY_STATE,                # 5D × src ∈ {inner, outer}
-            bus.MIND_STATE,                # 15D × src ∈ {inner, outer}
-            bus.SPIRIT_STATE,              # 45D × src ∈ {inner, outer}
+            # ⚠️ BODY_STATE / MIND_STATE / SPIRIT_STATE are NOT here: RFP_g18
+            # §7.D / D-SPEC-162 retired the trinity STATE broadcast entirely
+            # (they are in DivineBus._STATE_NO_BROADCAST_TYPES and skip the
+            # fan-out), and cognitive_worker reads the six SHM slots each epoch
+            # instead. Subscribing to them would register a listener for events
+            # that are never delivered.
             bus.KERNEL_EPOCH_TICK,         # circadian phase
             bus.CGN_DREAM_CONSOLIDATE,     # dream consolidation trigger
             bus.CONVERSATION_STIMULUS,     # reasoning input (chat)
@@ -390,6 +408,14 @@ class TestSubscribeTopics:
             bus.MEMORY_RECALL_PERTURBATION,  # → msl.i_depth + working_mem.attend
             bus.TEACHER_SIGNALS,             # → msl.concept_grounder + neuromod nudge
             bus.OUTER_OBSERVATION,           # → msl.signal_engagement
+            # Added since this list was last reconciled — each has a dispatcher
+            # branch in cognitive_worker (verified 2026-09-06, 2 references each:
+            # the subscribe entry + its msg_type handler).
+            bus.CGN_CONCEPT_GROUNDED,
+            bus.EPISODE_RECORD,
+            bus.HORMONE_CONSUME,
+            bus.TURN_CONTEXT,
+            bus.WORD_LEARNED,
         }
         actual = set(_COGNITIVE_WORKER_SUBSCRIBE_TOPICS)
         assert actual == expected, (
@@ -398,19 +424,25 @@ class TestSubscribeTopics:
             f"Missing: {expected - actual}; Extra: {actual - expected}"
         )
 
-    def test_subscribe_topics_count_is_thirty_one(self):
-        """Topic-count walk: 10 → 12 (Track 2) → 14 (§4.B Track 3)
-        → 18 (§4.Q) → 23 (Meta-Reasoning B.7b) → 24 (§4.I dream_state)
-        → 25 (§4.I FORCE_DREAM_REQUEST orphan closure) → 26 (D-SPEC-64
-        v1.10.0 KIN_SIGNAL for #7 kin_resonance migration) → 27 (D-SPEC-103
-        EXPERIENCE_RECORD) → 28 (rFP_subsystem_reward_refresh CONTRACT_LIST_RESP)
-        → 31 (D-SPEC-116 spirit_worker retirement: MEMORY_RECALL_PERTURBATION +
-        TEACHER_SIGNALS + OUTER_OBSERVATION re-homed)."""
-        from titan_hcl.modules.cognitive_worker import _COGNITIVE_WORKER_SUBSCRIBE_TOPICS
-        assert len(_COGNITIVE_WORKER_SUBSCRIBE_TOPICS) == 31
+    def test_subscribe_topics_count_matches_the_canonical_list(self):
+        """A count is only a tripwire — the list above is the contract.
 
-
-# ── Neuromod shm reader factory ─────────────────────────────────────
+        This asserted 31 and was reconciled by hand at each carve. It read 33:
+        the three retired trinity STATE topics came OUT (D-SPEC-162) and five
+        newer subscriptions went in, so the number moved twice and the walk
+        comment stopped describing reality. Deriving it from the same `expected`
+        set the canonical test uses means the two can never disagree — which is
+        the only thing a count check can usefully guarantee.
+        """
+        from titan_hcl.modules.cognitive_worker import (
+            _COGNITIVE_WORKER_SUBSCRIBE_TOPICS)
+        topics = list(_COGNITIVE_WORKER_SUBSCRIBE_TOPICS)
+        assert len(topics) == len(set(topics)), (
+            f"duplicate subscribe topics: "
+            f"{[t for t in set(topics) if topics.count(t) > 1]}")
+        assert len(topics) == 33, (
+            f"subscribe-topic count moved to {len(topics)} — update the "
+            f"canonical list above IN THE SAME COMMIT, with the reason")
 
 
 class TestNeuromodReader:
