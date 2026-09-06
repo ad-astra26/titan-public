@@ -44,6 +44,29 @@ from titan_hcl.modules._heartbeat_grace import (
     boot_deadline_from_now, shm_heartbeat_allowed,
 )
 
+# ── CGN reward ceilings ─────────────────────────────────────────────────────
+# 🚨 These MUST exceed `cgn.PROGRESS_REWARD_THRESHOLD`, or a maxed-out outcome on
+# that path is indistinguishable from TOTAL FAILURE: the impasse gate asks
+# `reward > threshold` (STRICT `>`), and `verify_impasse_resolution` asks the very
+# same question when deciding whether an impasse has CLEARED.
+#
+# Before 2026-09-06 meta was `min(0.05, …)` and social was `0.02 + relevance*0.03`
+# — both capped at EXACTLY 0.05. So language fired `stuck` 53× in 3 h and could
+# never exit it: the gate saw no progress, spawned a `language_impasse_stuck`
+# hypothesis, and the verifier then asked "cleared?" with the same comparison that
+# had already been established as unclearable. Every such hypothesis was pre-doomed
+# — the same structural-impossibility shape as the HAOV reward-key bug, one layer up.
+#
+# ⚠️ Kept inside the established 0.02–0.10 family on purpose: reward magnitude feeds
+# IQL learning, so raising a ceiling past the top emitter would change WHAT THE POLICY
+# LEARNS, not merely whether an impasse can clear. Pinned both ways by
+# tests/test_language_rewards_can_clear_the_impasse_gate.py — the floor must stay
+# BELOW the gate too, or "stuck" could never fire at all and we would have traded a
+# permanent impasse for a permanently silent one.
+_CGN_REWARD_META_MAX: float = 0.08        # was min(0.05, …) — capped AT the gate
+_CGN_REWARD_SOCIAL_BASE: float = 0.02     # worst case — deliberately below the gate
+_CGN_REWARD_SOCIAL_SLOPE: float = 0.05    # was 0.03 → best case 0.05, exactly the gate
+
 _WORKER_READY: bool = False
 _BOOT_DEADLINE = None  # boot-grace deadline (monotonic); None=no grace
 
@@ -1833,7 +1856,8 @@ def language_worker_main(recv_queue, send_queue, name: str, config: dict) -> Non
                     # local buffer access; reward flows through CGN Worker)
                     if _ml_reward > 0:
                         _cgn_forward_outcome("language", "meta_reasoning",
-                                             min(0.05, _ml_reward * 0.1),
+                                             min(_CGN_REWARD_META_MAX,
+                                                 _ml_reward * 0.1),
                                              {"type": "meta_reasoning_boost"})
 
                 except Exception as _ml_err:
@@ -2169,7 +2193,8 @@ def language_worker_main(recv_queue, send_queue, name: str, config: dict) -> Non
                                 _send_msg(send_queue, "CGN_TRANSITION",
                                           name, "cgn", _sp_action.transition)
                             # Social reward: scaled by relevance
-                            _sp_reward = 0.02 + _sp_relevance * 0.03
+                            _sp_reward = (_CGN_REWARD_SOCIAL_BASE
+                                          + _sp_relevance * _CGN_REWARD_SOCIAL_SLOPE)
                             _cgn_forward_outcome("language", _spw,
                                                  _sp_reward, {
                                                    "type": "social",

@@ -168,6 +168,19 @@ def _grow_linear_out(layer: "nn.Linear", new_out: int) -> "nn.Linear":
 # ── Transition Buffer ─────────────────────────��─────────────────────────────
 
 
+#: What counts as a REWARDED transition for impasse purposes — the bar a consumer must
+#: clear to be considered "making progress". Named because it is a load-bearing fact shared
+#: by two sites that MUST agree: `detect_impasse` (does the impasse fire?) and
+#: `verify_impasse_resolution` (has it cleared?). It is also implicitly assumed by every
+#: consumer that emits CGN rewards — 2026-09-06 two of language's five emitters were capped
+#: at exactly this value against a STRICT `>`, so their best possible outcome was
+#: indistinguishable from total failure and the consumer could never exit "stuck".
+#: ⚠️ NOT the same fact as the `> 0.05` in `_cross_consumer_insight` (cgn.py:~1053), which
+#: asks "is this outcome notable enough to share with peers". Same number, different
+#: question — deliberately left as its own literal rather than unified by coincidence.
+PROGRESS_REWARD_THRESHOLD: float = 0.05
+
+
 class TransitionBuffer:
     """Shared buffer with per-consumer sub-views. FAIR per-consumer eviction.
 
@@ -1210,7 +1223,7 @@ class ConceptGroundingNetwork:
             return None
 
         recent = transitions[-20:]
-        rewarded = [t for t in recent if t.reward > 0.05]
+        rewarded = [t for t in recent if t.reward > PROGRESS_REWARD_THRESHOLD]
 
         # Type 1: stuck — no positive rewards
         if len(rewarded) == 0:
@@ -1274,7 +1287,7 @@ class ConceptGroundingNetwork:
         if current is None or current.get("type") != impasse_type:
             # Impasse cleared (or morphed to a different type) → resolved.
             recent = self._buffer.get_consumer_transitions(consumer, max_count=20)
-            rewarded = [t for t in recent if t.reward > 0.05]
+            rewarded = [t for t in recent if t.reward > PROGRESS_REWARD_THRESHOLD]
             reward = ((sum(t.reward for t in rewarded) / len(rewarded))
                       if rewarded else 0.3)
             return True, min(1.0, max(0.1, reward))
