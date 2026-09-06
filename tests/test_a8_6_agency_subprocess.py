@@ -26,6 +26,7 @@ import sys
 import time
 import tempfile
 import unittest
+import unittest.mock
 from queue import Queue
 from unittest.mock import MagicMock, patch
 
@@ -318,12 +319,36 @@ class TestAgencyWorkerHandler(unittest.TestCase):
         from titan_hcl.modules.agency_worker import agency_worker_main
         recv, send = Queue(), Queue()
         recv.put({"type": "MODULE_SHUTDOWN", "src": "guardian", "dst": "agency_worker"})
-        with tempfile.TemporaryDirectory() as td:
+        # The worker resolves titan_id via `get_params("info_banner")` (agency_worker.py:712),
+        # NOT from the `config` argument — the C.6 config-as-SHM migration moved these reads
+        # out of the passed dict (module_catalog registers it with `config={}` and says so).
+        # Driving it through the argument therefore measured the REPO's config and got "T1".
+        # Same shape as the config.toml backup gate: a test steering a channel the product
+        # stopped reading, and silently observing the real environment instead.
+        import titan_hcl.modules.agency_worker as _aw
+        _real_gp = _aw.get_params
+
+        def _gp(section):
+            if section == "info_banner":
+                return {**(_real_gp("info_banner") or {}), "titan_id": "TEST"}
+            return _real_gp(section)
+
+        with tempfile.TemporaryDirectory() as td, \
+                unittest.mock.patch.object(_aw, "get_params", _gp):
             agency_worker_main(recv, send, "agency_worker", self._make_cfg(td))
         sent = self._drain(send)
         ready_module = [m for m in sent if m.get("type") == "MODULE_READY"]
         ready_agency = [m for m in sent if m.get("type") == "AGENCY_READY"]
-        self.assertEqual(len(ready_module), 1)
+        # MODULE_READY's bus emit was DELETED by D-SPEC-141 / v1.65.0 (locked D2):
+        # readiness is SHM state (the slot goes starting → "booted", agency_worker.py:813),
+        # per G18 "state readout = SHM, not bus events". This assertion demanded the
+        # deleted emit, so it had been red ever since the decision shipped.
+        # Inverted rather than removed — re-introducing a MODULE_READY broadcast would
+        # violate G18, and the test that used to demand it is the natural place to forbid
+        # it. AGENCY_READY is a DOMAIN event and is deliberately retained (:829).
+        self.assertEqual(len(ready_module), 0,
+                         "MODULE_READY bus emit was deleted by D-SPEC-141 (readiness is "
+                         "SHM state per G18) — a broadcast here is a regression")
         self.assertEqual(len(ready_agency), 1)
         self.assertEqual(ready_agency[0]["payload"]["titan_id"], "TEST")
         self.assertIn("helpers", ready_agency[0]["payload"])
@@ -462,9 +487,15 @@ class TestPluginFlagRouting(unittest.TestCase):
         self.assertIn("SelfAssessment", src)
 
     def test_module_spec_registered_with_flag_aware_autostart(self):
-        from titan_hcl.core.plugin import TitanHCL
+        # The ModuleSpec registration moved out of TitanHCL into the central
+        # `module_catalog` during the Phase-C split — `[V]` 2026-09-06 all four strings
+        # below are present verbatim at module_catalog.py:253. The assertions are
+        # unchanged and still meaningful; only the place they look at is new. (A source
+        # -inspection test is exactly the kind that goes stale on a move while the
+        # property it guards is perfectly intact — repoint it, do not weaken it.)
+        from titan_hcl import module_catalog
         import inspect
-        src = inspect.getsource(TitanHCL)
+        src = inspect.getsource(module_catalog)
         self.assertIn('name="agency_worker"', src)
         self.assertIn('layer="L3"', src)
         self.assertIn("autostart=_ag_subproc_enabled", src)
