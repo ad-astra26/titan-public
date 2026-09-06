@@ -4322,11 +4322,17 @@ def synthesis_worker_main(recv_queue, send_queue, name: str,
             #      presence_cycle_rollup index (idempotent; raw atoms retained). Soft.
             if presence_rollup is not None:
                 try:
-                    presence_rollup.fold()
+                    # BULK: periodic dream-cycle work must not compete head-on with
+                    # chat on the single writer. Safe here on this phase's OWN stated
+                    # terms — "idempotent; raw atoms retained" — and a refused BULK op
+                    # RAISES WriterQueueFull rather than dropping silently
+                    # (writer.py:_admit), so a deferral is visible, not lost.
+                    with bulk_lane():
+                        presence_rollup.fold()
                     # §7.D — refresh the lock-free recall surface the agno PreHook
                     # reads (per-person last-seen + chain_status). Soft.
-                    if autobiography_seal is not None:
-                        autobiography_seal.export_recall_snapshot()
+                        if autobiography_seal is not None:
+                            autobiography_seal.export_recall_snapshot()
                 except Exception as e:  # noqa: BLE001
                     logger.warning(
                         "[synthesis_worker] presence_rollup fold failed: %s", e)
@@ -4335,7 +4341,13 @@ def synthesis_worker_main(recv_queue, send_queue, name: str,
             #    graduated/abandoned forks the sweep then handles).
             if fork_gc is not None:
                 try:
-                    report = fork_gc.sweep(dry_run=not fork_gc_live_mode)
+                    # BULK: a GC sweep is re-runnable by definition — dropping one
+                    # cycle costs a later sweep, whereas queueing it ahead of chat
+                    # costs a user. Deliberately NOT applied to the admin-triggered
+                    # sweep (:5391): an operator is blocked on that response, so
+                    # deferring it would be a regression, not a courtesy.
+                    with bulk_lane():
+                        report = fork_gc.sweep(dry_run=not fork_gc_live_mode)
                     logger.info(
                         "[synthesis_worker] fork_gc sweep done — visited=%d "
                         "pruned=%d skipped=%d dropped=%d dry_run=%s",
