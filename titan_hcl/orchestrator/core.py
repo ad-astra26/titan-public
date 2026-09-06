@@ -865,19 +865,14 @@ class Orchestrator(OrchestratorReloadMixin, OrchestratorDepActivationMixin):
         with self._module_lock:
             info = self._modules.get(name)
             if info is None:
-                # 🚨 An UNKNOWN NAME is a routing bug, never a normal state — and staying
-                # silent here is what let `stop_all()`'s "__all__" sentinel do nothing for
-                # months (2026-09-05). A lifecycle command that names a module which cannot
-                # exist must not be indistinguishable from success.
+                # UNKNOWN NAME = a routing bug, never a normal state. Silence here is what
+                # let stop_all()'s "__all__" sentinel do nothing for months (2026-09-05).
                 logger.warning(
                     "[Orchestrator] stop(%r) — no such module is registered; nothing was "
                     "stopped. This is a ROUTING defect in the caller, not a no-op.", name)
                 return
             if not info.process:
-                # Registered but not running: stop-after-stop, or stop during boot. Normal,
-                # and deliberately quiet — a warning here would become noise and get muted,
-                # taking the line above down with it.
-                return
+                return  # registered but idle: stop-after-stop / boot. Normal, stays quiet.
 
             # ── Death-cause logging (SPEC §11.I.4.a — completes the cascade for
             # signal deaths) ── On a crash/shm_pid_dead restart the worker is

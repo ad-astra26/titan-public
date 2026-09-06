@@ -57,7 +57,14 @@ def test_orchestrator_stop_logs_dead_worker_exit_code():
     path faulthandler can't catch) — was previously always logged as None."""
     src = _src("titan_hcl/orchestrator/core.py")
     si = src.index("def stop(")
-    body = src[si:si + 3500]
+    # Bound by the NEXT method, not by a fixed character count. This used to slice
+    # `src[si:si + 3500]`, so adding a dozen lines of comment inside stop() pushed the
+    # DIED logging past the window and the test failed while the behaviour it guards was
+    # completely intact (2026-09-06). A byte-offset window measures the wrong thing: it
+    # turns "someone explained this code" into a test failure, and the next person to
+    # touch stop() would have hit it too.
+    _next = src.find("\n    def ", si + 1)
+    body = src[si:_next if _next != -1 else len(src)]
     assert "info.process.exitcode" in body, (
         "stop() must read info.process.exitcode to surface the death cause")
     assert "DIED by signal" in body or "DIED —" in body, (
