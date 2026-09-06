@@ -22,6 +22,17 @@ from titan_hcl.supervision import (
 # §3H.10 matrix — keep in sync with
 # scripts/_phase11_11g_apply_dep_matrix.py:MATRIX. Each value is
 # (boot_priority, [module_dep_names]).
+#
+# 🚩 SPEC DRIFT, FLAGGED NOT PAPERED OVER (2026-09-06). Three modules below were
+# demoted mandatory → post_boot by a **Maker decision dated 2026-05-28**, recorded
+# in-code at each registration site in `module_catalog.py`: memory, cognitive_worker
+# and agno_worker are HEAVY (FAISS/Kuzu/DuckDB, torch reasoning cold-load), and
+# gating `fleet_ready` on them piled cold-import CPU onto mandatory boot. The
+# decision is real and deliberate; what never happened is the SPEC amendment —
+# §3H.10's matrix still reads them as MANDATORY. That is RULE 5's exact failure
+# mode (a ratified decision with two homes and no required path between them), and
+# reconciling the SPEC is the Maker's call, not a test edit. This matrix records
+# what the product does, with the divergence named.
 EXPECTED_MATRIX: dict[str, tuple[str, list[str]]] = {
     # MANDATORY
     "imw":               ("mandatory", []),
@@ -30,10 +41,6 @@ EXPECTED_MATRIX: dict[str, tuple[str, list[str]]] = {
     "output_verifier":   ("mandatory", ["timechain"]),
     "warning_monitor":   ("mandatory", []),
     "health_monitor":    ("mandatory", []),
-    "memory":            ("mandatory", []),
-    "agno_worker":       ("mandatory",
-                          ["memory", "output_verifier", "timechain"]),
-    "cognitive_worker":  ("mandatory", ["memory"]),
     "observatory":       ("mandatory", []),
     "sovereignty":       ("mandatory", ["timechain"]),
     "timechain":         ("mandatory", []),
@@ -42,8 +49,15 @@ EXPECTED_MATRIX: dict[str, tuple[str, list[str]]] = {
     "reflex":            ("post_boot", []),
     "agency_worker":     ("post_boot", []),
     "observatory_writer":("post_boot", []),
-    "recorder":          ("post_boot", []),
+    # `recorder` REMOVED — the RL/Sage recorder (TorchRL IQL, ~3000 MB) was
+    # retired with the offline-RL subsystem (RFP_synthesis_decision_authority P1);
+    # module_catalog.py carries the retirement note where its registration was.
     "llm":               ("post_boot", []),
+    # Demoted by the Maker 2026-05-28 (see the SPEC-drift note above).
+    "memory":            ("post_boot", []),
+    "agno_worker":       ("post_boot",
+                          ["memory", "output_verifier", "timechain"]),
+    "cognitive_worker":  ("post_boot", ["memory"]),
     "expression_worker": ("post_boot", ["cognitive_worker"]),
     "outer_interface_worker": ("post_boot", []),
     "self_reflection_worker": ("post_boot", ["cognitive_worker"]),
@@ -193,18 +207,28 @@ def test_mandatory_modules_partition_correctly():
         f"{sorted(missing)}")
 
 
-def test_memory_promoted_to_autostart_and_eager():
-    """§3H.10 promotion: memory was autostart=False + lazy=True; under
-    Phase 11 it MUST eagerly start so fleet_ready can latch with it
-    already RUNNING."""
+def test_memory_is_eager_but_no_longer_gates_fleet_ready():
+    """§3H.10 promotion held; the Maker's 2026-05-28 refinement moved the gate.
+
+    memory must still start EAGERLY (autostart=True, lazy=False) — a lazy first
+    spawn during the first /chat re-introduces the cold-boot latency Phase 11
+    exists to eliminate. What changed is only whether it BLOCKS `fleet_ready`:
+    as a heavy worker (FAISS + Kuzu + DuckDB cold-load) it runs in Phase B, so
+    boot does not wait on it and consumers read memory_state SHM (graceful-empty
+    until it boots). This test asserted boot_priority == "mandatory" and so read
+    a deliberate refinement as a regression.
+    """
     orch = _build_catalog_with_all_flags_on()
     assert "memory" in orch._modules
     memory_spec = orch._modules["memory"].spec
     assert memory_spec.autostart is True, (
-        "memory must autostart=True under Phase 11 §3H.10 promotion")
+        "memory must autostart=True — the eager-start half of the promotion "
+        "is what removes first-/chat cold-boot latency")
     assert memory_spec.lazy is False, (
         "memory must lazy=False under Phase 11 §3H.10 promotion")
-    assert memory_spec.boot_priority == "mandatory"
+    assert memory_spec.boot_priority == "post_boot", (
+        "memory is a HEAVY worker and must not gate fleet_ready (Maker "
+        "2026-05-28) — see the SPEC-drift note on EXPECTED_MATRIX")
 
 
 def test_boot_order_topological_with_matrix_deps():
