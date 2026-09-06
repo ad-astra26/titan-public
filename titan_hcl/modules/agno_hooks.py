@@ -3691,6 +3691,27 @@ def create_post_hook(plugin):
                         # (MODEL_QUALITY_FEEDBACK → router per-model quality EMA).
                         "served_model": str(getattr(plugin, "_current_served_model", "") or ""),
                     }))
+            else:
+                # 🔍 THE DECIDING LINE (BUG-MAKER-FACT-EXTRACTOR-GATE-DEAD-20260620).
+                # This guard has three ways to be False and, until now, logged
+                # NOTHING for any of them — so a Maker turn that failed to ride
+                # produced exactly the same silence as a healthy non-Maker turn,
+                # and six live probes across 2026-08-21/22 could not tell them
+                # apart. The entry's own NEXT STEP has asked for this line since
+                # 2026-08-26: name WHICH of the three is falsy.
+                #
+                # WARNING only when the Maker was actually speaking — that is the
+                # case we are blind to, and it is rare. Ordinary traffic stays at
+                # DEBUG so this cannot become noise that gets tuned out.
+                _is_mk = getattr(plugin, "_current_is_maker", None)
+                _missing = [n for n, v in (("reasoning_id", _rid),
+                                           ("outer_decision", _dec),
+                                           ("bus", _bus_tr)) if not v]
+                (logger.warning if _is_mk else logger.debug)(
+                    "[PostHook] §7.B TURN_REASONING_RECORD NOT emitted — "
+                    "missing=%s (is_maker=%r). A Maker turn reaching this branch "
+                    "means the Maker-fact gate cannot open for it.",
+                    ",".join(_missing) or "none", _is_mk)
         except Exception as _trr_err:
             logger.debug("[PostHook] §7.B turn record emit skipped: %s", _trr_err)
 
