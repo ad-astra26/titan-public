@@ -131,7 +131,6 @@ def _heartbeat_loop(send_queue, name: str,
         stop_event.wait(HEARTBEAT_INTERVAL_S)
 
 
-@with_error_envelope(module_name="interface_advisor", subsystem="entry", severity=_phase11_sev.FATAL)
 def _decay_republish_needed(
         live_rates: dict, last_pub_rates: dict, pending_unpublished: bool) -> bool:
     """Decide whether the idle tick must republish the rate snapshot to SHM.
@@ -159,6 +158,7 @@ def _decay_republish_needed(
     return live_nz != last_nz
 
 
+@with_error_envelope(module_name="interface_advisor", subsystem="entry", severity=_phase11_sev.FATAL)
 def interface_advisor_worker_main(recv_queue, send_queue, name: str,
                                   config: dict) -> None:
     """L2 module entry — Guardian supervised.

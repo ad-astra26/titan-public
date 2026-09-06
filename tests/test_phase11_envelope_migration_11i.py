@@ -65,6 +65,14 @@ ENTRY_ROSTER: list[tuple[str, str, str]] = [
     ("titan_hcl.modules.synthesis_worker",               "synthesis_worker_main", "synthesis"),
     ("titan_hcl.modules.timechain_worker",               "timechain_worker_main", "timechain"),
     ("titan_hcl.modules.warning_monitor_worker",         "warning_monitor_worker_main", "warning_monitor"),
+    # Added 2026-09-06 — these four shipped without roster rows, so §11.I.4
+    # coverage was never asserted for them. pattern_logic_worker_main was in
+    # fact UNDECORATED: an exception escaping it surfaced no typed ModuleError
+    # on the bus at all. The drift check below is what surfaced them.
+    ("titan_hcl.modules.felt_teaching_worker",           "felt_teaching_worker_main", "felt_teaching"),
+    ("titan_hcl.modules.pattern_logic_worker",           "pattern_logic_worker_main", "pattern_logic"),
+    ("titan_hcl.modules.self_learning_worker",           "self_learning_worker_main", "self_learning"),
+    ("titan_hcl.modules.soul_diary_worker",              "soul_diary_worker_main", "soul_diary"),
     ("titan_hcl.persistence_entry",                      "imw_main", "imw"),
 ]
 
@@ -129,16 +137,35 @@ def test_roster_size_matches_catalog_worker_count():
     """
     import glob
     import os
-    modules_files = sorted(
-        os.path.basename(p)
-        for p in glob.glob("titan_hcl/modules/*_worker.py")
-        if not os.path.basename(p).startswith("__")
-    )
-    # 39 *_worker.py files + persistence_entry.py = 40 ENTRY_ROSTER rows.
-    expected_count = len(modules_files) + 1
-    assert len(ENTRY_ROSTER) == expected_count, (
-        f"ENTRY_ROSTER has {len(ENTRY_ROSTER)} rows but "
-        f"titan_hcl/modules/ has {len(modules_files)} worker files "
-        f"(+ persistence_entry.py = {expected_count} expected). "
-        f"Run scripts/_phase11_11i_apply_error_envelope.py + add the new "
-        f"worker to ENTRY_ROSTER.")
+    import re
+    from pathlib import Path
+
+    # ⚠️ This compared COUNTS, against `*_worker.py` files + 1. Two things were
+    # wrong with that. It missed `backup_orchestrator.py` — a real entry module
+    # whose filename does not end in `_worker`, so the expected count was one low
+    # and the roster read as over-full while four workers were genuinely absent.
+    # And a count can balance while the MEMBERS are wrong: add one worker, drop
+    # another, and the drift check that exists to be loud says nothing.
+    #
+    # Define the population the way the product does — a module that exports an
+    # entry function `<something>_main` — and compare SETS.
+    repo = Path(__file__).parent.parent
+    entry_def = re.compile(r"^(?:async +)?def (\w+_main)\(", re.MULTILINE)
+    on_disk: dict[str, str] = {}
+    for f in glob.glob(str(repo / "titan_hcl" / "modules" / "*.py")):
+        base = os.path.basename(f)
+        if base.startswith("__"):
+            continue
+        m = entry_def.search(Path(f).read_text(encoding="utf-8"))
+        if m:
+            on_disk[f"titan_hcl.modules.{base[:-3]}"] = m.group(1)
+    on_disk["titan_hcl.persistence_entry"] = "imw_main"
+
+    rostered = {row[0] for row in ENTRY_ROSTER}
+    missing = sorted(set(on_disk) - rostered)
+    stale = sorted(rostered - set(on_disk))
+    assert not missing and not stale, (
+        f"ENTRY_ROSTER drift.\n"
+        f"  entry modules with NO roster row (§11.I.4 coverage unasserted): {missing}\n"
+        f"  roster rows with no entry module on disk: {stale}\n"
+        f"Run scripts/_phase11_11i_apply_error_envelope.py + update ENTRY_ROSTER.")

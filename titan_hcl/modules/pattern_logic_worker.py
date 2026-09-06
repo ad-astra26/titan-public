@@ -35,6 +35,8 @@ from titan_hcl import bus
 from titan_hcl.synthesis import pattern_op_taxonomy as taxo
 from titan_hcl.synthesis.pattern_particle_store import PatternParticleStore
 from titan_hcl.synthesis.consolidation import _default_cosine
+from titan_hcl.core.module_error_handler import with_error_envelope
+from titan_hcl.errors import Severity as _phase11_sev
 from titan_hcl.modules._heartbeat_grace import (
     boot_deadline_from_now, shm_heartbeat_allowed)
 from titan_hcl.utils.silent_swallow import swallow_warn
@@ -327,6 +329,8 @@ def _resolve_cfg(config: dict) -> Dict[str, Any]:
     return cfg
 
 
+@with_error_envelope(module_name="pattern_logic", subsystem="entry",
+                     severity=_phase11_sev.FATAL)
 def pattern_logic_worker_main(recv_queue, send_queue, name: str, config: dict) -> None:
     """L2 worker entry. recv loop = drain + record outer + arm the pass; a daemon
     thread runs the bounded-cadence RECOGNISE→CONSTRUCT→OFFER pass."""
