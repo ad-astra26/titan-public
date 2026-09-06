@@ -369,6 +369,33 @@ class GeneralizedHAOVTracker:
 
         return target.action_context
 
+    def abandon_test(self) -> bool:
+        """Undo a `select_test()` that cannot be verified. Returns True if one was undone.
+
+        🚨 **Why this exists.** `select_test()` books a test at SELECTION — `_active_test`,
+        `_stats["tested"] += 1`, `target.tests += 1` — on the assumption that a verification
+        will follow. The periodic HAOV pump (`cgn_worker._run_haov_pump`) is timer-driven and
+        has **no outcome**, so for a consumer with no specialist verifier there is nothing to
+        verify against. Before this, that path fabricated `reward=0.0` and recorded a
+        FALSIFICATION that never happened — `0.0 > 0.05` is False by construction, so the
+        hypothesis could not survive its own test.
+
+        Abandoning restores all three counters, so an unverifiable selection leaves **no
+        trace**: it did not happen. That is the honest accounting — a `tested` count that
+        includes attempts producing no evidence is the `tested ≈ 2 × formed` artefact, and a
+        falsification with no observation behind it is worse than a missing datum, because it
+        actively pushes confidence down.
+        """
+        if not self._active_test:
+            return False
+        h = self._active_test.get("hypothesis")
+        self._active_test = None
+        if h is not None and getattr(h, "tests", 0) > 0:
+            h.tests -= 1
+        if self._stats.get("tested", 0) > 0:
+            self._stats["tested"] -= 1
+        return True
+
     def verify(self, action_context: dict, obs_after: dict,
                reward: float) -> Optional[dict]:
         """Verify hypothesis using registered verifier or reward-based fallback."""

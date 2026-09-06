@@ -104,9 +104,18 @@ _HAOV_DEST_MAP = {
 }
 
 
-def _local_haov_verify(cgn, tracker, consumer):
+def _local_haov_verify(cgn, tracker, consumer, reward=None):
     """Verify a tracker's active HAOV test IN-PROCESS when no live bus verifier
     applies. Returns True if handled here (caller must NOT emit a bus verify).
+
+    `reward` is the REAL outcome reward from the driving event's payload, or None
+    when the caller has no outcome (the timer pump). It is a parameter because it
+    CANNOT be recovered from `pre_observation`: the canonical producer
+    (`cgn_consumer_client.py:654`) sends `reward` as a SIBLING of `outcome_context`,
+    and `outcome_context` — which becomes `pre_observation` — never carries a
+    `"reward"` key ([V] zero such keys exist in the tree). Deriving it from there
+    yielded 0.0 on EVERY call, and `0.0 > 0.05` is False, so every fallback
+    verification was a guaranteed falsification on BOTH call sites, not just the pump.
 
     Two cases verify locally (per rFP_haov_efficacy_closure, Option A):
       1. IMPASSE-sourced hypotheses (`source == "soar_impasse"`, any consumer) —
@@ -135,9 +144,14 @@ def _local_haov_verify(cgn, tracker, consumer):
     if consumer in _HAOV_DEST_MAP:
         return False  # live specialist verifier — caller routes via bus
     # Concept-grounding hypothesis, no specialist verifier → reward-based local.
-    pre = at.get("pre_observation", {}) or {}
-    reward = float(pre.get("reward", 0.0)) if isinstance(pre, dict) else 0.0
-    tracker.verify(getattr(h, "action_context", {}), {}, reward)
+    if reward is None:
+        # No outcome drove this selection (the timer pump), so there is nothing to
+        # verify against. ABANDON it — restoring `tested` and `h.tests` — rather than
+        # fabricating 0.0 and recording a falsification that never happened. Maker
+        # decision 2026-09-06: the pump must not select what it cannot verify.
+        tracker.abandon_test()
+        return True
+    tracker.verify(getattr(h, "action_context", {}), {}, float(reward))
     return True
 
 
@@ -980,7 +994,8 @@ def cgn_worker_main(recv_queue, send_queue, name: str, config: dict) -> None:
                             # In-process verify first (impasse hypotheses + no-
                             # specialist consumers) — fixes F4 dead-routing.
                             if _local_haov_verify(
-                                    cgn, _haov_tracker, _haov_consumer):
+                                    cgn, _haov_tracker, _haov_consumer,
+                                    reward=payload.get("reward")):
                                 pass  # verified locally; no bus emit
                             else:
                                 # Concept-grounding → live specialist verifier only.

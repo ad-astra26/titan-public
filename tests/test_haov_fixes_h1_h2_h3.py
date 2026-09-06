@@ -103,12 +103,29 @@ def test_h2_impasse_hypotheses_verified_in_process():
     """The rewire routes impasse-sourced hypotheses to in-process verification
     (no bus, no dead dst). Both the pump and the outcome-driven path must call
     `_local_haov_verify` before any bus emit."""
-    src = _read(CGN_WORKER)
-    assert "_local_haov_verify(cgn, tracker, consumer_name)" in src, (
-        "pump must verify impasse hypotheses in-process")
-    assert "_local_haov_verify(\n                                    cgn, _haov_tracker, _haov_consumer)" in src \
-        or "_local_haov_verify(cgn, _haov_tracker, _haov_consumer)" in src, (
-        "outcome path must verify impasse hypotheses in-process")
+    # Asserts the PROPERTY (both paths verify in-process, and the outcome path does so
+    # BEFORE any bus emit), not the punctuation of the call. The previous version matched
+    # the exact argument list `_local_haov_verify(cgn, _haov_tracker, _haov_consumer)` and
+    # broke on 2026-09-06 the moment a `reward=` argument was added — while the behaviour
+    # it guards was completely intact. A test that fails because a call gained an argument
+    # is measuring the source text, not the design; parse it instead.
+    import ast as _ast
+    tree = _ast.parse(_read(CGN_WORKER))
+    calls = [n for n in _ast.walk(tree)
+             if isinstance(n, _ast.Call)
+             and getattr(n.func, "id", None) == "_local_haov_verify"]
+    assert len(calls) >= 2, (
+        f"expected _local_haov_verify on BOTH the pump and the outcome path; found "
+        f"{len(calls)} call site(s)")
+    # The outcome path must verify in-process before it can reach a bus emit.
+    emit_line = min(
+        (n.lineno for n in _ast.walk(tree)
+         if isinstance(n, _ast.Attribute) and n.attr == "CGN_HAOV_VERIFY_REQ"),
+        default=None)
+    assert emit_line is not None, "the bus verify emit disappeared entirely"
+    assert any(c.lineno < emit_line for c in calls), (
+        "no _local_haov_verify call precedes the CGN_HAOV_VERIFY_REQ emit — an impasse "
+        "hypothesis could reach the bus (and its dead dst) without in-process verification")
 
 
 def test_h2_emot_cgn_handles_emotional_verify():
