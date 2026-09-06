@@ -1342,8 +1342,7 @@ pub fn project_outer_spirit_45d(
     {
         let mc_knowledge_helpful: f64 =
             field_or_default(meta_cgn.as_ref(), "knowledge_helpful_ratio", 0.5);
-        let haov_high_conf: f64 =
-            field_or_default(meta_cgn.as_ref(), "haov_verified_rules_high_conf", 0.0);
+        let haov_high_conf: f64 = haov_verified_rules_high_conf(meta_cgn.as_ref());
         let mem_directive_alignment: f64 =
             field_or_default(memory_stats_ext.as_ref(), "directive_alignment", 0.5);
         ananda[5] = safe_clamp(
@@ -1737,17 +1736,33 @@ fn field_or_default(map: Option<&Vec<(rmpv::Value, rmpv::Value)>>, key: &str, de
     default
 }
 
-/// Nested `meta_cgn.haov.verified_rules` lookup. Returns 0.0 when the
-/// `haov` sub-map or `verified_rules` field is absent. The producer
-/// (titan_hcl.logic.meta_cgn.get_haov_stats) publishes this as
-/// `by_status["confirmed"]` count; SPEC §23.9 CHIT[5,13] + ANANDA[5]
-/// consume the SPEC-named `verified_rules` field directly.
-fn haov_verified_rules(meta_cgn: Option<&Vec<(rmpv::Value, rmpv::Value)>>) -> f64 {
+/// Nested `meta_cgn.haov.<field>` lookup. Returns 0.0 when the `haov`
+/// sub-map or the field is absent. The producer
+/// (titan_hcl.logic.meta_cgn.get_haov_stats) publishes `verified_rules`
+/// (= confirmed count) and `verified_rules_high_conf` (confirmed with
+/// confidence_multiplier >= 1.2); SPEC §23.9 CHIT[5,13] + ANANDA[5]
+/// consume those SPEC-named fields directly.
+///
+/// ⚠️ ANANDA[5] used to reach for a FLAT `meta_cgn.haov_verified_rules_high_conf`
+/// instead. Nothing in any language ever wrote that key — one grep hit
+/// repo-wide, and it was that read — so its 0.3-weighted high-confidence term
+/// was a permanent 0.0 while the two sibling dims resolved correctly through
+/// this helper. Both fields now go through one nested lookup so a third
+/// consumer cannot invent a fourth spelling.
+fn haov_field(meta_cgn: Option<&Vec<(rmpv::Value, rmpv::Value)>>, field: &str) -> f64 {
     let haov = match meta_cgn.and_then(|m| lookup_map(m, "haov")) {
         Some(h) => h,
         None => return 0.0,
     };
-    field_or_default(Some(&haov), "verified_rules", 0.0)
+    field_or_default(Some(&haov), field, 0.0)
+}
+
+fn haov_verified_rules(meta_cgn: Option<&Vec<(rmpv::Value, rmpv::Value)>>) -> f64 {
+    haov_field(meta_cgn, "verified_rules")
+}
+
+fn haov_verified_rules_high_conf(meta_cgn: Option<&Vec<(rmpv::Value, rmpv::Value)>>) -> f64 {
+    haov_field(meta_cgn, "verified_rules_high_conf")
 }
 
 fn top_level_f64_or(map: &[(rmpv::Value, rmpv::Value)], key: &str, default: f64) -> f64 {
@@ -1888,6 +1903,72 @@ mod tests {
         let mut bytes = Vec::new();
         rmpv::encode::write_value(&mut bytes, &Value::Map(vec![])).unwrap();
         bytes
+    }
+
+    /// Build a payload carrying the meta_cgn block exactly as the Python
+    /// publisher writes it after D-SPEC-178: `haov` is a NESTED map holding
+    /// `verified_rules` and `verified_rules_high_conf`.
+    fn payload_with_nested_haov(verified: i64, high_conf: i64) -> Vec<u8> {
+        use rmpv::Value;
+        let haov = Value::Map(vec![
+            (Value::from("verified_rules"), Value::from(verified)),
+            (
+                Value::from("verified_rules_high_conf"),
+                Value::from(high_conf),
+            ),
+        ]);
+        let meta_cgn = Value::Map(vec![(Value::from("haov"), haov)]);
+        let root = Value::Map(vec![(Value::from("meta_cgn_stats"), meta_cgn)]);
+        let mut bytes = Vec::new();
+        rmpv::encode::write_value(&mut bytes, &root).unwrap();
+        bytes
+    }
+
+    #[test]
+    fn ananda5_reads_high_conf_from_the_nested_haov_map() {
+        // 🚨 ANANDA[5] read a FLAT `meta_cgn.haov_verified_rules_high_conf`.
+        // Nothing in any language has ever written that key — one grep hit
+        // repo-wide, and it was this read. Its two siblings (CHIT[5], CHIT[13])
+        // go through `haov_verified_rules()`, which does the nested lookup
+        // correctly; only this dim reached for a flattened name. The result was
+        // a permanent 0.0 on the 0.3-weighted high-confidence term.
+        //
+        // 30 confirmed / 20 high-conf → the high-conf term saturates
+        // (20/10 → min 1.0), so ANANDA[5] must be strictly greater than the
+        // same projection with no high-conf rules at all.
+        let with_rules = project_outer_spirit_45d(
+            &payload_with_nested_haov(30, 20),
+            [0.5_f32; 5],
+            [0.5_f32; 15],
+            [0.5; 45],
+        )
+        .unwrap();
+        let without = project_outer_spirit_45d(
+            &payload_with_nested_haov(0, 0),
+            [0.5_f32; 5],
+            [0.5_f32; 15],
+            [0.5; 45],
+        )
+        .unwrap();
+        // ANANDA occupies [30..45] of the 45D tensor → ANANDA[5] is index 35.
+        assert!(
+            with_rules[35] > without[35],
+            "ANANDA[5] ignored haov.verified_rules_high_conf: {} vs {}",
+            with_rules[35],
+            without[35]
+        );
+        // The term is 0.3 * min(1, 20/10) = 0.3 exactly.
+        assert!(
+            (with_rules[35] - without[35] - 0.3).abs() < 1e-3,
+            "high-conf term should contribute exactly 0.3, got {}",
+            with_rules[35] - without[35]
+        );
+        // And CHIT[5] (index 20) must still move on verified_rules — the
+        // sibling that was already correct stays correct.
+        assert!(
+            with_rules[20] > without[20],
+            "CHIT[5] stopped reading haov.verified_rules"
+        );
     }
 
     #[test]
