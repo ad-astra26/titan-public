@@ -13,11 +13,17 @@ This module adds a defence-in-depth runtime monitor that:
     blocked event loop must not delay disk safety observations).
   - Maintains a 4-state machine (HEALTHY / WARNING / CRITICAL / EMERGENCY)
     with hysteresis so transient fluctuations don't flap the bus.
-  - Publishes events ONLY on state transitions — edge-detected, discrete.
-    Respects the canonical bus-clean invariant (no continuous telemetry
-    masquerading as events).
-  - On EMERGENCY: requests graceful shutdown via DISK_EMERGENCY event.
-    Guardian handles the consumer side and invokes stop_all() cleanly.
+  - Publishes its state to the `disk_health_state.bin` SHM slot every poll
+    (G18: state readout is SHM, never bus events; G19: the api may not reach
+    kernel state by RPC). The slot is the ONLY disk-state surface.
+    ⚠️ The four DISK_WARNING/CRITICAL/EMERGENCY/RECOVERED bus events were
+    RETIRED (D-SPEC-175, 2026-09-06): they were published and subscribed by
+    NOTHING in any language, and this docstring used to claim "Guardian
+    handles the consumer side" — which was never true. A published event with
+    no subscriber is not a feature awaiting use; it reads as wired to everyone.
+  - On EMERGENCY: releases the reserve, re-reads free space, and requests a
+    graceful shutdown via `shutdown_fn` ONLY if the disk is still starved.
+    That call was always direct — it never went through the bus event.
 
 Thresholds are configurable but default to:
   HEALTHY   > 5 GB free
@@ -34,7 +40,7 @@ import shutil
 import threading
 import time
 from enum import Enum
-from typing import Callable, Optional
+from typing import Any, Callable, Optional
 
 from titan_hcl.core.disk_reserve import DiskReserve
 
@@ -79,7 +85,7 @@ class DiskHealthMonitor:
     Usage:
         monitor = DiskHealthMonitor(
             path="/home/youruser/projects/titan",
-            publish_fn=lambda state, free_bytes: bus.publish(...),
+            state_writer=DiskHealthStateWriter(),
             shutdown_fn=lambda reason: guardian.stop_all(reason),
         )
         monitor.start()
@@ -93,14 +99,14 @@ class DiskHealthMonitor:
     def __init__(
         self,
         path: str,
-        publish_fn: Optional[Callable[[DiskState, int], None]] = None,
+        state_writer: Optional[Any] = None,
         shutdown_fn: Optional[Callable[[str], None]] = None,
         thresholds: Optional[dict] = None,
         poll_interval_s: float = DEFAULT_POLL_INTERVAL_S,
         reserve: Optional[DiskReserve] = None,
     ):
         self._path = path
-        self._publish_fn = publish_fn
+        self._state_writer = state_writer
         self._shutdown_fn = shutdown_fn
         self._thresholds = thresholds or DEFAULT_THRESHOLDS
         self._poll_interval_s = poll_interval_s
@@ -203,6 +209,10 @@ class DiskHealthMonitor:
             )
 
         self._last_free_bytes = free
+        # Publish EVERY poll, not only on transitions: `written_at` is what lets a
+        # reader distinguish "healthy" from "the publisher died an hour ago". A slot
+        # that only updates on change cannot express its own staleness.
+        self._publish_state(new_state, free, usage.total)
         if new_state != self._state:
             self._transition(self._state, new_state, free)
             self._state = new_state
@@ -238,6 +248,23 @@ class DiskHealthMonitor:
                 self._healthy_polls, free_bytes / _GB,
             )
 
+    def _publish_state(self, state: DiskState, free_bytes: int, total_bytes: int):
+        """Write the current state to the SHM slot. Never raises — a telemetry
+        failure may not take down the monitor that protects the disk."""
+        if self._state_writer is None:
+            return
+        try:
+            snap = self._reserve.snapshot() if self._reserve is not None else None
+            self._state_writer.update(
+                state=state.value, free_bytes=int(free_bytes),
+                total_bytes=int(total_bytes), path=self._path,
+                reserve_armed=bool(snap["armed"]) if snap else False,
+                reserve_bytes=int(snap["allocated_bytes"]) if snap else 0,
+                reserve_path=str(snap["path"]) if snap else "",
+            )
+        except Exception as e:  # noqa: BLE001
+            logger.warning("[DiskHealth] state slot write failed: %s", e)
+
     def _transition(self, old: DiskState, new: DiskState, free_bytes: int):
         """Handle a state transition: log, publish bus event, invoke shutdown
         if EMERGENCY is entered from anywhere else."""
@@ -246,14 +273,6 @@ class DiskHealthMonitor:
             "[DiskHealth] state change %s → %s (free=%.2f GB)",
             old.value, new.value, free_gb,
         )
-
-        # Publish edge-detected event on bus. Always — architecture invariant:
-        # state transitions are the event semantics.
-        if self._publish_fn is not None:
-            try:
-                self._publish_fn(new, free_bytes)
-            except Exception as e:
-                logger.warning("[DiskHealth] publish_fn error: %s", e)
 
         # EMERGENCY entry triggers graceful shutdown (unless we're already there).
         if new == DiskState.EMERGENCY and old != DiskState.EMERGENCY:

@@ -41,10 +41,6 @@ import time
 from typing import Optional
 
 from titan_hcl.bus import (
-    DISK_CRITICAL,
-    DISK_EMERGENCY,
-    DISK_RECOVERED,
-    DISK_WARNING,
     MODULE_HEARTBEAT,
     SOLANA_BALANCE_UPDATED,
     DivineBus,
@@ -550,24 +546,25 @@ class TitanKernel:
         self._shadow_swap_done_event.set()
 
         # ── Disk Health Monitor ──────────────────────────────────────
-        # Background thread publishing DISK_WARNING/CRITICAL/EMERGENCY on
-        # edge-detected transitions. On EMERGENCY, triggers graceful
-        # Guardian.stop_all() via shutdown_fn hook. Protects against the
-        # 2026-04-14 disk-full cascade pattern.
+        # Background thread publishing disk state to `disk_health_state.bin` every
+        # poll. On EMERGENCY it releases the reserve first, re-reads free space, and
+        # only then triggers Guardian.stop_all() via the shutdown_fn hook. Protects
+        # against the 2026-04-14 disk-full cascade pattern — and now says so on a
+        # surface an operator can actually read (D-SPEC-175).
         from titan_hcl.core.disk_health import DiskHealthMonitor
 
-        _disk_state_to_msg = {
-            "warning": DISK_WARNING,
-            "critical": DISK_CRITICAL,
-            "emergency": DISK_EMERGENCY,
-            "healthy": DISK_RECOVERED,
-        }
+        # Disk state is published to the `disk_health_state.bin` SHM slot, NOT the
+        # bus (G18: state readout is SHM; G19: the api may not reach kernel state by
+        # RPC). titan_hcl is the G21 single writer, and DiskHealthMonitor's poll
+        # thread runs inside it. The four DISK_* bus events this used to publish were
+        # retired in D-SPEC-175 — they had no subscriber in any language.
+        from titan_hcl.core.disk_health_state import DiskHealthStateWriter
 
-        def _disk_publish(state, free_bytes):
-            self.bus.publish(make_msg(
-                _disk_state_to_msg[state.value], "disk_health", "all",
-                {"state": state.value, "free_bytes": int(free_bytes)},
-            ))
+        try:
+            self._disk_state_writer = DiskHealthStateWriter(titan_id=self._titan_id)
+        except Exception as e:  # noqa: BLE001 — telemetry may never block boot
+            logger.warning("[TitanKernel] disk state slot unavailable: %s", e)
+            self._disk_state_writer = None
 
         def _disk_shutdown(reason):
             # Graceful all-worker stop — Guardian's own cleanup path runs
@@ -603,7 +600,7 @@ class TitanKernel:
 
         self.disk_health = DiskHealthMonitor(
             path=os.getcwd(),
-            publish_fn=_disk_publish,
+            state_writer=self._disk_state_writer,
             shutdown_fn=_disk_shutdown,
             reserve=_disk_reserve,
         )

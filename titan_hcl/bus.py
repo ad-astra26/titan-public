@@ -638,10 +638,15 @@ IMPULSE_RECEIVED = "IMPULSE_RECEIVED"
 # hysteresis-protected thresholds. EMERGENCY triggers Guardian.stop_all.
 # RESERVED: DiskHealthMonitor class exists but is not instantiated in the
 # current boot path — constants are reserved for when the monitor is wired.
-DISK_WARNING = "DISK_WARNING"
-DISK_CRITICAL = "DISK_CRITICAL"
-DISK_EMERGENCY = "DISK_EMERGENCY"
-DISK_RECOVERED = "DISK_RECOVERED"  # emitted when state improves back to HEALTHY
+# DISK_WARNING / DISK_CRITICAL / DISK_EMERGENCY / DISK_RECOVERED were RETIRED
+# 2026-09-06 (D-SPEC-175). They were published by DiskHealthMonitor and subscribed
+# by NOTHING — verified across titan_hcl/, titan-rust/, titan-observatory/ and
+# scripts/. Disk health is STATE, and G18 says state readout is SHM, not bus
+# events; it now lives in `disk_health_state.bin` (core/disk_health_state.py),
+# following the locked D1 precedent for titan_hcl_state: "NO bus broadcast
+# accompanies the write — the transition IS the SHM write itself."
+# Deleted rather than left for a future consumer: an event nobody subscribes reads
+# as wired to every reviewer, which is precisely how it survived this long.
 # RESERVED: RL_CYCLE_REQUEST — reserved hook point for offline IQL cycle
 # scheduling (not yet wired).
 RL_CYCLE_REQUEST = "RL_CYCLE_REQUEST"

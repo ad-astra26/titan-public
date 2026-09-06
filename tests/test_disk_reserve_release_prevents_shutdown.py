@@ -54,7 +54,7 @@ def _monitor(tmp_path, reserve, baseline_free):
 
     m = DiskHealthMonitor(
         path=str(tmp_path),
-        publish_fn=MagicMock(),
+        state_writer=MagicMock(),
         shutdown_fn=MagicMock(),
         thresholds=THRESHOLDS,
         reserve=reserve,

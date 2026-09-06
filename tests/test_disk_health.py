@@ -21,7 +21,7 @@ from titan_hcl.core.disk_health import (
 
 def _mk(initial=DiskState.HEALTHY):
     """Build a monitor without starting the thread and set initial state."""
-    m = DiskHealthMonitor(path="/tmp", publish_fn=MagicMock(), shutdown_fn=MagicMock())
+    m = DiskHealthMonitor(path="/tmp", state_writer=MagicMock(), shutdown_fn=MagicMock())
     m._state = initial
     return m
 
@@ -96,13 +96,21 @@ def test_recovery_full_path_emergency_to_healthy():
 # Transition hooks — publish + shutdown edge-triggered
 # --------------------------------------------------------------------
 
-def test_transition_publishes_event():
+def test_state_is_published_to_the_shm_slot_every_poll():
+    """D-SPEC-175: state goes to `disk_health_state.bin`, NOT the bus.
+
+    Rewritten from `test_transition_publishes_event`. The four DISK_* bus events it
+    asserted were RETIRED — published and subscribed by nothing in any language. And
+    the assertion moved from TRANSITIONS to EVERY POLL on purpose: a slot that only
+    writes on change cannot express its own staleness, so a dead publisher would be
+    indistinguishable from a healthy disk (the api reports `stale` off `written_at`).
+    """
     m = _mk(DiskState.HEALTHY)
-    m._transition(DiskState.HEALTHY, DiskState.WARNING, 4 * _GB)
-    m._publish_fn.assert_called_once()
-    args, _ = m._publish_fn.call_args
-    assert args[0] == DiskState.WARNING
-    assert args[1] == 4 * _GB
+    m._publish_state(DiskState.WARNING, 4 * _GB, 100 * _GB)
+    m._state_writer.update.assert_called_once()
+    kw = m._state_writer.update.call_args.kwargs
+    assert kw["state"] == "warning"
+    assert kw["free_bytes"] == 4 * _GB
 
 
 def test_emergency_entry_triggers_shutdown():
@@ -149,14 +157,18 @@ def test_critical_transition_does_not_shutdown():
 # Monitor resilience — poll errors don't crash the thread
 # --------------------------------------------------------------------
 
-def test_publish_fn_exception_does_not_crash_transition():
-    """If publish_fn throws (e.g. bus unreachable), the monitor must
-    survive and still call shutdown_fn on EMERGENCY."""
+def test_a_broken_state_slot_does_not_crash_the_monitor():
+    """Telemetry may never take down the thing it measures.
+
+    A failing SHM write must not stop the monitor observing the disk, and must not
+    stop EMERGENCY reaching shutdown_fn — the write is how we SEE the problem, not
+    how we respond to it.
+    """
     m = _mk(DiskState.CRITICAL)
-    m._publish_fn = MagicMock(side_effect=RuntimeError("bus unreachable"))
-    # Should not raise
+    m._state_writer = MagicMock()
+    m._state_writer.update.side_effect = RuntimeError("shm unwritable")
+    m._publish_state(DiskState.EMERGENCY, int(0.3 * _GB), 100 * _GB)  # must not raise
     m._transition(DiskState.CRITICAL, DiskState.EMERGENCY, int(0.3 * _GB))
-    # shutdown_fn still invoked despite publish error
     m._shutdown_fn.assert_called_once()
 
 

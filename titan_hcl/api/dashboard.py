@@ -2274,6 +2274,48 @@ def _zk_compression_detail(plugin) -> dict:
     }
 
 
+_DISK_STATE_READER = None
+#: A slot older than this is reported as `stale`, never as its last known value.
+#: The monitor polls every 60 s, so 180 s is three missed writes — past jitter, short
+#: of useful. **A frozen publisher and a healthy disk look identical without this**,
+#: which is the failure the slot exists to end; a stale "healthy" is worse than none.
+_DISK_STATE_STALE_AFTER_S = 180.0
+
+
+def _disk_health_summary() -> dict:
+    """Disk state for /health, read from SHM. Never raises — a telemetry read may
+    not break the endpoint everything else gates on."""
+    global _DISK_STATE_READER
+    try:
+        import time as _t
+        if _DISK_STATE_READER is None:
+            from titan_hcl.core.disk_health_state import DiskHealthStateReader
+            _DISK_STATE_READER = DiskHealthStateReader()
+        e = _DISK_STATE_READER.read()
+        if e is None:
+            return {"state": "unknown", "reason": "slot_absent"}
+        age = _t.time() - float(e.written_at or 0.0)
+        if age > _DISK_STATE_STALE_AFTER_S:
+            return {"state": "stale", "age_s": round(age, 1),
+                    "last_state": e.state, "reason": "publisher_not_writing"}
+        return {
+            "state": e.state,
+            "free_bytes": e.free_bytes,
+            "free_gb": round(e.free_bytes / (1024 ** 3), 3),
+            "path": e.path,
+            "age_s": round(age, 1),
+            "last_transition_at": e.last_transition_at,
+            "reserve": {
+                "armed": e.reserve_armed,
+                "allocated_bytes": e.reserve_bytes,
+                "allocated_gb": round(e.reserve_bytes / (1024 ** 3), 3),
+                "path": e.reserve_path,
+            },
+        }
+    except Exception as _e:  # noqa: BLE001
+        return {"state": "unknown", "reason": type(_e).__name__}
+
+
 def _build_health_snapshot_sync(plugin, kernel_proxy=None) -> dict:
     """Synchronous builder — extracted body of /health handler.
 
@@ -2476,6 +2518,13 @@ def _build_health_snapshot_sync(plugin, kernel_proxy=None) -> dict:
         "solana_capabilities": solana_capabilities,
         "subsystems": subsystems,
         "bus_health": bus_health_summary,
+        # Disk state, read from the `disk_health_state.bin` SHM slot (G18: state
+        # readout is SHM; G19 forbids the api reaching kernel state by RPC — the api
+        # is a SUBPROCESS). Until 2026-09-06 /health carried NO disk block at all and
+        # DiskHealthMonitor.snapshot() had no consumer in any language, so a Titan
+        # could sit in CRITICAL with no operator surface saying so — which is how
+        # 2026-09-05 became an outage nobody saw coming. D-SPEC-175.
+        "disk": _disk_health_summary(),
         "privacy_filter": {
             "enabled": privacy_cfg.get("sanitize_pii", True),
             "redactions": privacy_redactions,
