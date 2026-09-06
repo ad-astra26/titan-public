@@ -29,8 +29,14 @@ class TestModuleWrapperForkModeSupervisionSkip(unittest.TestCase):
     def test_module_wrapper_has_explicit_start_method_check(self):
         """Source-inspection: guardian.py _module_wrapper conditions
         start_supervision_thread() on start_method == 'spawn'."""
-        from titan_hcl import guardian
-        src = inspect.getsource(guardian._module_wrapper)
+        # `_module_wrapper` moved `titan_hcl/guardian.py` → `titan_hcl/orchestrator/core.py`
+        # in the Phase-C split (D-SPEC-141); `titan_hcl.guardian` no longer exists, so this
+        # import raised ImportError and the test had been RED rather than obsolete. The
+        # assertions below are unchanged and still meaningful: `[V]` 2026-09-06 the marker and
+        # the spawn gate are both live at orchestrator/core.py:3280/3324. A test that points at
+        # a moved module is stale, not wrong — repoint it, do not delete it.
+        from titan_hcl.orchestrator import core as _orch_core
+        src = inspect.getsource(_orch_core._module_wrapper)
         # The fix moves the gate from inside worker_swap_handler to
         # _module_wrapper itself. Verify the explicit guard is present
         # and that supervision is only started on spawn.
@@ -221,8 +227,16 @@ class TestSnapshotThreadsAuditDocumentedSkip(unittest.TestCase):
     def test_rfp_documents_3_6_skip(self):
         from pathlib import Path
         repo_root = Path(__file__).resolve().parent.parent
-        rfp = repo_root / "titan-docs" / "rFP_microkernel_phase_a8_l2_l3_residency_completion.md"
-        self.assertTrue(rfp.exists(), f"rFP file missing: {rfp}")
+        # A completed rFP is `git mv`d to `titan-docs/finished/` — that is the MANDATED
+        # lifecycle (CLAUDE.md RFP hygiene), not a deletion. Pinning the pre-shipping path made
+        # this test fail the moment the work it documents succeeded, which is precisely
+        # backwards. Accept either home; the assertions on CONTENT are what carry the value.
+        name = "rFP_microkernel_phase_a8_l2_l3_residency_completion.md"
+        candidates = [repo_root / "titan-docs" / name,
+                      repo_root / "titan-docs" / "finished" / name]
+        found = [c for c in candidates if c.exists()]
+        self.assertTrue(found, "rFP not found in titan-docs/ or titan-docs/finished/: " + name)
+        rfp = found[0]
         text = rfp.read_text()
         # Audit-and-skip note must be present.
         self.assertIn("§3.6 — kernel snapshot forwarders", text,
