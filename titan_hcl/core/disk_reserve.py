@@ -120,6 +120,14 @@ class DiskReserve:
         the condition this module exists to survive.
         """
         if self.is_armed():
+            # Say so. The silent-success path made the WIRING unobservable: a kernel that
+            # armed the reserve and a kernel that never ran this code produced identical
+            # journals, so "is the product actually running this?" could not be answered
+            # from a live box (found 2026-09-06, on the first boot after shipping it).
+            # An idempotent no-op still has to prove it happened.
+            logger.info(
+                "[DiskReserve] already armed — %.2f GB reserved at %s (no allocation needed)",
+                self._blocks_bytes() / _GB, self._path)
             return True
 
         # A partially-written or sparse leftover is removed first — otherwise its blocks count
