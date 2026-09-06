@@ -32,7 +32,97 @@ Closes the missing-test-services bucket of BUG-PYTEST-SUITE-HYGIENE-20260427.
 """
 from __future__ import annotations
 
+import os
+import subprocess
+import sys
+
 import pytest
+
+# 🚨 Pin the `titan_hcl` PACKAGE into sys.modules before any test module is imported.
+#
+# `scripts/titan_hcl.py` is a MODULE with the same name as the `titan_hcl/` PACKAGE. 45 test
+# files do `sys.path.insert(0, <repo>/scripts)` at import time to reach `arch_map*` helpers —
+# which puts `scripts/` FIRST on the path, so every later `import titan_hcl.<sub>` resolves to
+# that script and dies with `'titan_hcl' is not a package`. The failure surfaces in an unrelated
+# conftest fixture (`from titan_hcl.persistence.config import IMWConfig`), so it reads as 7
+# collection ERRORS in a test about bus literals — nowhere near its cause.
+#
+# Importing the package HERE, at conftest import time, resolves it before any test module runs
+# its `sys.path` insert. Python then serves every later `import titan_hcl.*` from sys.modules and
+# the shadow can never bite. One line, at the only point that is guaranteed to run first —
+# rather than editing the `sys.path` line in 45 files and hoping the 46th remembers.
+import titan_hcl as _titan_hcl_pkg  # noqa: F401  (import for its side effect on sys.modules)
+
+
+def _main_checkout() -> str:
+    """The shared checkout this worktree belongs to (where gitignored runtime files live)."""
+    try:
+        common = subprocess.run(
+            ["git", "rev-parse", "--git-common-dir"],
+            capture_output=True, text=True, timeout=5,
+            cwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+        ).stdout.strip()
+        if common:
+            return os.path.dirname(os.path.abspath(common))
+    except Exception:  # noqa: BLE001 — a diagnostic may never break collection
+        pass
+    return ""
+
+
+def _missing_config_banner():
+    """🚨 Say it ONCE, at the top, when the worktree is missing its runtime config.
+
+    `titan_hcl/config.toml` is **gitignored** (`.gitignore:145`), so it exists in the shared
+    checkout and in NO session worktree. The mandated workflow is one-worktree-per-session, so
+    config-dependent tests fail **in exactly the place all work happens** and pass only in the
+    checkout the workflow forbids working in.
+
+    The damage is not the failures — it is what they look like. Measured 2026-09-06 on
+    `test_backup_phase1_paths_and_cas.py`: **4 failures reading `assert 0 == 1`**, i.e. a broken
+    daily-gate, when the real cause was a missing file. Copy the config in and the same file is
+    `1 failed, 37 passed`, identical to the shared checkout. *A missing environment file that
+    presents as a logic regression costs a session before anyone suspects the environment* — and
+    it also builds a standing red baseline, which trains a reader to stop counting failures. That
+    is how a real regression walks through unnoticed.
+
+    Deliberately a HEADER, not an error: most tests do not need this file, and hard-failing would
+    make worktrees untestable — a worse cure than the disease. It is loud, once, and carries the
+    exact command.
+    """
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    cfg = os.path.join(root, "titan_hcl", "config.toml")
+    if os.path.exists(cfg):
+        return []
+    main = _main_checkout()
+    src = os.path.join(main, "titan_hcl", "config.toml") if main else \
+        "<shared-checkout>/titan_hcl/config.toml"
+    have_src = os.path.exists(src)
+    return [
+        "",
+        "\u26a0\ufe0f  titan_hcl/config.toml is ABSENT from this worktree (it is gitignored).",
+        "   Config-dependent tests will fail here with misleading assertion errors",
+        "   (measured: 4x `assert 0 == 1` that look like a broken daily-gate).",
+        "   Fix:  cp %s %s" % (src, cfg) + ("" if have_src else "   [source NOT found]"),
+        "",
+    ]
+
+
+def pytest_report_header(config):
+    return _missing_config_banner()
+
+
+def pytest_configure(config):
+    """Also write the banner straight to stderr.
+
+    `pytest_report_header` is silenced by `-q` and by `--no-header` — and those are exactly the
+    flags a batch regression run uses, which is how the warning would be absent from the one run
+    that most needs it. A diagnostic that is suppressed by the caller's normal flags is not a
+    diagnostic. stderr survives both.
+    """
+    lines = _missing_config_banner()
+    if lines:
+        sys.stderr.write("\n".join(lines) + "\n")
+        sys.stderr.flush()
 
 
 @pytest.fixture(autouse=True)
