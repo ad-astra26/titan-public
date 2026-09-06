@@ -1518,6 +1518,34 @@ def _check_impasses(cgn, send_queue, name):
     for consumer_name in cgn._consumers:
         try:
             impasse = cgn.detect_impasse(consumer_name)
+            # ── Emission floor (Maker 2026-09-06) ────────────────────────
+            # `detect_impasse` fires "stuck" when nothing in the window cleared
+            # PROGRESS_REWARD_THRESHOLD (0.05), then computes
+            #     severity = 1.0 - count(reward > 0.01) / len(recent)
+            # so **sev=0.00 means every transition cleared the 0.01 liveness
+            # bar**: the consumer IS moving, just below the progress bar.
+            # Broadcasting that once per pass is noise about a working consumer
+            # (`language stuck (sev=0.00)` fired 2.5 min after a cold T1 boot,
+            # before any reward could exist, and 53x in 3 h before that).
+            #
+            # 🔒 The floor is on EMISSION ONLY and must never move into
+            # detection: `verify_impasse_resolution` reads
+            # `detect_impasse(...) is None` as "impasse cleared → CONFIRMED with
+            # a positive reward", so a gated detector would manufacture
+            # resolutions for impasses that never cleared — strictly worse than
+            # the noise it would silence.
+            #
+            # `> 0.0` rather than a tuned band: it means at least ONE transition
+            # failed even the liveness bar — the first actual sign of inactivity
+            # — so the floor scales with the window (1/N) instead of being a
+            # magic number.
+            if impasse and float(impasse.get("severity", 0.0) or 0.0) <= 0.0:
+                logger.debug(
+                    "[CGNWorker] Impasse %s %s suppressed at emission "
+                    "(sev=0.00 — every transition cleared the liveness bar); "
+                    "detection unchanged",
+                    consumer_name, impasse.get("type"))
+                continue
             if impasse:
                 # INTENTIONAL_BROADCAST: dst=all telemetry consumed by
                 # frontend WebSocket (/v4/events stream). I-004 verified.
