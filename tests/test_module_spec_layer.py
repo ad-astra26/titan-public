@@ -93,7 +93,9 @@ def test_layer_canon_covers_canonical_production_modules():
     """
     expected_modules = {
         # L1 trinity daemons + IMW + outer trinity (A.S8)
-        "body", "mind", "spirit", "imw",
+        # "spirit" RETIRED by D-SPEC-116 — no longer a supervised module
+        # (_layer_canon.py:47). Trinity spirit production moved to Rust L0/L1.
+        "body", "mind", "imw",
         "outer_body", "outer_mind", "outer_spirit",
         # L2
         "memory", "recorder", "cgn", "emot_cgn", "language",
@@ -107,17 +109,22 @@ def test_layer_canon_covers_canonical_production_modules():
 
 
 def test_layer_canon_distribution():
-    """L1 has 7, L2 has 8, L3 has 11, L0 has 0."""
+    """L1 has 6, L2 has 8, L3 has 11, L0 has 0 (spirit retired — D-SPEC-116)."""
     from collections import Counter
     counts = Counter(LAYER_CANON.values())
-    assert counts["L1"] == 7  # body, mind, spirit, imw, outer_{body,mind,spirit}
+    # 7 -> 6: "spirit" was RETIRED as a supervised module by D-SPEC-116, so this
+    # assertion had been red ever since that decision shipped. The count is the
+    # point of the test, so it is corrected rather than loosened.
+    assert counts["L1"] == 6  # body, mind, imw, outer_{body,mind,spirit}
     assert counts["L2"] == 8  # memory, recorder, cgn, emot_cgn, language, meta_teacher, timechain, output_verifier
     assert counts["L3"] == 11  # llm, media, backup, knowledge, observatory_writer, warning_monitor, reflex, agency_worker + 3 writers
     assert counts["L0"] == 0  # L0 is in-process kernel, no Guardian modules
 
 
 def test_layer_canon_trinity_daemons_at_l1():
-    for name in ("body", "mind", "spirit"):
+    # "spirit" dropped — retired by D-SPEC-116 (see _layer_canon.py:47). The
+    # remaining inner trinity daemons must still be pinned at L1.
+    for name in ("body", "mind"):
         assert LAYER_CANON[name] == "L1"
 
 

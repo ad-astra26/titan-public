@@ -132,8 +132,13 @@ def test_5g_backup_module_spec_rss_limit_is_500():
     1.7 GB-RSS amplification bug. This test must fail loudly on any
     such bump until the underlying memory profile is changed.
     """
+    # The ModuleSpec registrations moved out of core/plugin.py into the central
+    # module_catalog in the Phase-C split — `[V]` 2026-09-06 name="backup" and
+    # rss_limit_mb=500 are both at module_catalog.py:2077/2081. The rss_limit_mb=500
+    # claim (5G: reverted 1200 -> 500 after streaming) is unchanged and still worth
+    # pinning; only the file it lives in moved.
     plugin_src = (Path(__file__).resolve().parents[1]
-                  / "titan_hcl" / "core" / "plugin.py")
+                  / "titan_hcl" / "module_catalog.py")
     text = plugin_src.read_text()
     # Find the backup ModuleSpec block and confirm rss_limit_mb=500
     # appears in the same registration call.
