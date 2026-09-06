@@ -445,6 +445,22 @@ class EngramStore:
     ):
         self._graph = graph
         self._writer = outer_memory_writer
+        # ── Spine-export dirty flag (BUG-SPINE-EXPORT-READ-DEGRADES-…-20260826) ──
+        # The export is three UNBOUNDED scans of the Engram node table + both
+        # composition-edge tables, ON the single writer thread. Measured on
+        # mainnet T1 2026-09-06 at N=22,472 concepts: mean 21.5 s per pass, max
+        # 54.2 s, 93.8% of all export time, an 8.6% writer-blocked duty cycle in
+        # 17-54 s blocks. Everything else queues behind it (observed live as
+        # `submit_sync(READ) MISSED ITS DEADLINE after 30.0s`).
+        #
+        # A periodic full regeneration of a near-static artifact is the wrong
+        # shape, so the pass is driven by CHANGE instead of by a timer. Starts
+        # TRUE: after a restart the on-disk snapshot may be missing or stale, and
+        # a store that never mutates must still publish once.
+        self._spine_dirty: bool = True
+        #: rows in the snapshot currently on disk — returned verbatim on a
+        #: skipped pass so telemetry never reports 0 for a valid snapshot.
+        self._spine_last_rows: int = 0
         # Single-writer-thread (Option C): the Kuzu spine graph is touched only
         # on the one SynthesisWriter thread (the @on_writer methods below) —
         # consolidation writes, recompute exports, and fork-gc prunes can no
@@ -560,6 +576,8 @@ class EngramStore:
             anchor_tx=tx_hash, created_at=self._clock(),
             domain_hint=domain_hint, created_epoch=float(created_epoch or 0.0),
         )
+        if created:
+            self.mark_spine_dirty()
         if not created:
             # Pre-existing row at v=1 — surfaces a logic error in the
             # caller (P4.G must dedup before calling create_concept).
@@ -679,6 +697,8 @@ class EngramStore:
             anchor_tx=tx_hash, created_at=self._clock(),
             domain_hint=domain_hint,
         )
+        if created:
+            self.mark_spine_dirty()
         if not created:
             logger.warning(
                 "[EngramStore] bump_version(%s,v%d) found existing row "
@@ -714,11 +734,14 @@ class EngramStore:
         out to also derive from a concept already in the graph but not
         listed in derivation_evidence at bump time). Direction semantics
         match `TitanKnowledgeGraph.spine_add_composition_edge`."""
-        return self._graph.spine_add_composition_edge(
+        _ok = self._graph.spine_add_composition_edge(
             from_concept[0], from_concept[1],
             to_concept[0], to_concept[1],
             direction=direction,
         )
+        if _ok:
+            self.mark_spine_dirty()
+        return _ok
 
     @on_writer
     def recompute_groundedness(
@@ -757,6 +780,7 @@ class EngramStore:
         )
         if not updated:
             return 0.0
+        self.mark_spine_dirty()
         return new_value
 
     @on_writer
@@ -788,6 +812,8 @@ class EngramStore:
             swallow_warn(f'[EngramStore] decay_groundedness({concept_id} v{version}) soft-fail', e,
                          key="synthesis.engram_store.decay_groundedness_v_soft_fail", throttle=100)
             return 0.0
+        if updated:
+            self.mark_spine_dirty()
         return new_value if updated else 0.0
 
     @on_writer(READ)
@@ -881,7 +907,10 @@ class EngramStore:
         try:
             _res = self._db_writer.submit_batch(
                 pending,
-                apply=lambda rows: self._graph.spine_update_groundedness_bulk(rows),
+                apply=lambda rows: (
+                    self._graph.spine_update_groundedness_bulk(rows),
+                    self.mark_spine_dirty(),
+                )[0],
                 op_class=WRITE,
                 label="EngramStore.recompute_population_groundedness",
             ).result(timeout=SYNTHESIS_WRITER_BATCH_DEADLINE_S)
@@ -983,6 +1012,7 @@ class EngramStore:
                 if self._graph.spine_set_domain_hint(
                         r["concept_id"], int(r["version"]), dh):
                     n += 1
+                    self.mark_spine_dirty()
             except Exception as e:
                 logger.warning(
                     "[EngramStore] backfill_domain_hints: set %s v%s failed: %s",
@@ -1021,6 +1051,49 @@ class EngramStore:
         return n
 
     # ── Snapshot export (cross-process read surface — FU-1) ──────────
+
+    # ── Spine-export change tracking ────────────────────────────────────
+    # `EngramStore` is the SOLE caller of every graph mutator the export reads
+    # (`spine_create_concept_node`, `spine_update_groundedness`,
+    # `spine_update_groundedness_bulk`, `spine_add_composition_edge`,
+    # `spine_set_domain_hint`) — verified 2026-09-06 by grep across titan_hcl/,
+    # and consistent with G21 single-writer. That is what makes a flag here
+    # sufficient rather than merely convenient.
+
+    def mark_spine_dirty(self) -> None:
+        """Record that the exported view of the spine has changed.
+
+        Called by every mutation the export can observe. Over-marking is SAFE
+        (one redundant export); under-marking is a silently stale cross-process
+        snapshot, so when in doubt, mark.
+        """
+        self._spine_dirty = True
+
+    def mark_spine_clean(self) -> None:
+        """Clear the flag. ⚠️ Only ever call this BEFORE reading the rows —
+        see `begin_spine_export`."""
+        self._spine_dirty = False
+
+    def spine_needs_export(self) -> bool:
+        """True when a mutation has landed since the last export began.
+
+        Cheap and side-effect-free: it must never touch the graph, or the check
+        would cost what it is trying to avoid.
+        """
+        return bool(self._spine_dirty)
+
+    def begin_spine_export(self) -> None:
+        """🔒 Clear the flag BEFORE the rows are read. Never after.
+
+        Clearing afterwards would wipe any mutation that landed *during* the
+        export, and that change would not reach the snapshot until some later,
+        unrelated write dirtied the flag again — a silently stale snapshot,
+        strictly worse than an expensive fresh one. Clearing first means a
+        concurrent mutation re-dirties and the next pass re-exports: at worst one
+        redundant export, never a lost one. (Same ordering argument as INV-DISK-1:
+        release before deciding.)
+        """
+        self._spine_dirty = False
 
     @on_writer(READ)
     def _fetch_spine_export_rows(self) -> tuple:
@@ -1112,6 +1185,21 @@ class EngramStore:
         so the api endpoint can distinguish "spine empty" from "snapshot
         missing".
         """
+        # ── Change-driven: skip the whole pass when nothing has mutated ──
+        # This is the 8.6% writer-blocked duty cycle, removed rather than made
+        # cheaper. `spine_needs_export()` touches no handle, so the check itself
+        # costs nothing on the writer. Returns the LAST known row count so the
+        # caller's telemetry stays truthful about the snapshot on disk (which is
+        # still valid — that is the whole point of skipping).
+        if not self.spine_needs_export():
+            logger.debug(
+                "[EngramStore] export_snapshot skipped — spine unchanged since "
+                "the last export (%d rows on disk)", self._spine_last_rows)
+            return self._spine_last_rows
+        # 🔒 Clear BEFORE the read, never after — a mutation landing mid-export
+        # must re-dirty and be picked up next pass, not be wiped by the clear.
+        self.begin_spine_export()
+
         # ── the handle op, and ONLY the handle op, on the writer thread ──
         concepts_raw, from_raw, into_raw = self._fetch_spine_export_rows()
 
@@ -1239,6 +1327,9 @@ class EngramStore:
             except OSError:
                 pass
             return 0
+        # Remember what is on disk so a later SKIPPED pass reports the real
+        # count rather than 0 (a skip means the snapshot is still valid).
+        self._spine_last_rows = len(concepts)
         return len(concepts)
 
     @on_writer
@@ -1383,6 +1474,8 @@ class EngramStore:
                 from_concept_id, from_version, parent_id, parent_ver,
                 direction="from",
             )
+            if ok_from:
+                self.mark_spine_dirty()
             ok_into = self._graph.spine_add_composition_edge(
                 parent_id, parent_ver, from_concept_id, from_version,
                 direction="into",
