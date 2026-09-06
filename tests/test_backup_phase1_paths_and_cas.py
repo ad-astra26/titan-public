@@ -107,11 +107,32 @@ def test_config_toml_backup_gate(tmp_path, monkeypatch, flag, expected):
     [backup].backup_config_toml is true (default false). PERSONALITY_PATHS are
     cwd-relative, so build a minimal tree with just config.toml present."""
     import tarfile
+    import titan_hcl.logic.backup as _backup_mod
     (tmp_path / "titan_hcl").mkdir()
     (tmp_path / "titan_hcl" / "config.toml").write_text('[api]\ninternal_key = ""\n')
     monkeypatch.chdir(tmp_path)
-    full_config = {} if flag is None else {"backup": {"backup_config_toml": flag}}
-    rb = RebirthBackup(network_client=None, titan_id="T1", full_config=full_config)
+
+    # The gate reads `get_params("backup")` (backup.py:795), NOT the constructor's
+    # `full_config`. And `get_params` falls back to `_bootstrap_merge`, which resolves
+    # titan_params.toml/config.toml relative to the REPO's titan_hcl/ package dir — not to
+    # cwd. So this test previously drove the flag through TWO channels the product never
+    # reads (`full_config`, and a config.toml under tmp_path) and silently measured the
+    # repo's own config instead: the True case could only pass on a checkout that happened
+    # to enable it. Patch the actual reader.
+    _real_get_params = _backup_mod.get_params
+
+    def _fake_get_params(section):
+        if section == "backup":
+            base = dict(_real_get_params("backup") or {})
+            if flag is None:
+                base.pop("backup_config_toml", None)   # absent → default opt-OUT
+            else:
+                base["backup_config_toml"] = flag
+            return base
+        return _real_get_params(section)
+
+    monkeypatch.setattr(_backup_mod, "get_params", _fake_get_params)
+    rb = RebirthBackup(network_client=None, titan_id="T1")
     out = tmp_path / "personality.tar.gz"
     rb.create_personality_archive(output_path=str(out), arweave_tier=False)
     with tarfile.open(out, "r:gz") as t:

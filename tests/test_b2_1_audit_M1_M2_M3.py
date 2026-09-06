@@ -61,9 +61,17 @@ def test_bus_worker_adopt_request_dst_is_guardian():
                  if c.args and c.args[0].get("type") == "BUS_WORKER_ADOPT_REQUEST"]
     assert len(published) == 1
     req = published[0]
-    assert req["dst"] == "guardian", (
-        f"BUS_WORKER_ADOPT_REQUEST dst must be 'guardian' so shadow Guardian's "
-        f"_process_guardian_messages can handle it; got {req['dst']!r}"
+    # D-SPEC-151 (v1.85.0) split the overloaded "guardian" name BY OWNER:
+    #   liveness (HEARTBEAT/READY/CRASHED/PEER_DIED) -> guardian_hcl
+    #   ALL spawn-side execution (start/stop/restart/reload/ADOPT + admin QUERY)
+    #       -> titan_hcl via dst="guardian_hcl_lifecycle"
+    # This assertion encoded the PRE-split world, so it failed against code that
+    # implements the ratified contract. SPEC is truth and code implements it — the
+    # test follows both, it does not outrank them. (The consumer is the lifecycle
+    # subscriber, which handles RELOAD/ADOPT/QUERY.)
+    assert req["dst"] == "guardian_hcl_lifecycle", (
+        f"BUS_WORKER_ADOPT_REQUEST dst must be 'guardian_hcl_lifecycle' per D-SPEC-151 "
+        f"(spawn-side execution is owned by titan_hcl, not guardian_hcl); got {req['dst']!r}"
     )
     assert req["src"] == "body"
     assert req["payload"]["name"] == "body"

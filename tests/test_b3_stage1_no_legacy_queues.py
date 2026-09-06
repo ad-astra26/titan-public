@@ -138,26 +138,34 @@ def test_setup_worker_bus_raises_when_queues_none_and_fallback(monkeypatch):
     monkeypatch.setenv("PYTHONPATH", "")  # noqa  (just to exercise monkeypatch)
     fake_env = {}  # explicitly empty
 
-    with pytest.raises(RuntimeError, match="must succeed in socket mode"):
+    # The BEHAVIOUR is intact — it still raises. Only the message moved when D8-2
+    # (2026-05-16) retired the mp.Queue fallback and the error grew to name WHICH env
+    # vars are missing. Match on the stable half (the requirement), not on prose that
+    # will keep improving; an over-specific regex turns every message improvement into
+    # a red test, which is how tests come to be seen as an obstacle.
+    with pytest.raises(RuntimeError, match="requires bus-socket env vars"):
         setup_worker_bus("test_worker", None, None, env=fake_env)
 
 
-def test_setup_worker_bus_legacy_fallback_with_real_queues_returns_them(monkeypatch):
-    """Inverse case: legacy mode (no broker, real mp.Queue passed) —
-    fallback returns the queues unchanged. Behavior preserved for
-    non-microkernel-v2 callers (tests, legacy fallback)."""
+def test_setup_worker_bus_refuses_even_when_real_queues_are_passed(monkeypatch):
+    """The mp.Queue legacy fallback is RETIRED (D8-2, 2026-05-16) — passing real queues
+    must NOT resurrect it.
+
+    This test previously asserted the opposite: that real queues are returned unchanged.
+    That was correct before D8-2 and became a **shim keeping a deleted design alive** —
+    the one place in the tree still insisting the legacy transport works. Per
+    `feedback_no_shim_old_path_must_be_deleted`, a retired path's test is inverted to
+    pin the RETIREMENT, not deleted: the valuable assertion is that the fallback cannot
+    come back by accident, and passing real queues is exactly how it would.
+    """
     from titan_hcl.core.worker_bus_bootstrap import setup_worker_bus
 
     fake_env = {}  # no socket env vars
     real_recv = multiprocessing.Queue()
     real_send = multiprocessing.Queue()
 
-    rq, sq, client = setup_worker_bus(
-        "legacy_worker", real_recv, real_send, env=fake_env,
-    )
-    assert rq is real_recv
-    assert sq is real_send
-    assert client is None
+    with pytest.raises(RuntimeError, match="requires bus-socket env vars"):
+        setup_worker_bus("legacy_worker", real_recv, real_send, env=fake_env)
 
 
 # ── Integration sanity ─────────────────────────────────────────────────────
