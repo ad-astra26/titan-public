@@ -215,14 +215,22 @@ def test_synthesis_worker_imports_p8_components():
     assert "SkillVerifier" in src
     assert "LLMJudge" in src
     assert "ProceduralMiner" in src
-    assert "_maybe_run_llm_judge_async" in src
-    assert "_maybe_run_procedural_miner_async" in src
-    # Wiring call order: judge before miner
-    judge_idx = src.find("_maybe_run_llm_judge_async(dream_start_ts)")
-    miner_idx = src.find("_maybe_run_procedural_miner_async(dream_start_ts)")
-    assert judge_idx > 0
-    assert miner_idx > 0
-    assert judge_idx < miner_idx, "judge must dispatch before miner per INV-Syn-21"
+    # The two separate dispatchers (_maybe_run_llm_judge_async +
+    # _maybe_run_procedural_miner_async) were consolidated into ONE dream-pass
+    # sequence. The symbols this test used to require no longer exist — but the
+    # INVARIANT they encoded does, so assert THAT instead of the old names:
+    # INV-Syn-21, the judge scores the tool-call window BEFORE the miner reads it.
+    assert "_maybe_run_dream_passes_async" in src
+    seq_idx = src.find("def _run_dream_sequence()")
+    assert seq_idx > 0, "the dream-pass sequence is gone — the passes are unwired"
+    seq = src[seq_idx:]
+    judge_idx = seq.find("llm_judge.score_window(")
+    miner_idx = seq.find("miner.mine(")
+    if miner_idx < 0:
+        miner_idx = seq.find("procedural_miner")
+    assert judge_idx > 0, "the LLM judge is no longer dispatched in the dream sequence"
+    assert miner_idx > 0, "the procedural miner is no longer dispatched in the dream sequence"
+    assert judge_idx < miner_idx, "judge must run before miner per INV-Syn-21"
 
 
 def test_synthesis_worker_imports_chain_content_hash_reader():

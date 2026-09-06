@@ -69,7 +69,10 @@ def test_plugin_compat_properties_delegate_to_kernel(plugin, kernel):
     """Every compat @property returns the kernel's same object."""
     assert plugin.bus is kernel.bus
     assert plugin.guardian is kernel.guardian
-    assert plugin.state_register is kernel.state_register
+    # `state_register` is NOT asserted: the property was RETIRED by RFP_g18 §7.B
+    # (2026-06-22) — trinity STATE is read from SHM via ShmReaderBank, not from a
+    # plugin-held register. Asserting a delegation that no longer exists tested
+    # the retirement, not the split.
     assert plugin.registry_bank is kernel.registry_bank
     assert plugin.soul is kernel.soul  # both may be None in limbo
     assert plugin.network is kernel.network

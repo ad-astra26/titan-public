@@ -167,11 +167,27 @@ class TestLegacyEmitXCatalystNoOp:
 
 
 class TestSpecV1100Contract:
-    def test_spec_changelog_has_v1100_row(self):
+    """The D-SPEC-66 contract, asserted against the SPEC FAMILY — not one file.
+
+    ⚠️ These assertions used to read `SPEC_titan_architecture.md` only, and both
+    went red without any contract changing: the changelog was extracted to
+    `SPEC_changelog.md` (2026-06-01, to lean the main SPEC) and the §8.7 bus
+    table to `SPEC_bus_catalog.md`. Splitting the SPEC into modules is a
+    deliberate, recurring operation, so a test pinned to one filename breaks on
+    the next extraction and reads as a lost invariant. The invariant is that the
+    fact is IN THE SPEC — the family is the unit.
+    """
+
+    @staticmethod
+    def _spec_family_text() -> str:
         from pathlib import Path
-        spec_path = (Path(__file__).parent.parent
-                     / "titan-docs" / "specs" / "SPEC_titan_architecture.md")
-        src = spec_path.read_text(encoding="utf-8")
+        specs = (Path(__file__).parent.parent / "titan-docs" / "specs")
+        files = sorted(specs.glob("*.md"))
+        assert len(files) > 3, f"SPEC family not found under {specs}"
+        return "\n".join(f.read_text(encoding="utf-8") for f in files)
+
+    def test_spec_changelog_has_v1100_row(self):
+        src = self._spec_family_text()
         assert "v1.11.0 (MINOR)" in src, "SPEC v1.11.0 Changelog row missing"
         assert "D-SPEC-66" in src, "D-SPEC-66 entry missing"
         assert ("**6 catalyst-producer migrations close D8-3 "
@@ -191,26 +207,25 @@ class TestSpecV1100Contract:
         import re
         m = re.search(
             r"^spec_version:\s*1\.(\d+)\.(\d+)\s*$", src, re.MULTILINE)
-        assert m is not None, "SPEC frontmatter spec_version not parseable"
+        assert m, "spec_version frontmatter not found"
         minor = int(m.group(1))
         assert minor >= 11, (
             f"SPEC frontmatter spec_version 1.{minor}.* below required "
             f"v1.11.x for D-SPEC-66 — closure regression")
 
     def test_spec_section_87_has_social_catalyst_row(self):
-        """SPEC §8.7 must include the NEW SOCIAL_CATALYST table row
-        (was previously narrative-only)."""
-        from pathlib import Path
-        spec_path = (Path(__file__).parent.parent
-                     / "titan-docs" / "specs" / "SPEC_titan_architecture.md")
-        src = spec_path.read_text(encoding="utf-8")
+        """The SOCIAL_CATALYST bus-table row exists with its full producer set."""
+        src = self._spec_family_text()
         assert "| `SOCIAL_CATALYST` | P2 | none |" in src, (
-            "§8.7 SOCIAL_CATALYST table row missing")
-        # Producer set must include all 5 producers
-        for producer in ("backup_worker", "cognitive_worker",
+            "SOCIAL_CATALYST bus-table row missing from the SPEC family")
+        # The producer set, as CORRECTED by the v1.11.1 PATCH: the anchor
+        # producer is agency_worker (logic/agency/helpers/memo_inscribe.py),
+        # NOT backup_worker as the rFP originally stated. This test used to
+        # require the stale name.
+        for producer in ("agency_worker", "cognitive_worker",
                          "social_worker", "meditation_worker",
                          "expression_worker"):
-            assert producer in src
+            assert producer in src, f"producer {producer} missing from the row"
 
     def test_plan_doc_exists(self):
         """Post-D8-3 (2026-05-16): PLAN was moved to titan-docs/finished/

@@ -148,12 +148,13 @@ class TestProxyHygiene(unittest.TestCase):
             src, r"asyncio\.to_thread\(\s*self\._bus\.request\b",
             "assessment_proxy still uses to_thread(self._bus.request)")
 
-    def test_rl_proxy_uses_request_async(self):
-        src = self._read("titan_hcl/proxies/rl_proxy.py")
-        self.assertIn("self._bus.request_async(", src)
-        self.assertNotRegex(
-            src, r"asyncio\.to_thread\(\s*self\._bus\.request\b",
-            "rl_proxy still uses to_thread(self._bus.request)")
+    # test_rl_proxy_uses_request_async DELETED 2026-09-06: `proxies/rl_proxy.py`
+    # was removed with the offline-RL/torch subsystem (f8e5ba5d1, "P1: retire
+    # gatekeeper + offline-RL/torch subsystem"). The test read the file by path
+    # and died with FileNotFoundError. Every proxy that still EXISTS is covered
+    # by test_no_proxy_uses_to_thread_for_bus_request below, which globs the
+    # directory instead of naming files — so nothing is lost, and a future proxy
+    # is covered without anyone remembering to add a per-file test.
 
     def test_no_proxy_uses_to_thread_for_bus_request(self):
         """Project-wide invariant: no proxy may use

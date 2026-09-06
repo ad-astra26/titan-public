@@ -503,23 +503,39 @@ def test_apply_external_nudge_payload_applies_nudge(tmp_path):
     assert nm.modulators["DA"].level > initial_da
 
 
-def test_apply_external_nudge_skips_under_developmental_age(tmp_path):
-    """Developmental gate at 0.1 — pre-0.1 nudges are suppressed."""
+def test_external_nudge_is_applied_regardless_of_developmental_age(tmp_path):
+    """The developmental-age gate is GONE, and this test asserts its absence.
+
+    It previously asserted the opposite — that `developmental_age < 0.1`
+    suppressed the nudge. That gate was REMOVED 2026-06-16 (Maker-directed,
+    documented in `neuromodulator.apply_external_nudge`) because it read maturity
+    from `read_pi_heartbeat()`, which does not carry `developmental_age` at all:
+    the value was ALWAYS 0.0, so the gate silently suppressed EVERY external
+    nudge fleet-wide — the whole Affective Grounding Loop included. Events never
+    moved emot, and the test that should have caught it was asserting the bug.
+
+    Runaway is regulated by the native metabolic→sleep→neuromod homeostat
+    (INV-AFF-NO-BACKSTOP) plus the per-call clamp, not by this gate. The kwarg is
+    still accepted for caller back-compat and is unused.
+    """
     from titan_hcl.modules.neuromod_worker import _apply_external_nudge_payload
 
     nm = NeuromodulatorSystem(data_dir=str(tmp_path / "nm_q7_devgate"))
     nm.modulators["DA"].level = 0.5
-    initial_da = nm.modulators["DA"].level
 
     payload = {
         "nudge_map": {"DA": 0.9},
         "max_delta": 0.1,
-        "developmental_age": 0.05,  # below 0.1 gate
+        "developmental_age": 0.05,   # would have suppressed under the old gate
         "source": "premature",
     }
-    _apply_external_nudge_payload(nm, payload)
-    # DA unchanged — developmental gate suppressed the nudge.
-    assert nm.modulators["DA"].level == initial_da
+    assert _apply_external_nudge_payload(nm, payload) is True
+    # Pulled TOWARD the target (0.9) by at most max_delta.
+    assert nm.modulators["DA"].level > 0.5, (
+        "an external nudge with a low developmental_age must still land — "
+        "re-introducing that gate re-breaks the Affective Grounding Loop")
+    assert nm.modulators["DA"].level <= 0.5 + 0.1 + 1e-9, (
+        "the per-call clamp is the real safety bound and must still hold")
 
 
 def test_apply_external_nudge_handles_empty_nudge_map(tmp_path):

@@ -60,8 +60,12 @@ from titan_hcl.api.chat import ChatRequest, chat_stream
 
 class _FakeProxy:
     """Stand-in AgnoProxy yielding a realistic non-verifiable-turn stream."""
+    # Mirrors AgnoProxy.chat_stream — `ip_hash` was added to the real signature
+    # and this fake was not updated, so the relay raised TypeError and the SSE
+    # stream emitted `event: error` instead of the B4 contract. Defaulted, so a
+    # future kwarg addition fails loudly here rather than as a relay error.
     async def chat_stream(self, message, user_id, session_id, channel,
-                          is_maker, claims_sub):
+                          is_maker, claims_sub, ip_hash=""):
         yield {"request_id": "x", "phase": "reasoning",
                "detail": "weighing it", "chunk": "", "done": False}
         yield {"request_id": "x", "chunk": "Sovereignty is ", "done": False}
