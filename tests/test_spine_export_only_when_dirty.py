@@ -54,13 +54,23 @@ class _FakeGraph:
         return _C()
 
 
+class _InlineWriterBase:
+    def submit_sync(self, fn, op_class=None, label=None):
+        return fn()
+
+
 def _store(tmp_path):
-    """An EngramStore with the writer bypassed — @on_writer ops run inline."""
+    """An EngramStore built through the REAL __init__.
+
+    ⚠️ This used __new__ and hand-set only the two attributes it happened to
+    need. When the store later grew `_spine_dirty_pks`, every test here broke —
+    a fixture that mirrors __init__ has to be remembered twice and silently
+    drifts. Construct the real thing.
+    """
     from titan_hcl.synthesis.engram_store import EngramStore
 
-    st = EngramStore.__new__(EngramStore)
-    st._graph = _FakeGraph()
-    st._spine_dirty = True
+    st = EngramStore(_FakeGraph(), _InlineWriterBase())
+    st._db_writer = None
     return st
 
 
@@ -129,12 +139,8 @@ def test_a_mutation_DURING_the_export_is_not_lost(tmp_path):
             return super()._conn_execute(*a, **kw)
 
     ref: list = []
-    st = EngramStore.__new__(EngramStore)
-    st._graph = _MutatingGraph(ref)
-    st._writer = _InlineWriter()
+    st = EngramStore(_MutatingGraph(ref), _InlineWriter())
     st._db_writer = None
-    st._spine_dirty = True
-    st._spine_last_rows = 0
     st._clock = lambda: 0.0
     ref.append(st)
 
@@ -179,7 +185,12 @@ def test_every_export_relevant_mutator_marks_the_spine_dirty():
     for fn in [n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)]:
         body = ast.unparse(fn)
         if any(f".{m}(" in body for m in mutators):
-            if "mark_spine_dirty" not in body:
+            # Either mark is valid: `mark_spine_dirty` for a STRUCTURAL change
+            # (rebuild required) or `mark_spine_row_dirty` for a value-only
+            # change to an existing row (patchable). What is NOT acceptable is
+            # neither — that is a mutation the snapshot never learns about.
+            if ("mark_spine_dirty" not in body
+                    and "mark_spine_row_dirty" not in body):
                 missing.append(fn.name)
     assert not missing, (
         f"these EngramStore methods mutate the spine and never mark it dirty: "
@@ -197,9 +208,9 @@ def test_export_snapshot_skips_the_scan_when_clean(tmp_path):
     """
     from titan_hcl.synthesis.engram_store import EngramStore
 
-    st = EngramStore.__new__(EngramStore)
-    st._graph = _FakeGraph()
-    st._spine_dirty = False
+    st = EngramStore(_FakeGraph(), _InlineWriterBase())
+    st._db_writer = None
+    st.mark_spine_clean()
     st._spine_last_rows = 4242
 
     out = EngramStore.export_snapshot(st, str(tmp_path / "spine.json"))
@@ -224,12 +235,8 @@ def test_export_snapshot_runs_and_clears_when_dirty(tmp_path):
         def submit_sync(self, fn, op_class=None, label=None):
             return fn()
 
-    st = EngramStore.__new__(EngramStore)
-    st._graph = _FakeGraph()
-    st._writer = _InlineWriter()
+    st = EngramStore(_FakeGraph(), _InlineWriter())
     st._db_writer = None
-    st._spine_dirty = True
-    st._spine_last_rows = 0
     st._clock = lambda: 0.0
 
     EngramStore.export_snapshot(st, str(tmp_path / "spine.json"))

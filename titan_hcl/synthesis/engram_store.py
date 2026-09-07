@@ -101,6 +101,12 @@ def _atomic_write_json(path: str, payload: dict) -> bool:
 #: change?" a meaningful question — currently MEASURED, not acted on.
 _GROUNDEDNESS_EPSILON = 1e-4
 
+#: Incremental spine exports allowed before a FULL rebuild re-anchors the
+#: snapshot. A patch-maintained artifact can drift from its source silently;
+#: this bounds that drift in TIME rather than trusting it never happens.
+#: 20 x ~1 min export cadence => a full rebuild at least every ~20 min.
+SPINE_REANCHOR_EVERY = 20
+
 _EXPORT_YIELD_EVERY = 256    # rows between GIL yields
 _EXPORT_YIELD_S = 0.0005     # tiny sleep — guarantees a GIL-release window
 
@@ -458,6 +464,10 @@ class EngramStore:
         # TRUE: after a restart the on-disk snapshot may be missing or stale, and
         # a store that never mutates must still publish once.
         self._spine_dirty: bool = True
+        #: Named rows whose VALUES changed — patchable by primary key (indexed).
+        self._spine_dirty_pks: set[str] = set()
+        #: Incremental exports since the last full rebuild (re-anchor budget).
+        self._spine_incr_since_full: int = 0
         #: rows in the snapshot currently on disk — returned verbatim on a
         #: skipped pass so telemetry never reports 0 for a valid snapshot.
         self._spine_last_rows: int = 0
@@ -780,7 +790,10 @@ class EngramStore:
         )
         if not updated:
             return 0.0
-        self.mark_spine_dirty()
+        # Value-only change to a row that already exists → PATCHABLE. Naming the
+        # row is what lets the export fetch it by indexed pk instead of scanning
+        # all 22,472. A structural change must use mark_spine_dirty() instead.
+        self.mark_spine_row_dirty(concept_id, version)
         return new_value
 
     @on_writer
@@ -813,7 +826,7 @@ class EngramStore:
                          key="synthesis.engram_store.decay_groundedness_v_soft_fail", throttle=100)
             return 0.0
         if updated:
-            self.mark_spine_dirty()
+            self.mark_spine_row_dirty(concept_id, version)
         return new_value if updated else 0.0
 
     @on_writer(READ)
@@ -1073,6 +1086,58 @@ class EngramStore:
         """Clear the flag. ⚠️ Only ever call this BEFORE reading the rows —
         see `begin_spine_export`."""
         self._spine_dirty = False
+        self._spine_dirty_pks.clear()
+
+    def mark_spine_row_dirty(self, concept_id: str, version: int) -> None:
+        """Record that ONE existing row's values changed — patchable.
+
+        Use only where the row already exists in the snapshot. Anything changing
+        the snapshot's SHAPE (a new concept, a version bump, a new composition
+        edge) must call `mark_spine_dirty()` instead: a patch merges changed rows
+        into the previous file and can never ADD a row it has never seen.
+        """
+        try:
+            self._spine_dirty_pks.add(
+                self._graph._spine_pk(concept_id, int(version)))
+        except Exception as _pk_err:  # noqa: BLE001
+            # Cannot name the row → fall back to the safe, expensive answer.
+            # ⚠️ LOUD on purpose. A silent fallback here would degrade every
+            # incremental export to a full 22k-row scan while every surrounding
+            # check still reported success — the exact shape this arc keeps
+            # finding. If this fires, incremental export is OFF, not merely slow.
+            if not getattr(self, "_spine_pk_warned", False):
+                self._spine_pk_warned = True
+                logger.warning(
+                    "[EngramStore] cannot build a spine PK (%s) — incremental "
+                    "export is DISABLED, every pass falls back to a full scan",
+                    _pk_err)
+            self.mark_spine_dirty()
+
+    def spine_dirty_pks(self) -> set:
+        return set(self._spine_dirty_pks)
+
+    def spine_export_mode(self) -> str:
+        """"full" | "incremental" | "none" — decided, never guessed.
+
+        FULL wins whenever both apply: a structural change in the window must
+        never be downgraded to a patch because a value update also happened. FULL
+        also wins once the re-anchor budget is spent, so a patch-maintained
+        snapshot cannot drift indefinitely.
+        """
+        if self._spine_dirty:
+            return "full"
+        if self._spine_incr_since_full >= SPINE_REANCHOR_EVERY:
+            return "full"
+        if self._spine_dirty_pks:
+            return "incremental"
+        return "none"
+
+    def note_spine_exported(self, mode: str) -> None:
+        """Record a completed export so the re-anchor budget stays honest."""
+        if mode == "full":
+            self._spine_incr_since_full = 0
+        elif mode == "incremental":
+            self._spine_incr_since_full += 1
 
     def spine_needs_export(self) -> bool:
         """True when a mutation has landed since the last export began.
@@ -1080,7 +1145,7 @@ class EngramStore:
         Cheap and side-effect-free: it must never touch the graph, or the check
         would cost what it is trying to avoid.
         """
-        return bool(self._spine_dirty)
+        return self.spine_export_mode() != "none"
 
     def begin_spine_export(self) -> None:
         """🔒 Clear the flag BEFORE the rows are read. Never after.
@@ -1094,6 +1159,44 @@ class EngramStore:
         release before deciding.)
         """
         self._spine_dirty = False
+
+    @on_writer(READ)
+    def _fetch_spine_rows_by_pk(self, pks: list) -> list:
+        """Fetch ONLY the named rows, by the table's one indexed column.
+
+        `pk` is the Engram table's `PRIMARY KEY` (Kuzu 0.11 has no composite PK,
+        so it is a synthetic `<concept_id>:v<version>`). It is the ONLY indexed
+        column — which is why the dirty set is keyed on it and why filtering on
+        `version` was rejected: an unindexed predicate still scans all 22,472
+        rows and reduces only what is RETURNED, not the cost.
+
+        Same 12 columns and the same GIL-yield discipline as the full scan, so a
+        patched row is byte-for-byte what a rebuild would have produced.
+        """
+        out: list = []
+        if not pks:
+            return out
+        try:
+            qr = self._graph._conn.execute(
+                "MATCH (c:Engram) WHERE c.pk IN $pks "
+                "RETURN c.concept_id, c.version, c.name, c.memory_type, "
+                "c.groundedness, c.anchor_tx, c.created_at, c.axis_used, "
+                "c.axis_verified, c.axis_felt, c.axis_fluent, c.domain_hint",
+                {"pks": list(pks)},
+            )
+            _yi = 0
+            while qr.has_next():
+                out.append(qr.get_next())
+                _yi += 1
+                if _yi % _EXPORT_YIELD_EVERY == 0:
+                    time.sleep(_EXPORT_YIELD_S)
+        except Exception as e:  # noqa: BLE001
+            logger.warning(
+                "[EngramStore] incremental spine fetch failed (%s) — the caller "
+                "MUST fall back to a full rebuild rather than ship a stale patch",
+                e)
+            return None          # ← sentinel: caller falls back to full
+        return out
 
     @on_writer(READ)
     def _fetch_spine_export_rows(self) -> tuple:
@@ -1154,6 +1257,121 @@ class EngramStore:
             edges[rel] = bucket
         return concepts_raw, edges["COMPOSED_FROM"], edges["COMPOSED_INTO"]
 
+    @staticmethod
+    def _spine_row_to_concept(row) -> dict:
+        """The ONE row→snapshot-dict mapping.
+
+        Both the full rebuild and the incremental patch go through this. When it
+        lived only inside the full path, the patch grew a second, subtly
+        different copy (no float()/int() coercion, no None-defaults) and produced
+        rows that LOOKED right and were not equal to a rebuild's. A load-bearing
+        fact with two definitions already has a bug waiting.
+        """
+        return {
+            "concept_id": row[0],
+            "version": int(row[1]),
+            "name": row[2],
+            "memory_type": row[3],
+            "groundedness": float(row[4]),
+            "anchor_tx": row[5],
+            "created_at": float(row[6]),
+            # The 4 decomposed grounding axes (§7.D), visible on the API.
+            "axis_used": float(row[7]) if row[7] is not None else 0.0,
+            "axis_verified": float(row[8]) if row[8] is not None else 0.0,
+            "axis_felt": float(row[9]) if row[9] is not None else 0.0,
+            "axis_fluent": float(row[10]) if row[10] is not None else 0.0,
+            # §7.F advisory domain hint (free-text; "" when unset).
+            "domain_hint": row[11] if row[11] is not None else "",
+        }
+
+    def _export_snapshot_patched(self, snapshot_path: str, pks: list):
+        """Merge only the changed rows into the previous snapshot.
+
+        Returns the new row count, or **None** to mean *"I could not do this
+        safely — rebuild instead."* Every failure path returns None rather than
+        writing something partial: a silently stale snapshot is the failure mode
+        this whole arc keeps meeting, and it is strictly worse than an expensive
+        correct one.
+
+        Safe here ONLY because the exported node set is append/update-only —
+        nothing in the graph layer `DETACH DELETE`s an `Engram` (verified
+        2026-09-07; `tests/test_spine_incremental_export.py` fails if a delete
+        path is ever added). A patch can never notice a row that vanished.
+        """
+        import json as _json
+        import os as _os
+
+        # ⚠️ NARROW on purpose. The first version of this caught bare `Exception`
+        # around the load — and `json` was not imported in this module, so every
+        # patch raised NameError, was swallowed, and silently declined to a full
+        # rebuild. It "worked" and did nothing, which is the exact defect class
+        # this fix exists to remove, committed inside the fix itself. Only a
+        # genuinely absent/corrupt snapshot may be handled here; a programming
+        # error must surface.
+        try:
+            with open(snapshot_path, "r", encoding="utf-8") as fh:
+                prev = _json.load(fh)
+        except (OSError, ValueError):   # missing / unreadable / not JSON
+            return None
+        if not isinstance(prev, dict) or not isinstance(prev.get("concepts"), list):
+            return None
+
+        rows = self._fetch_spine_rows_by_pk(pks)
+        if rows is None:                      # the read itself failed
+            return None
+
+        changed: dict = {}
+        for row in rows:
+            try:
+                mapped = self._spine_row_to_concept(row)
+                changed[(str(mapped["concept_id"]), mapped["version"])] = mapped
+            except Exception:  # noqa: BLE001 — shape drift ⇒ rebuild
+                return None
+
+        # A dirty pk with no row back means the row is NOT in the graph — either
+        # it never landed or the shape changed under us. Either way a patch would
+        # be guessing, so decline.
+        if len(changed) != len(pks):
+            logger.info(
+                "[EngramStore] patch declined — %d dirty pk(s) but %d row(s) "
+                "returned; rebuilding to stay truthful", len(pks), len(changed))
+            return None
+
+        out = []
+        replaced = 0
+        for c in prev["concepts"]:
+            key = (str(c.get("concept_id")), int(c.get("version", 0)))
+            if key in changed:
+                out.append(changed.pop(key)); replaced += 1
+            else:
+                out.append(c)
+        if changed:
+            # A changed row that is not in the previous snapshot is a NEW row —
+            # structural, and this path must not invent it.
+            logger.info(
+                "[EngramStore] patch declined — %d changed row(s) absent from "
+                "the previous snapshot (structural change); rebuilding",
+                len(changed))
+            return None
+
+        prev["concepts"] = out
+        prev["exported_at"] = self._clock()
+        tmp = snapshot_path + ".tmp"
+        try:
+            with open(tmp, "w", encoding="utf-8") as fh:
+                _json.dump(prev, fh, separators=(",", ":"))
+            _os.replace(tmp, snapshot_path)   # atomic, same as the full path
+        except (OSError, TypeError, ValueError) as e:
+            logger.warning("[EngramStore] patched snapshot write failed: %s", e)
+            try:
+                _os.unlink(tmp)
+            except Exception:  # noqa: BLE001
+                pass
+            return None
+        logger.info("[EngramStore] spine snapshot PATCHED — %d row(s) updated "
+                    "in place of a %d-row rebuild", replaced, len(out))
+        return len(out)
+
     def export_snapshot(self, snapshot_path: str) -> int:
         """Atomic JSON export of the full spine state for cross-process
         readers. Mirrors the standing_store + activation_snapshot pattern:
@@ -1191,14 +1409,34 @@ class EngramStore:
         # costs nothing on the writer. Returns the LAST known row count so the
         # caller's telemetry stays truthful about the snapshot on disk (which is
         # still valid — that is the whole point of skipping).
-        if not self.spine_needs_export():
+        _mode = self.spine_export_mode()
+        if _mode == "none":
             logger.debug(
                 "[EngramStore] export_snapshot skipped — spine unchanged since "
                 "the last export (%d rows on disk)", self._spine_last_rows)
             return self._spine_last_rows
+        _pks = self.spine_dirty_pks()
         # 🔒 Clear BEFORE the read, never after — a mutation landing mid-export
         # must re-dirty and be picked up next pass, not be wiped by the clear.
         self.begin_spine_export()
+        # Observable on purpose: shape 2's skip was DEBUG-only, and the skip rate
+        # had to be reconstructed afterwards from an unrelated systematic sample.
+        # One line per export (not per pass) is cheap and makes the next
+        # measurement a read instead of archaeology.
+        logger.info("[EngramStore] spine export mode=%s rows_changed=%d "
+                    "incr_since_full=%d", _mode, len(_pks),
+                    self._spine_incr_since_full)
+
+        if _mode == "incremental":
+            _n = self._export_snapshot_patched(snapshot_path, sorted(_pks))
+            if _n is not None:
+                self.note_spine_exported("incremental")
+                self._spine_last_rows = _n
+                return _n
+            # Patch impossible (no prior snapshot, unreadable, or the by-pk read
+            # failed) → rebuild rather than ship something stale.
+            logger.info("[EngramStore] spine export mode=full (patch declined)")
+            _mode = "full"
 
         # ── the handle op, and ONLY the handle op, on the writer thread ──
         concepts_raw, from_raw, into_raw = self._fetch_spine_export_rows()
@@ -1212,22 +1450,7 @@ class EngramStore:
         if True:
             _yi = 0
             for row in concepts_raw:
-                concepts.append({
-                    "concept_id": row[0],
-                    "version": int(row[1]),
-                    "name": row[2],
-                    "memory_type": row[3],
-                    "groundedness": float(row[4]),
-                    "anchor_tx": row[5],
-                    "created_at": float(row[6]),
-                    # The 4 decomposed grounding axes (§7.D), visible on the API.
-                    "axis_used": float(row[7]) if row[7] is not None else 0.0,
-                    "axis_verified": float(row[8]) if row[8] is not None else 0.0,
-                    "axis_felt": float(row[9]) if row[9] is not None else 0.0,
-                    "axis_fluent": float(row[10]) if row[10] is not None else 0.0,
-                    # §7.F advisory domain hint (free-text; "" when unset).
-                    "domain_hint": row[11] if row[11] is not None else "",
-                })
+                concepts.append(self._spine_row_to_concept(row))
                 _yi += 1
                 if _yi % _EXPORT_YIELD_EVERY == 0:
                     time.sleep(_EXPORT_YIELD_S)   # release GIL → heartbeat ticks
@@ -1330,6 +1553,7 @@ class EngramStore:
         # Remember what is on disk so a later SKIPPED pass reports the real
         # count rather than 0 (a skip means the snapshot is still valid).
         self._spine_last_rows = len(concepts)
+        self.note_spine_exported("full")
         return len(concepts)
 
     @on_writer
