@@ -284,3 +284,22 @@ def test_a_completed_export_leaves_nothing_to_do(tmp_path):
         "a completed INCREMENTAL export left the dirty set populated — every "
         "later pass will re-patch the same rows and rewrite the whole snapshot")
     assert st.spine_dirty_pks() == set()
+
+
+def test_the_export_LOG_actually_carries_the_reason(tmp_path, caplog):
+    """🔒 Drive the export and read the LOG — not the accessor."""
+    import logging
+    from titan_hcl.synthesis.engram_store import EngramStore
+
+    st = _store(graph=_FakeGraph([]))
+    st.mark_spine_clean()
+    st.mark_spine_dirty("create_concept")
+
+    with caplog.at_level(logging.INFO):
+        EngramStore.export_snapshot(st, str(tmp_path / "s.json"))
+
+    line = [r.getMessage() for r in caplog.records if "spine export mode=" in r.getMessage()]
+    assert line, f"no export line logged at all: {caplog.text[-400:]}"
+    assert "full_reasons=create_conceptx1" in line[0], (
+        f"the export logged its reasons as empty — the whole point of the "
+        f"instrumentation. Got: {line[0]!r}")

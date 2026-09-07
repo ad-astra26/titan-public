@@ -1109,6 +1109,7 @@ class EngramStore:
                 "the last export (%d rows on disk)", self._spine_last_rows)
             return self._spine_last_rows
         _pks = self.spine_dirty_pks()
+        _reasons = self.spine_full_reasons()
         # 🔒 Clear BEFORE the read, never after — a mutation landing mid-export
         # must re-dirty and be picked up next pass, not be wiped by the clear.
         self.begin_spine_export()
@@ -1116,7 +1117,7 @@ class EngramStore:
                     "incr_since_full=%d full_reasons=%s", _mode, len(_pks),
                     self._spine_incr_since_full,
                     ",".join(f"{k}x{v}" for k, v in
-                             sorted(self.spine_full_reasons().items())) or "-")
+                             sorted(_reasons.items())) or "-")
 
         if _mode == "incremental":
             _n = self._export_snapshot_patched(snapshot_path, sorted(_pks))
