@@ -1763,7 +1763,7 @@ def _zk_compression_detail(plugin) -> dict:
 
 
 _DISK_STATE_READER = None
-_DISK_STATE_STALE_AFTER_S = 180.0
+from titan_hcl.core.disk_health import STATE_STALE_AFTER_S as _DISK_STATE_STALE_AFTER_S
 
 
 def _disk_health_summary() -> dict:

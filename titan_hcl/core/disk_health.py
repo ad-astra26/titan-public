@@ -42,6 +42,8 @@ _REARM_HEALTHY_POLLS = 5
 # backup/meditation workloads; infrequent enough to be negligible cost.
 DEFAULT_POLL_INTERVAL_S = 60.0
 
+STATE_STALE_AFTER_S = 3 * DEFAULT_POLL_INTERVAL_S
+
 
 class DiskHealthMonitor:
     """Background-thread disk monitor publishing edge-detected events to the bus."""

@@ -10,7 +10,6 @@ import pytest
 
 from titan_hcl.logic.life_force_inputs_builder import (
     _STUB_ANCHOR_FRESHNESS,
-    _STUB_INFRASTRUCTURE_HEALTH,
     _STUB_SOL_BALANCE,
     _STUB_SOVEREIGNTY_INDEX,
     compute_life_force_inputs,
@@ -223,9 +222,6 @@ def test_topology_grounding_short_snap_fallback(cold_inputs):
     assert out["topology_grounding"] == 0.5
 
 
-def test_infrastructure_health_stubbed(cold_inputs):
-    out = compute_life_force_inputs(**cold_inputs)
-    assert out["infrastructure_health"] == _STUB_INFRASTRUCTURE_HEALTH == 0.8
 
 
 # ── Schema / shape tests ──────────────────────────────────────────────

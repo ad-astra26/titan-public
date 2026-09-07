@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import time
 from typing import Any, Optional
 
 from titan_hcl.logic.life_force import (
@@ -18,7 +19,52 @@ logger = logging.getLogger(__name__)
 _STUB_SOL_BALANCE: float = 13.0
 _STUB_ANCHOR_FRESHNESS: float = 0.5
 _STUB_SOVEREIGNTY_INDEX: int = 0
-_STUB_INFRASTRUCTURE_HEALTH: float = 0.8
+
+
+_DISK_READER: Any = None
+_DISK_READER_DEAD: bool = False
+_DISK_UNAVAILABLE_LOGGED: bool = False
+
+
+def _disk_headroom() -> Optional[float]:
+    """Free space as a fraction of the WARNING boundary, or None if unknown."""
+    global _DISK_READER, _DISK_READER_DEAD, _DISK_UNAVAILABLE_LOGGED
+    if _DISK_READER_DEAD:
+        return None
+    try:
+        from titan_hcl.core.disk_health import (
+            DEFAULT_THRESHOLDS, STATE_STALE_AFTER_S)
+        if _DISK_READER is None:
+            from titan_hcl.core.disk_health_state import DiskHealthStateReader
+            _DISK_READER = DiskHealthStateReader()
+        entry = _DISK_READER.read()
+        if entry is None:
+            return None
+        age = time.time() - float(getattr(entry, "written_at", 0.0) or 0.0)
+        if age > STATE_STALE_AFTER_S:
+            return None
+        scale = float(DEFAULT_THRESHOLDS["warning_enter"])
+        return max(0.0, min(1.0, float(entry.free_bytes) / scale))
+    except Exception as e:  # noqa: BLE001
+        _DISK_READER_DEAD = True
+        if not _DISK_UNAVAILABLE_LOGGED:
+            _DISK_UNAVAILABLE_LOGGED = True
+            logger.warning(
+                "[LifeForceInputs] disk state unreadable (%s) — "
+                "infrastructure_health now reports CPU headroom ALONE and can "
+                "no longer notice a filling disk", e)
+        return None
+
+
+def compute_infrastructure_health() -> float:
+    """The 16th LifeForce input, in [0,1]. 1.0 = idle box with room to write."""
+    from titan_hcl.utils import system_sensor
+
+    terms = [1.0 - float(system_sensor.get_cpu_load())]
+    disk = _disk_headroom()
+    if disk is not None:
+        terms.append(disk)
+    return max(0.0, min(1.0, min(terms)))
 
 
 def compute_life_force_inputs(
@@ -170,7 +216,7 @@ def compute_life_force_inputs(
     except Exception:
         topology_grounding = 0.5
 
-    infrastructure_health = _STUB_INFRASTRUCTURE_HEALTH
+    infrastructure_health = compute_infrastructure_health()
 
     return {
         # Spirit (4)
