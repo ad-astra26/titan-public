@@ -468,6 +468,12 @@ class EngramStore:
         self._spine_dirty_pks: set[str] = set()
         #: Incremental exports since the last full rebuild (re-anchor budget).
         self._spine_incr_since_full: int = 0
+        #: Counted reasons a FULL rebuild was forced in the current window.
+        #: Measured 2026-09-07: 9 of 20 exports were still full and NOTHING
+        #: recorded which mutation caused them, so "why is half the work still a
+        #: 22,621-row scan?" needed archaeology. Counts, not a set: a rare
+        #: structural change and one that fires constantly need different fixes.
+        self._spine_full_reasons: dict = {}
         #: rows in the snapshot currently on disk — returned verbatim on a
         #: skipped pass so telemetry never reports 0 for a valid snapshot.
         self._spine_last_rows: int = 0
@@ -587,7 +593,7 @@ class EngramStore:
             domain_hint=domain_hint, created_epoch=float(created_epoch or 0.0),
         )
         if created:
-            self.mark_spine_dirty()
+            self.mark_spine_dirty("create_concept")
         if not created:
             # Pre-existing row at v=1 — surfaces a logic error in the
             # caller (P4.G must dedup before calling create_concept).
@@ -708,7 +714,7 @@ class EngramStore:
             domain_hint=domain_hint,
         )
         if created:
-            self.mark_spine_dirty()
+            self.mark_spine_dirty("bump_version")
         if not created:
             logger.warning(
                 "[EngramStore] bump_version(%s,v%d) found existing row "
@@ -750,7 +756,7 @@ class EngramStore:
             direction=direction,
         )
         if _ok:
-            self.mark_spine_dirty()
+            self.mark_spine_dirty("add_composition_edge")
         return _ok
 
     @on_writer
@@ -922,7 +928,7 @@ class EngramStore:
                 pending,
                 apply=lambda rows: (
                     self._graph.spine_update_groundedness_bulk(rows),
-                    self.mark_spine_dirty(),
+                    self.mark_spine_dirty("recompute_population_groundedness"),
                 )[0],
                 op_class=WRITE,
                 label="EngramStore.recompute_population_groundedness",
@@ -1025,7 +1031,7 @@ class EngramStore:
                 if self._graph.spine_set_domain_hint(
                         r["concept_id"], int(r["version"]), dh):
                     n += 1
-                    self.mark_spine_dirty()
+                    self.mark_spine_dirty("backfill_domain_hints")
             except Exception as e:
                 logger.warning(
                     "[EngramStore] backfill_domain_hints: set %s v%s failed: %s",
@@ -1073,20 +1079,26 @@ class EngramStore:
     # and consistent with G21 single-writer. That is what makes a flag here
     # sufficient rather than merely convenient.
 
-    def mark_spine_dirty(self) -> None:
-        """Record that the exported view of the spine has changed.
+    def mark_spine_dirty(self, reason: str = "unspecified") -> None:
+        """Record that the exported view changed STRUCTURALLY → full rebuild.
 
-        Called by every mutation the export can observe. Over-marking is SAFE
-        (one redundant export); under-marking is a silently stale cross-process
-        snapshot, so when in doubt, mark.
+        Over-marking is SAFE (one redundant export); under-marking is a silently
+        stale cross-process snapshot, so when in doubt, mark.
+
+        `reason` is not decoration: a full rebuild reads all 22,621 rows and
+        blocks the single writer for 12-62 s, so knowing WHICH mutation forces
+        one is the difference between fixing the right thing and guessing.
         """
         self._spine_dirty = True
+        _r = str(reason or "unspecified")
+        self._spine_full_reasons[_r] = self._spine_full_reasons.get(_r, 0) + 1
 
     def mark_spine_clean(self) -> None:
         """Clear the flag. ⚠️ Only ever call this BEFORE reading the rows —
         see `begin_spine_export`."""
         self._spine_dirty = False
         self._spine_dirty_pks.clear()
+        self._spine_full_reasons.clear()
 
     def mark_spine_row_dirty(self, concept_id: str, version: int) -> None:
         """Record that ONE existing row's values changed — patchable.
@@ -1111,7 +1123,11 @@ class EngramStore:
                     "[EngramStore] cannot build a spine PK (%s) — incremental "
                     "export is DISABLED, every pass falls back to a full scan",
                     _pk_err)
-            self.mark_spine_dirty()
+            self.mark_spine_dirty("pk_unavailable")
+
+    def spine_full_reasons(self) -> dict:
+        """Counted reasons a full rebuild is pending, for the current window."""
+        return dict(self._spine_full_reasons)
 
     def spine_dirty_pks(self) -> set:
         return set(self._spine_dirty_pks)
@@ -1157,8 +1173,17 @@ class EngramStore:
         concurrent mutation re-dirties and the next pass re-exports: at worst one
         redundant export, never a lost one. (Same ordering argument as INV-DISK-1:
         release before deciding.)
+
+        ⚠️ Clears the dirty SET as well as the flag. An earlier version cleared
+        only the flag, so after one incremental export the pks stayed set, the
+        mode stayed "incremental" forever, and every pass re-patched the same
+        rows and rewrote the whole 8.5 MB snapshot. No test caught it because
+        none asserted the POST-CONDITION — that a completed export leaves
+        nothing to do. There is one now.
         """
         self._spine_dirty = False
+        self._spine_dirty_pks.clear()
+        self._spine_full_reasons.clear()
 
     @on_writer(READ)
     def _fetch_spine_rows_by_pk(self, pks: list) -> list:
@@ -1424,8 +1449,10 @@ class EngramStore:
         # One line per export (not per pass) is cheap and makes the next
         # measurement a read instead of archaeology.
         logger.info("[EngramStore] spine export mode=%s rows_changed=%d "
-                    "incr_since_full=%d", _mode, len(_pks),
-                    self._spine_incr_since_full)
+                    "incr_since_full=%d full_reasons=%s", _mode, len(_pks),
+                    self._spine_incr_since_full,
+                    ",".join(f"{k}x{v}" for k, v in
+                             sorted(self.spine_full_reasons().items())) or "-")
 
         if _mode == "incremental":
             _n = self._export_snapshot_patched(snapshot_path, sorted(_pks))
@@ -1699,7 +1726,7 @@ class EngramStore:
                 direction="from",
             )
             if ok_from:
-                self.mark_spine_dirty()
+                self.mark_spine_dirty("_maintain_composition_edges")
             ok_into = self._graph.spine_add_composition_edge(
                 parent_id, parent_ver, from_concept_id, from_version,
                 direction="into",

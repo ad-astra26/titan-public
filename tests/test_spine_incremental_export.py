@@ -268,3 +268,100 @@ def test_a_patch_is_declined_when_the_row_is_not_in_the_previous_snapshot(tmp_pa
     assert out is None, (
         "the patch accepted a row the previous snapshot had never seen — it "
         "would either invent or silently drop it")
+
+
+# ── why is an export FULL? measured, not guessed ─────────────────────
+
+def test_a_full_export_names_the_reason_that_forced_it():
+    """THE CLAIM: `mode=full` must say WHICH mutation forced the rebuild.
+
+    Measured live 2026-09-07, 87 min after shape 1 deployed: 9 full exports and
+    11 incremental. The re-anchor was NOT responsible (`incr_since_full` never
+    exceeded 6 against a budget of 20), so all 9 were structural — but nothing
+    records WHICH structural change, so "why is half the work still a 22,621-row
+    scan?" is an investigation instead of a read.
+
+    That is the same gap shape 2 left (its skip was DEBUG-only and the skip rate
+    had to be reconstructed from an unrelated systematic sample). Not repeating it.
+    """
+    st = _store()
+    st.mark_spine_clean()
+    st.mark_spine_dirty("create_concept")
+    assert st.spine_export_mode() == "full"
+    assert "create_concept" in st.spine_full_reasons(), (
+        "a structural mark must record what it was — otherwise the next "
+        "question about full exports needs archaeology again")
+
+
+def test_multiple_reasons_in_one_window_are_all_kept():
+    """A window can contain several kinds of change; one must not mask another."""
+    st = _store()
+    st.mark_spine_clean()
+    st.mark_spine_dirty("create_concept")
+    st.mark_spine_dirty("add_composition_edge")
+    st.mark_spine_dirty("create_concept")
+    r = st.spine_full_reasons()
+    assert "create_concept" in r and "add_composition_edge" in r
+    assert isinstance(r, dict) and r["create_concept"] == 2, (
+        f"reasons must be COUNTED — one rare structural change and one that "
+        f"fires constantly need different fixes. Got {r!r}")
+
+
+def test_the_reasons_clear_with_the_flag():
+    """Reasons describe the CURRENT window; carrying them over would misattribute
+    the next export."""
+    st = _store()
+    st.mark_spine_dirty("create_concept")
+    st.begin_spine_export()
+    assert st.spine_full_reasons() == {}
+
+
+def test_every_structural_mark_site_passes_a_reason():
+    """🔒 Closes the class: an un-named structural mark is invisible again."""
+    import ast
+    import inspect
+    from titan_hcl.synthesis import engram_store as mod
+
+    tree = ast.parse(inspect.getsource(mod))
+    bare = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        fn = getattr(node.func, "attr", None)
+        if fn == "mark_spine_dirty" and not node.args and not node.keywords:
+            bare.append(getattr(node, "lineno", "?"))
+    assert not bare, (
+        f"mark_spine_dirty() called with no reason at line(s) {bare} — that "
+        f"full export will be unattributable in the logs")
+
+
+def test_a_completed_export_leaves_nothing_to_do(tmp_path):
+    """🔒 THE POST-CONDITION whose absence hid a real bug.
+
+    `begin_spine_export` originally cleared only the FLAG, not the dirty SET. So
+    after one incremental export the pks stayed set, `spine_export_mode()`
+    returned "incremental" forever, and every pass re-patched the same rows and
+    rewrote the whole 8.5 MB snapshot. Nine tests passed throughout, because not
+    one of them asserted what must be true AFTER an export completes.
+
+    Found by reading the code while adding unrelated instrumentation — which is
+    an argument for the instrumentation, not for the reading.
+    """
+    from titan_hcl.synthesis.engram_store import EngramStore
+
+    def row(cid, ver, g):
+        return [cid, ver, f"n{cid}", "declarative", g, "", 0, None, 2, None, 4, None]
+
+    snap = tmp_path / "s.json"
+    st = _store(graph=_FakeGraph([row("a", 1, 0.1), row("b", 1, 0.2)]))
+    EngramStore.export_snapshot(st, str(snap))              # full
+    assert st.spine_export_mode() == "none", (
+        "a completed FULL export must leave nothing pending")
+
+    st._graph._rows = [row("a", 1, 0.9)]
+    st.mark_spine_row_dirty("a", 1)
+    EngramStore.export_snapshot(st, str(snap))              # incremental
+    assert st.spine_export_mode() == "none", (
+        "a completed INCREMENTAL export left the dirty set populated — every "
+        "later pass will re-patch the same rows and rewrite the whole snapshot")
+    assert st.spine_dirty_pks() == set()
