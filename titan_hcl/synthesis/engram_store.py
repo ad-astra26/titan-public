@@ -49,6 +49,26 @@ _GROUNDEDNESS_EPSILON = 1e-4
 
 SPINE_REANCHOR_EVERY = 20
 
+
+@dataclass
+class _SpineExportState:
+    """ALL spine-export bookkeeping, in ONE place, on EVERY store."""
+
+    #: Starts TRUE: after a restart the on-disk snapshot may be missing or
+    #: stale, and a store that never mutates must still publish once.
+    dirty: bool = True
+    #: Named rows whose VALUES changed — patchable by primary key (indexed).
+    dirty_pks: set = field(default_factory=set)
+    #: Incremental exports since the last full rebuild (re-anchor budget).
+    incr_since_full: int = 0
+    full_reasons: dict = field(default_factory=dict)
+    #: Rows in the snapshot currently on disk — returned verbatim on a skipped
+    #: pass so telemetry never reports 0 for a valid snapshot.
+    last_rows: int = 0
+    #: One-shot latch so the "cannot build a PK" warning is loud once, not
+    #: every mutation.
+    pk_warned: bool = False
+
 _EXPORT_YIELD_EVERY = 256    # rows between GIL yields
 _EXPORT_YIELD_S = 0.0005     # tiny sleep — guarantees a GIL-release window
 
@@ -350,15 +370,6 @@ class EngramStore:
     ):
         self._graph = graph
         self._writer = outer_memory_writer
-        self._spine_dirty: bool = True
-        #: Named rows whose VALUES changed — patchable by primary key (indexed).
-        self._spine_dirty_pks: set[str] = set()
-        #: Incremental exports since the last full rebuild (re-anchor budget).
-        self._spine_incr_since_full: int = 0
-        self._spine_full_reasons: dict = {}
-        #: rows in the snapshot currently on disk — returned verbatim on a
-        #: skipped pass so telemetry never reports 0 for a valid snapshot.
-        self._spine_last_rows: int = 0
         self._db_writer = resolve_writer(db_writer)
         self._params = groundedness_params or _GroundednessParams()
         self._blend = _load_blend_params_from_toml()  # percentile-blend params
@@ -874,26 +885,39 @@ class EngramStore:
     # ── Snapshot export (cross-process read surface — FU-1) ──────────
 
 
+    _spine_state: "_SpineExportState | None" = None
+
+    @property
+    def _spine(self) -> "_SpineExportState":
+        """The spine-export state, built on first touch."""
+        st = self.__dict__.get("_spine_state")
+        if st is None:
+            st = _SpineExportState()
+            self._spine_state = st
+        return st
+
     def mark_spine_dirty(self, reason: str = "unspecified") -> None:
         """Record that the exported view changed STRUCTURALLY → full rebuild."""
-        self._spine_dirty = True
+        _st = self._spine
+        _st.dirty = True
         _r = str(reason or "unspecified")
-        self._spine_full_reasons[_r] = self._spine_full_reasons.get(_r, 0) + 1
+        _st.full_reasons[_r] = _st.full_reasons.get(_r, 0) + 1
 
     def mark_spine_clean(self) -> None:
         """Clear the flag. ⚠️ Only ever call this BEFORE reading the rows — see `begin_spine_export`."""
-        self._spine_dirty = False
-        self._spine_dirty_pks.clear()
-        self._spine_full_reasons.clear()
+        _st = self._spine
+        _st.dirty = False
+        _st.dirty_pks.clear()
+        _st.full_reasons.clear()
 
     def mark_spine_row_dirty(self, concept_id: str, version: int) -> None:
         """Record that ONE existing row's values changed — patchable."""
         try:
-            self._spine_dirty_pks.add(
+            self._spine.dirty_pks.add(
                 self._graph._spine_pk(concept_id, int(version)))
         except Exception as _pk_err:  # noqa: BLE001
-            if not getattr(self, "_spine_pk_warned", False):
-                self._spine_pk_warned = True
+            if not self._spine.pk_warned:
+                self._spine.pk_warned = True
                 logger.warning(
                     "[EngramStore] cannot build a spine PK (%s) — incremental "
                     "export is DISABLED, every pass falls back to a full scan",
@@ -902,27 +926,28 @@ class EngramStore:
 
     def spine_full_reasons(self) -> dict:
         """Counted reasons a full rebuild is pending, for the current window."""
-        return dict(self._spine_full_reasons)
+        return dict(self._spine.full_reasons)
 
     def spine_dirty_pks(self) -> set:
-        return set(self._spine_dirty_pks)
+        return set(self._spine.dirty_pks)
 
     def spine_export_mode(self) -> str:
         """"full" | "incremental" | "none" — decided, never guessed."""
-        if self._spine_dirty:
+        _st = self._spine
+        if _st.dirty:
             return "full"
-        if self._spine_incr_since_full >= SPINE_REANCHOR_EVERY:
+        if _st.incr_since_full >= SPINE_REANCHOR_EVERY:
             return "full"
-        if self._spine_dirty_pks:
+        if _st.dirty_pks:
             return "incremental"
         return "none"
 
     def note_spine_exported(self, mode: str) -> None:
         """Record a completed export so the re-anchor budget stays honest."""
         if mode == "full":
-            self._spine_incr_since_full = 0
+            self._spine.incr_since_full = 0
         elif mode == "incremental":
-            self._spine_incr_since_full += 1
+            self._spine.incr_since_full += 1
 
     def spine_needs_export(self) -> bool:
         """True when a mutation has landed since the last export began."""
@@ -930,9 +955,10 @@ class EngramStore:
 
     def begin_spine_export(self) -> None:
         """🔒 Clear the flag BEFORE the rows are read. Never after."""
-        self._spine_dirty = False
-        self._spine_dirty_pks.clear()
-        self._spine_full_reasons.clear()
+        _st = self._spine
+        _st.dirty = False
+        _st.dirty_pks.clear()
+        _st.full_reasons.clear()
 
     @on_writer(READ)
     def _fetch_spine_rows_by_pk(self, pks: list) -> list:
@@ -1106,8 +1132,8 @@ class EngramStore:
         if _mode == "none":
             logger.debug(
                 "[EngramStore] export_snapshot skipped — spine unchanged since "
-                "the last export (%d rows on disk)", self._spine_last_rows)
-            return self._spine_last_rows
+                "the last export (%d rows on disk)", self._spine.last_rows)
+            return self._spine.last_rows
         _pks = self.spine_dirty_pks()
         _reasons = self.spine_full_reasons()
         # 🔒 Clear BEFORE the read, never after — a mutation landing mid-export
@@ -1115,7 +1141,7 @@ class EngramStore:
         self.begin_spine_export()
         logger.info("[EngramStore] spine export mode=%s rows_changed=%d "
                     "incr_since_full=%d full_reasons=%s", _mode, len(_pks),
-                    self._spine_incr_since_full,
+                    self._spine.incr_since_full,
                     ",".join(f"{k}x{v}" for k, v in
                              sorted(_reasons.items())) or "-")
 
@@ -1123,7 +1149,7 @@ class EngramStore:
             _n = self._export_snapshot_patched(snapshot_path, sorted(_pks))
             if _n is not None:
                 self.note_spine_exported("incremental")
-                self._spine_last_rows = _n
+                self._spine.last_rows = _n
                 return _n
             # Patch impossible (no prior snapshot, unreadable, or the by-pk read
             # failed) → rebuild rather than ship something stale.
@@ -1215,7 +1241,7 @@ class EngramStore:
             return 0
         # Remember what is on disk so a later SKIPPED pass reports the real
         # count rather than 0 (a skip means the snapshot is still valid).
-        self._spine_last_rows = len(concepts)
+        self._spine.last_rows = len(concepts)
         self.note_spine_exported("full")
         return len(concepts)
 

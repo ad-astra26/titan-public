@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from titan_hcl.synthesis.engram_store import EngramStore, rank_research_gaps
+from titan_hcl.synthesis.writer import InlineWriter
 
 
 def _c(cid, *, used, g, version=1, name="", domain="general"):
@@ -97,19 +98,12 @@ class _FakeGraph:
         return list(self._rows)
 
 
-class _InlineWriter:
-    """@on_writer routes through `_db_writer.submit_sync` — run it inline for tests."""
-    def submit_sync(self, fn, timeout=None, op_class=None):
-        return fn()
-
-    def submit(self, fn, op_class=None):
-        fn()
 
 
 def _store_with(rows):
     store = EngramStore.__new__(EngramStore)   # bypass __init__ (no Kuzu/FAISS needed)
     store._graph = _FakeGraph(rows)
-    store._db_writer = _InlineWriter()
+    store._db_writer = InlineWriter()
     return store
 
 
@@ -130,5 +124,5 @@ def test_lowest_grounded_concepts_soft_fails_to_empty():
             raise RuntimeError("kuzu down")
     store = EngramStore.__new__(EngramStore)
     store._graph = _Boom()
-    store._db_writer = _InlineWriter()
+    store._db_writer = InlineWriter()
     assert store.lowest_grounded_concepts(n=3) == []

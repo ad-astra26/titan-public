@@ -146,7 +146,7 @@ def test_export_snapshot_skips_the_scan_when_clean(tmp_path):
     st = EngramStore(_FakeGraph(), _InlineWriterBase())
     st._db_writer = None
     st.mark_spine_clean()
-    st._spine_last_rows = 4242
+    st._spine.last_rows = 4242
 
     out = EngramStore.export_snapshot(st, str(tmp_path / "spine.json"))
     assert st._graph.scans == 0, (
