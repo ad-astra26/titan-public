@@ -22,6 +22,21 @@ router = APIRouter(prefix="/chat", tags=["chat"])
 # verified-Maker presence
 # ─────────────────────────────────────────────────────────────────────
 
+def _resolve_chat_user_id(privy_user_id: str, req) -> str:
+    """Resolve the turn's user_id, and SAY SO when the body is discarded."""
+    resolved = privy_user_id or req.user_id or "anonymous"
+    # Conditional on the two ACTUALLY differing, so ordinary traffic stays quiet:
+    # a warning on every request becomes noise, and noise gets tuned out — which
+    # is how the original silence became invisible.
+    if req.user_id and privy_user_id and req.user_id != privy_user_id:
+        logger.warning(
+            "[chat] request body user_id=%r DISCARDED — the authenticated claim "
+            "privy_user_id=%r wins. If this is an internal-key test that depends "
+            "on identity, send -H 'X-Titan-User-Id: %s'.",
+            req.user_id, privy_user_id, req.user_id)
+    return resolved
+
+
 def _resolve_chat_presence(request: Request, claims: Optional[dict],
                            user_id: str, channel: str) -> MakerPresence:
     """Resolve verified-Maker presence for a chat turn."""
@@ -166,7 +181,7 @@ async def chat(req: ChatRequest, request: Request,
 
     # Resolve user_id from Privy claims, fall back to request body
     privy_user_id = claims.get("sub", "") if claims else ""
-    user_id = privy_user_id or req.user_id or "anonymous"
+    user_id = _resolve_chat_user_id(privy_user_id, req)
     # is_maker is now "verified-Maker present OR asserted"
     # closing the plaintext gap: a real Privy-logged-in Maker (DID ≠ "maker") is
     # recognized via his nonce-signed session marker, not just claims.sub=="maker".
@@ -211,7 +226,7 @@ async def chat_stream(req: ChatRequest, request: Request,
         )
 
     privy_user_id = claims.get("sub", "") if claims else ""
-    user_id = privy_user_id or req.user_id or "anonymous"
+    user_id = _resolve_chat_user_id(privy_user_id, req)
     session_id = req.session_id or "default"
     channel = request.headers.get("X-Titan-Channel", "web")
     # verified-Maker presence (see /chat).

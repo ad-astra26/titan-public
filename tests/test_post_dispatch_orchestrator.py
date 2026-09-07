@@ -203,7 +203,7 @@ def test_build_post_context_populates_fields_from_shm():
     }
 
     with patch.object(orch, "_fetch_creative_works_samples",
-                      return_value=[]), _with_params(cfg):
+                      return_value=[]), _with_params(cfg), _no_live_emotion():
         ctx = orch._build_post_context(catalysts=[{"type": "eureka"}])
     assert ctx is not None
     assert ctx.titan_id == "T_TEST"
@@ -246,7 +246,7 @@ def test_build_post_context_tolerates_empty_shm():
     orch, _, _, _ = _mk()
     # _stub_bank already configured every read_* to return None.
     with patch.object(orch, "_fetch_creative_works_samples",
-                      return_value=[]):
+                      return_value=[]), _no_live_emotion():
         ctx = orch._build_post_context(catalysts=[])
     assert ctx is not None
     assert ctx.emotion == "wonder"  # default
@@ -352,6 +352,14 @@ def test_process_delegate_queue_empty_returns_none(tmp_path,
 
 
 # ── Mention cycle cooldown ─────────────────────────────────────────
+
+
+def _no_live_emotion():
+    """Stub the LIVE emotion read."""
+    # The module is imported INSIDE the function, so patch it at its source
+    # module — `emot_bundle_protocol`, not the name I first guessed.
+    return patch("titan_hcl.logic.emot_bundle_protocol.read_full_emotion_context",
+                 return_value=None)
 
 
 def _params_for(cfg: dict):
