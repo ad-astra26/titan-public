@@ -113,8 +113,8 @@ class AutobiographySeal:
                 "WHERE cycle_id = ? ORDER BY person_id", [cycle_id]).fetchall()
 
         try:
-            tx_rows = self._writer.submit_sync(_read_tx_hashes)
-            roll_rows = self._writer.submit_sync(_read_rollups)
+            tx_rows = self._writer.submit_sync(_read_tx_hashes, op_class=READ)
+            roll_rows = self._writer.submit_sync(_read_rollups, op_class=READ)
         except Exception as e:  # noqa: BLE001
             logger.warning("[autobiography_seal] seal read failed for cycle=%d (%s) "
                            "— deferring (will retry next CYCLE_CLOSED)", cycle_id, e)
